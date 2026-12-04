@@ -8,7 +8,6 @@ from PIL import Image
 import hashlib
 import json
 import shutil
-import zipfile
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = ROOT / "masters"
@@ -54,6 +53,8 @@ def export() -> None:
     for size in (16, 32, 180, 512):
         shutil.copyfile(OUT / "icons" / f"trail-icon-{size}.png", runtime / f"trail-icon-{size}.png")
     shutil.copyfile(OUT / "favicon.ico", runtime / "favicon.ico")
+    shutil.copyfile(OUT / "wordmarks" / "trail-wordmark-dark-800.png",
+                    runtime / "trail-wordmark-dark-800.png")
 
     records = []
     for path in sorted(OUT.rglob("*.png")):
@@ -66,6 +67,7 @@ def export() -> None:
     (OUT / "asset-manifest.json").write_text(json.dumps({
         "name": "TRAIL", "expansion": "Task Routing, Automation, and Integration Layer",
         "icon": "Telescope and image detector connected by a winding path into a spiral galaxy",
+        "wordmark": "User-selected carved path through the TRAIL letterforms",
         "source": "Built-in image generation; PNG masters with alpha preserved",
         "favicon_sizes": [16, 32, 48, 64], "images": records,
     }, indent=2) + "\n")

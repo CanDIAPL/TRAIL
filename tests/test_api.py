@@ -113,11 +113,16 @@ class ApiTests(unittest.TestCase):
                 page = self.client.get(prefix + ending, follow_redirects=False)
                 self.assertEqual(page.status_code, 200)
                 self.assertNotIn("M51 test", page.text)
-                self.assertIn("<h1>TRAIL</h1>", page.text)
+                self.assertIn(f'<h1><img class="brand-mark" src="{prefix}/assets/trail-wordmark-dark-800.png" alt="TRAIL" width="800" height="267"></h1>', page.text)
+                self.assertIn("Task Routing, Automation, and Integration Layer", page.text)
                 self.assertIn(f'href="{prefix}/assets/app.css"', page.text)
                 self.assertIn("script-src 'self'", page.headers["content-security-policy"])
             self.assertEqual(self.client.get(prefix + "/assets/app.css", follow_redirects=False).status_code, 200)
             self.assertEqual(self.client.get(prefix + "/assets/app.js", follow_redirects=False).status_code, 200)
+            wordmark = self.client.get(prefix + "/assets/trail-wordmark-dark-800.png", follow_redirects=False)
+            self.assertEqual(wordmark.status_code, 200)
+            self.assertEqual(wordmark.headers["content-type"], "image/png")
+            self.assertTrue(wordmark.content.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(self.client.get("/assets/app.js").status_code, 200)
 
     def test_proxy_prefix_selects_only_recognized_assets_and_never_authenticates(self):
