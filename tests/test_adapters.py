@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -30,11 +31,43 @@ class AdapterTests(unittest.TestCase):
                     return {"id": "owned-step", "status": "pending"}
                 return {"id": "owned-step", "status": "cancelled"}
             parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
-            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json", side_effect=upstream):
+            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json", side_effect=upstream), patch("pipetask_auto.cleanup.upstream_json", side_effect=upstream):
                 with self.assertRaises(StepCancelled):
                     run_cutout(parameters)
             self.assertEqual(calls, ["POST", "DELETE"])
             self.assertEqual(json.loads((directory / "cutout.state.json").read_text())["status"], "cancelled")
+
+    def test_terminal_poll_failure_attempts_remote_cleanup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            calls = []
+            def upstream(url, path, **options):
+                method = options.get("method", "GET")
+                calls.append(method)
+                if method == "POST":
+                    return {"id": "owned-step", "status": "pending"}
+                if method == "DELETE":
+                    return {"id": "owned-step", "status": "cancelled"}
+                raise urllib.error.URLError("Temporary outage")
+            parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
+            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json", side_effect=upstream), patch("pipetask_auto.cleanup.upstream_json", side_effect=upstream), patch("pipetask_auto.adapters.time.sleep"):
+                with self.assertRaises(urllib.error.URLError):
+                    run_cutout(parameters)
+            self.assertEqual(calls[-1], "DELETE")
+            state = json.loads((Path(temp) / "cutout.state.json").read_text())
+            self.assertEqual(state["remoteCleanup"], "confirmed")
+            self.assertEqual(state["id"], "owned-step")
+
+    def test_timeout_preserves_unconfirmed_cleanup_and_remote_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
+            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json", return_value={"id": "owned-step", "status": "pending"}), patch("pipetask_auto.cleanup.upstream_json", side_effect=urllib.error.URLError("Offline")) as cleanup, patch("pipetask_auto.adapters.time.monotonic", side_effect=[0, 21601]):
+                with self.assertRaises(TimeoutError):
+                    run_cutout(parameters)
+            self.assertEqual(cleanup.call_args.kwargs["method"], "DELETE")
+            state = json.loads((Path(temp) / "cutout.state.json").read_text())
+            self.assertEqual(state["remoteCleanup"], "unconfirmed")
+            self.assertEqual(state["id"], "owned-step")
+            self.assertIn("could not be confirmed", state["cleanupError"])
 
     def test_cross_slice_cube_is_rejected_before_remote_request(self):
         with patch("pipetask_auto.adapters.upstream_json") as upstream:

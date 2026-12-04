@@ -77,9 +77,9 @@
       actions.append(next);
     }
     slices.append(actions);
-    if (["running", "queued"].includes(job.status)) {
+    if (job.status !== "completed") {
       const controls = node("div", "actions");
-      const cancel = node("button", "danger", "Cancel remaining slices");
+      const cancel = node("button", "danger", ["running", "queued"].includes(job.status) ? "Cancel remaining slices" : "Retry remote cleanup");
       cancel.type = "button";
       cancel.addEventListener("click", async () => {
         cancel.disabled = true;

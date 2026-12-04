@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .metadata import ValidationError, identifier, json_data, variable
+from .cleanup import cancel_remote_step
 from .security import private_json, public_error, upstream_json
 
 
@@ -66,10 +67,7 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
     failures = 0
     while time.monotonic() < deadline:
         if (workdir / "cancel").exists():
-            try:
-                upstream_json(url, path, token=token, owner_headers=owner_headers, method="DELETE")
-            finally:
-                private_json(state_path, {"id": step_id, "adapter": adapter, "status": "cancelled", "updatedAt": time.time()})
+            cancel_remote_step(state_path, parameters["identity"], status="cancelled")
             raise StepCancelled("Slice was cancelled")
         try:
             status = upstream_json(url, path, token=token, owner_headers=owner_headers)
@@ -77,6 +75,7 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             failures += 1
             if failures > 6:
+                cancel_remote_step(state_path, parameters["identity"], status="failed")
                 raise
             time.sleep(min(2 ** failures, 30))
             continue
@@ -107,6 +106,7 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
         if phase in {"failed", "cancelled"}:
             raise StepCancelled("Upstream step was cancelled") if phase == "cancelled" else RuntimeError("Upstream astronomy step failed")
         time.sleep(float(os.environ.get("PIPETASK_POLL_SECONDS", "2")))
+    cancel_remote_step(state_path, parameters["identity"], status="failed")
     raise TimeoutError("Astronomy step exceeded its configured time limit")
 
 

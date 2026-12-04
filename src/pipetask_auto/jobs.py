@@ -31,6 +31,8 @@ class JobStore:
         self.db = self.root / "jobs.sqlite3"
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL, status TEXT NOT NULL, request TEXT NOT NULL, identity TEXT NOT NULL)")
+            if "cleanup_requested" not in {row[1] for row in db.execute("PRAGMA table_info(jobs)")}:
+                db.execute("ALTER TABLE jobs ADD COLUMN cleanup_requested INTEGER NOT NULL DEFAULT 0")
             db.execute("CREATE INDEX IF NOT EXISTS jobs_owner ON jobs(owner, created)")
             db.execute("CREATE TABLE IF NOT EXISTS idempotency (owner TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, job TEXT NOT NULL, PRIMARY KEY(owner,key))")
         os.chmod(self.db, 0o600)
@@ -58,7 +60,7 @@ class JobStore:
             active = db.execute("SELECT COUNT(*) FROM jobs WHERE owner=? AND status IN ('queued','running')", (owner,)).fetchone()[0]
             if active >= 10:
                 raise ValidationError("At most 10 active pipeline jobs are allowed per user")
-            db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,?,?)", (job_id, owner, now, now, "queued", json.dumps(request), json.dumps(identity)))
+            db.execute("INSERT INTO jobs(id,owner,created,updated,status,request,identity) VALUES(?,?,?,?,?,?,?)", (job_id, owner, now, now, "queued", json.dumps(request), json.dumps(identity)))
             if idempotency_key:
                 db.execute("INSERT INTO idempotency VALUES(?,?,?,?)", (owner, idempotency_key, digest, job_id))
         directory = self.root / job_id
@@ -106,13 +108,17 @@ class JobStore:
                     stage = json.loads(file.read_text())
                     state["steps"][step] = stage
                     state["artifacts"].extend(stage.get("artifacts", []))
+            unresolved = [step for step in state["steps"].values() if step.get("remoteCleanup") in {"unconfirmed", "requested"}]
+            if unresolved:
+                state["cleanupUnconfirmed"] = True
+                state["error"] = "Remote worker cleanup could not be confirmed. Retry remote cleanup before submitting a replacement."
             encoded_size = len(json.dumps(state).encode())
             if limit is not None and slices and page_bytes + encoded_size > 1_500_000:
                 next_offset = index
                 continue
             slices.append(state)
             page_bytes += encoded_size
-        return {"id": job_id, "pipeline": request["pipeline"]["id"], "preset": request.get("preset"), "name": request["name"], "status": row["status"], "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "totalSlices": len(request["slices"]), "sliceOffset": offset, "sliceLimit": limit, "nextOffset": next_offset, "slices": slices}
+        return {"id": job_id, "pipeline": request["pipeline"]["id"], "preset": request.get("preset"), "name": request["name"], "status": row["status"], "cleanupRequested": bool(row["cleanup_requested"]), "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "totalSlices": len(request["slices"]), "sliceOffset": offset, "sliceLimit": limit, "nextOffset": next_offset, "slices": slices}
 
     def list(self, owner: str, limit: int = 50) -> list[dict]:
         with self.connect() as db:
@@ -131,12 +137,15 @@ class JobStore:
         row = self.row(owner, job_id)
         if row is None:
             return None
-        if row["status"] in {"queued", "running"}:
+        if row["status"] != "completed":
             directory = self.root / job_id
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             (directory / "cancel").touch(mode=0o600)
             request = persisted_job(json.loads(row["request"]))
             for index in range(len(request["slices"])):
                 slice_dir = directory / f"slice-{index:05d}"
                 slice_dir.mkdir(mode=0o700, exist_ok=True)
                 (slice_dir / "cancel").touch(mode=0o600)
+            with self.connect() as db:
+                db.execute("UPDATE jobs SET cleanup_requested=1 WHERE id=? AND owner=?", (job_id, owner))
         return self.get(owner, job_id, limit=100)

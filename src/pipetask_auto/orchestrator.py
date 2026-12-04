@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from .execution import ExecutionRequest, get_executor
+from .cleanup import retry_job_cleanup
 from .jobs import JobStore
 from .registry import catalog
 from .workflows import persisted_job
@@ -69,6 +70,7 @@ class JobManager:
         self.concurrency = min(8, max(1, concurrency))
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="pipetask-slice")
         self.running: dict[tuple[str, int], concurrent.futures.Future] = {}
+        self.cleaning: dict[str, concurrent.futures.Future] = {}
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self.loop, daemon=True, name="pipetask-queue")
 
@@ -81,6 +83,14 @@ class JobManager:
         self.pool.shutdown(wait=False, cancel_futures=True)
 
     def tick(self) -> None:
+        for job_id, future in list(self.cleaning.items()):
+            if future.done():
+                try:
+                    future.result()
+                finally:
+                    with self.store.connect() as db:
+                        db.execute("UPDATE jobs SET cleanup_requested=0 WHERE id=?", (job_id,))
+                    del self.cleaning[job_id]
         for key, future in list(self.running.items()):
             if future.done():
                 future.result()
@@ -88,6 +98,10 @@ class JobManager:
                 del self.running[key]
         with self.store.connect() as db:
             rows = [dict(row) for row in db.execute("SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY created")]
+            cleanups = [dict(row) for row in db.execute("SELECT * FROM jobs WHERE cleanup_requested=1 ORDER BY updated")]
+        for row in cleanups:
+            if row["id"] not in self.cleaning and not any(key[0] == row["id"] for key in self.running) and len(self.running) + len(self.cleaning) < self.concurrency:
+                self.cleaning[row["id"]] = self.pool.submit(retry_job_cleanup, self.store, row)
         for row in rows:
             job = self.store.get(row["owner"], row["id"])
             if job is None:
@@ -100,7 +114,7 @@ class JobManager:
                 continue
             for index, slice_ in enumerate(job["slices"]):
                 key = (row["id"], index)
-                if slice_["status"] not in terminal and key not in self.running and len(self.running) < self.concurrency:
+                if slice_["status"] not in terminal and key not in self.running and len(self.running) + len(self.cleaning) < self.concurrency:
                     self.store.update(row["id"], "running")
                     self.running[key] = self.pool.submit(run_slice, self.store, row, index)
                     break  # Let other users/jobs acquire the next free slot.
