@@ -64,7 +64,7 @@ def validate_job(value: Any) -> dict:
     for model in models:
         if not isinstance(model, dict) or set(model) - {"name", "type", "params", "offset_ra_arcsec", "offset_dec_arcsec"}:
             raise ValidationError("Unsupported scene model fields")
-        if not isinstance(model.get("name"), str) or not 1 <= len(model["name"]) <= 80 or not isinstance(model.get("type"), str):
+        if not isinstance(model.get("name"), str) or not 1 <= len(model["name"]) <= 80 or not isinstance(model.get("type"), str) or not 1 <= len(model["type"]) <= 100:
             raise ValidationError("Each model needs a name and registered AstroPhot type")
     calibration = astrophot.get("calibration")
     if not isinstance(calibration, dict) or calibration.get("mode") not in {"estimated", "provided"}:
@@ -124,7 +124,7 @@ class JobStore:
         with self.connect() as db:
             return db.execute("SELECT * FROM jobs WHERE id=? AND owner=?", (job_id, owner)).fetchone()
 
-    def get(self, owner: str, job_id: str) -> dict | None:
+    def get(self, owner: str, job_id: str, *, offset: int = 0, limit: int | None = None) -> dict | None:
         row = self.row(owner, job_id)
         if row is None:
             return None
@@ -132,10 +132,20 @@ class JobStore:
         directory = self.root / job_id
         slices = []
         counts = {key: 0 for key in ("queued", "running", "completed", "failed", "cancelled")}
+        page_bytes = 0
+        next_offset = None
         for index, target in enumerate(request["targets"]):
             slice_id = f"slice-{index:05d}"
             location = directory / slice_id
             state_file = location / "state.json"
+            status_file = location / "status.json"
+            summary = json.loads(status_file.read_text()) if status_file.exists() else json.loads(state_file.read_text()) if state_file.exists() else {"status": "queued"}
+            counts[summary["status"]] += 1
+            if index < offset:
+                continue
+            if limit is not None and (len(slices) >= limit or next_offset is not None):
+                next_offset = next_offset if next_offset is not None else index
+                continue
             state = json.loads(state_file.read_text()) if state_file.exists() else {"status": "queued"}
             state = {"id": slice_id, "target": target, **state}
             state["steps"] = {}
@@ -146,14 +156,22 @@ class JobStore:
                     stage = json.loads(file.read_text())
                     state["steps"][step] = stage
                     state["artifacts"].extend(stage.get("artifacts", []))
-            counts[state["status"]] += 1
+            encoded_size = len(json.dumps(state).encode())
+            if limit is not None and slices and page_bytes + encoded_size > 1_500_000:
+                next_offset = index
+                continue
             slices.append(state)
-        return {"id": job_id, "pipeline": request["pipeline"], "name": request["name"], "status": row["status"], "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "slices": slices}
+            page_bytes += encoded_size
+        return {"id": job_id, "pipeline": request["pipeline"], "name": request["name"], "status": row["status"], "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "totalSlices": len(request["targets"]), "sliceOffset": offset, "sliceLimit": limit, "nextOffset": next_offset, "slices": slices}
 
     def list(self, owner: str, limit: int = 50) -> list[dict]:
         with self.connect() as db:
             ids = [row[0] for row in db.execute("SELECT id FROM jobs WHERE owner=? ORDER BY created DESC LIMIT ?", (owner, min(100, max(1, limit))))]
-        return [self.get(owner, job_id) for job_id in ids]
+        result = []
+        for job_id in ids:
+            snapshot = self.get(owner, job_id, limit=0)
+            result.append({key: value for key, value in snapshot.items() if key not in {"slices", "sliceOffset", "sliceLimit", "nextOffset"}})
+        return result
 
     def update(self, job_id: str, status: str) -> None:
         with self.connect() as db:

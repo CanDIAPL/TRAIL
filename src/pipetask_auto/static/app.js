@@ -6,6 +6,10 @@
   const base = "/api/pipeline-builder/jobs";
   let updating = false;
   const open = new Set();
+  const pages = new Map();
+  const offsets = new Map();
+  const views = new Map();
+  const loading = new Set();
   const node = (tag, className, text) => {
     const element = document.createElement(tag);
     if (className) element.className = className;
@@ -35,20 +39,43 @@
     if (slice.artifacts?.length) section.append(node("p", "job-meta", slice.artifacts.length + " results available in SILKEN Jobs and viewers"));
     return section;
   }
-  function renderJob(job) {
-    const details = node("details", "job");
-    details.open = open.has(job.id);
-    details.addEventListener("toggle", () => details.open ? open.add(job.id) : open.delete(job.id));
-    const summary = node("summary");
-    const info = node("div");
-    info.append(node("div", "job-title", job.name || "AstroPhot"), node("div", "job-meta", date(job.createdAt)));
-    const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
-    summary.append(info, node("span", "summary-count job-meta", (job.counts?.completed || 0) + "/" + total + " slices complete"), badge(job.status));
-    details.append(summary);
-    const slices = node("div", "slices");
-    for (const slice of job.slices || []) slices.append(renderSlice(slice));
+  async function loadPage(job, force = false) {
+    if (loading.has(job.id)) return;
+    const cached = pages.get(job.id);
+    if (!force && cached && Date.now() - cached.fetchedAt < 4000) return;
+    loading.add(job.id);
+    const history = offsets.get(job.id) || [0];
+    offsets.set(job.id, history);
+    try {
+      const data = await request(base + "/" + encodeURIComponent(job.id) + "?offset=" + history[history.length - 1] + "&limit=100");
+      pages.set(job.id, {data, fetchedAt: Date.now()});
+      renderPage(job);
+    } catch (error) {status.textContent = error.message; status.className = "error";}
+    finally {loading.delete(job.id);}
+  }
+  function renderPage(job) {
+    const slices = views.get(job.id);
+    if (!slices) return;
+    const data = pages.get(job.id)?.data;
+    slices.replaceChildren();
+    if (!data) {slices.append(node("p", "job-meta", "Loading slice details…")); return;}
+    for (const slice of data.slices || []) slices.append(renderSlice(slice));
+    const actions = node("div", "actions");
+    const history = offsets.get(job.id) || [0];
+    if (history.length > 1) {
+      const previous = node("button", "secondary", "Previous slices");
+      previous.addEventListener("click", () => {history.pop(); offsets.set(job.id, history); loadPage(job, true);});
+      actions.append(previous);
+    }
+    actions.append(node("span", "job-meta", "Showing " + (data.sliceOffset + 1) + "–" + (data.sliceOffset + (data.slices?.length || 0)) + " of " + data.totalSlices));
+    if (Number.isInteger(data.nextOffset)) {
+      const next = node("button", "secondary", "Next slices");
+      next.addEventListener("click", () => {history.push(data.nextOffset); offsets.set(job.id, history); loadPage(job, true);});
+      actions.append(next);
+    }
+    slices.append(actions);
     if (["running", "queued"].includes(job.status)) {
-      const actions = node("div", "actions");
+      const controls = node("div", "actions");
       const cancel = node("button", "danger", "Cancel remaining slices");
       cancel.type = "button";
       cancel.addEventListener("click", async () => {
@@ -57,10 +84,27 @@
         catch (error) {status.textContent = error.message; status.className = "error";}
         finally {cancel.disabled = false;}
       });
-      actions.append(cancel);
-      slices.append(actions);
+      controls.append(cancel);
+      slices.append(controls);
     }
+  }
+  function renderJob(job) {
+    const details = node("details", "job");
+    details.open = open.has(job.id);
+    details.addEventListener("toggle", () => {
+      if (details.open) {open.add(job.id); loadPage(job);}
+      else open.delete(job.id);
+    });
+    const summary = node("summary");
+    const info = node("div");
+    info.append(node("div", "job-title", job.name || "AstroPhot"), node("div", "job-meta", date(job.createdAt)));
+    const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
+    summary.append(info, node("span", "summary-count job-meta", (job.counts?.completed || 0) + "/" + total + " slices complete"), badge(job.status));
+    details.append(summary);
+    const slices = node("div", "slices");
+    views.set(job.id, slices);
     details.append(slices);
+    renderPage(job);
     return details;
   }
   async function update() {
@@ -71,6 +115,7 @@
       const data = await request(base);
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
       root.replaceChildren(...jobs.map(renderJob));
+      await Promise.allSettled(jobs.filter(job => open.has(job.id)).map(job => loadPage(job)));
       status.textContent = jobs.length ? "Updated " + new Date().toLocaleTimeString() + " · " + jobs.length + " runs" : "No pipeline runs yet. Open SILKEN, choose AstroPhot, and select a sky region or table rows.";
       status.className = "";
     } catch (error) {status.textContent = error.message; status.className = "error";}

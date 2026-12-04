@@ -94,6 +94,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/launch/pipetask/assets/app.css").status_code, 200)
         self.assertIn("script-src 'self'", page.headers["content-security-policy"])
 
+    def test_summary_and_detail_pagination_keep_all_counts(self):
+        payload = example_job()
+        payload["targets"] = [{**payload["targets"][0], "id": str(i)} for i in range(7)]
+        submitted = self.client.post("/api/jobs", headers=self.headers, json=payload).json()
+        summaries = self.client.get("/api/jobs", headers=self.headers).json()["jobs"]
+        self.assertNotIn("slices", summaries[0])
+        self.assertEqual(summaries[0]["counts"]["queued"], 7)
+        first = self.client.get("/api/jobs/" + submitted["id"] + "?offset=0&limit=3", headers=self.headers).json()
+        second = self.client.get("/api/jobs/" + submitted["id"] + "?offset=3&limit=3", headers=self.headers).json()
+        self.assertEqual(first["nextOffset"], 3)
+        self.assertEqual(second["nextOffset"], 6)
+        self.assertEqual(first["counts"]["queued"], 7)
+        self.assertEqual([s["target"]["id"] for s in first["slices"]], ["0", "1", "2"])
+        self.assertEqual([s["target"]["id"] for s in second["slices"]], ["3", "4", "5"])
+
 
 if __name__ == "__main__":
     unittest.main()

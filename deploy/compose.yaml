@@ -6,8 +6,7 @@ services:
         BUILD_COMMIT: ${PIPETASK_BUILD_COMMIT:-unknown}
     image: candiapl/pipetask-auto:staging
     restart: unless-stopped
-    ports:
-      - "${PIPETASK_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+    network_mode: host
     env_file: .env
     environment:
       PIPETASK_STATE_DIR: /var/lib/pipetask-auto

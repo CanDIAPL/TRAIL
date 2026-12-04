@@ -2,6 +2,8 @@
 
 A separate deterministic **automation library** and **Rubin pipetask orchestration service** for CanDIAPL.
 
+Source repository: [CanDIAPL/pipetask](https://github.com/CanDIAPL/pipetask).
+
 The MMP developer builder declares typed inputs, outputs and graph connections. The compiler generates readable Python PipelineTaskConnections, PipelineTaskConfig and PipelineTask.run implementations plus a pipeline YAML document. Generation does not run code. The orchestration service executes the generated graph with the real Rubin pipetask CLI and Butler.
 
 The first running pipeline is:
@@ -103,7 +105,9 @@ CADC credentials remain in SILKEN. The pipeline process sees the server callback
 
 ## Staging deployment
 
-The service listens on port **8000**. The MMP proxy mounts its non-sensitive UI at /launch/pipetask and lists it at /tools. The UI reads private job data through authenticated MMP /api/pipeline-builder/jobs routes. Compiler generation remains a separate MMP builder feature.
+The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The MMP proxy mounts its non-sensitive UI at /launch/pipetask and lists it at /tools. The UI reads private job data through authenticated MMP /api/pipeline-builder/jobs routes. Compiler generation remains a separate MMP builder feature.
+
+Job listing returns compact summaries. Detail and events endpoints accept offset/limit (default 100, maximum 200) and return totalSlices, sliceOffset, sliceLimit and nullable nextOffset. A page may contain fewer slices when its artifacts approach the response size bound; follow nextOffset rather than assuming a fixed page size.
 
 Configure independent 32+ character PIPETASK_API_TOKEN and PIPETASK_CALLBACK_TOKEN values through the deployment secret mechanism. Configure the fixed SILKEN staging callback origin. deploy/env.example contains names only; deploy/compose.yaml supplies resource limits and a persistent volume. The worker coordinator must run in a single service process; slice concurrency is controlled by PIPETASK_CONCURRENCY (default 2, maximum 8).
 

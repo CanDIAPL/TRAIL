@@ -100,9 +100,13 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     if len(by_id) != len(tasks):
         raise ValidationError("Task IDs must be unique")
     ports = {(task["id"], kind, field["name"]): field for task in tasks for kind in ("inputs", "outputs") for field in task[kind]}
+    output_datasets = set()
     for (task_id, kind, name), field in ports.items():
         if kind == "outputs":
             field["dataset"] = identifier(task_id + "_" + name, "Combined task and output dataset name")
+            if field["dataset"] in output_datasets:
+                raise ValidationError("Derived output dataset names collide; rename the task or output")
+            output_datasets.add(field["dataset"])
     producers: dict[tuple[str, str], tuple[str, str]] = {}
     graph = {task_id: set() for task_id in by_id}
     normalized_edges = []
@@ -147,6 +151,8 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
                 original = next(item for item in raw_tasks if item["id"] == task["id"])
                 original_input = next(item for item in original.get("inputs", []) if item["name"] == field["name"])
                 field["dataset"] = identifier(original_input.get("dataset") or (task["id"] + "_" + field["name"]), "External dataset name")
+                if field["dataset"] in output_datasets:
+                    raise ValidationError("Unwired input aliases a produced dataset; declare the connection explicitly")
     visited, active = set(), set()
     def visit(task_id):
         if task_id in active:

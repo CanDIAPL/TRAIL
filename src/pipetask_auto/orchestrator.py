@@ -18,6 +18,11 @@ from .registry import catalog
 from .security import private_json, public_error
 
 
+def slice_state(path: Path, value: dict) -> None:
+    private_json(path, value)
+    private_json(path.parent / "status.json", {"status": value["status"], "updatedAt": value["updatedAt"]})
+
+
 def run_slice(store: JobStore, row: dict, index: int) -> None:
     request = json.loads(row["request"])
     identity = json.loads(row["identity"])
@@ -27,9 +32,9 @@ def run_slice(store: JobStore, row: dict, index: int) -> None:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     state = directory / "state.json"
     if (directory / "cancel").exists() or (directory.parent / "cancel").exists():
-        private_json(state, {"status": "cancelled", "updatedAt": time.time()})
+        slice_state(state, {"status": "cancelled", "updatedAt": time.time()})
         return
-    private_json(state, {"status": "running", "updatedAt": time.time()})
+    slice_state(state, {"status": "running", "updatedAt": time.time()})
     attempt = directory / ("attempt-" + uuid.uuid4().hex)
     attempt.mkdir(mode=0o700)
     entries = catalog()
@@ -54,16 +59,16 @@ def run_slice(store: JobStore, row: dict, index: int) -> None:
             os.chmod(attempt / "worker.log", 0o600)
             result = subprocess.run([sys.executable, "-m", "pipetask_auto.worker", str(attempt)], cwd=attempt, env=environment, stdout=log, stderr=subprocess.STDOUT, shell=False, timeout=172800)
         if (directory / "cancel").exists():
-            private_json(state, {"status": "cancelled", "updatedAt": time.time()})
+            slice_state(state, {"status": "cancelled", "updatedAt": time.time()})
         elif result.returncode != 0:
-            private_json(state, {"status": "failed", "error": "A pipeline step failed. The downstream fit was not started unless its cutout succeeded.", "updatedAt": time.time()})
+            slice_state(state, {"status": "failed", "error": "A pipeline step failed. The downstream fit was not started unless its cutout succeeded.", "updatedAt": time.time()})
         else:
             output = directory / "astrophot.completed.json"
             if not output.exists():
                 raise RuntimeError("Quantum graph completed without its declared fit output")
-            private_json(state, {"status": "completed", "outputs": json.loads(output.read_text()), "updatedAt": time.time()})
+            slice_state(state, {"status": "completed", "outputs": json.loads(output.read_text()), "updatedAt": time.time()})
     except BaseException as exc:
-        private_json(state, {"status": "failed", "error": public_error(exc), "updatedAt": time.time()})
+        slice_state(state, {"status": "failed", "error": public_error(exc), "updatedAt": time.time()})
 
 
 class JobManager:
@@ -89,6 +94,7 @@ class JobManager:
         for key, future in list(self.running.items()):
             if future.done():
                 future.result()
+                self.store.update(key[0], "running")
                 del self.running[key]
         with self.store.connect() as db:
             rows = [dict(row) for row in db.execute("SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY created")]

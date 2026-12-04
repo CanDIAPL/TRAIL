@@ -155,6 +155,22 @@ class GraphTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.compile()
 
+    def test_external_alias_cannot_create_an_undeclared_dependency(self):
+        self.request["pipeline"]["connections"] = []
+        self.request["pipeline"]["externalInputs"] = [{"task": "second", "input": "number"}]
+        self.request["pipeline"]["tasks"][1]["inputs"][0]["dataset"] = "first_number"
+        with self.assertRaisesRegex(ValidationError, "aliases"):
+            self.compile()
+
+    def test_ambiguous_derived_dataset_names_are_rejected(self):
+        self.request["pipeline"]["tasks"] = [
+            {"id": "a_b", "adapter": "test.v1", "inputs": [], "outputs": [{"name": "c"}]},
+            {"id": "a", "adapter": "test.v1", "inputs": [], "outputs": [{"name": "b_c"}]},
+        ]
+        self.request["pipeline"]["connections"] = []
+        with self.assertRaisesRegex(ValidationError, "collide"):
+            self.compile()
+
 
 if __name__ == "__main__":
     unittest.main()

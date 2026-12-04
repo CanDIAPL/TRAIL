@@ -132,17 +132,19 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         return store.create(owner, who, await body(request), request.headers.get("idempotency-key"))
 
     @app.get("/api/jobs/{job_id}")
-    async def get_job(job_id: str, request: Request):
+    async def get_job(job_id: str, request: Request, offset: int = 0, limit: int = 100):
         owner, _ = identity(request)
-        value = store.get(owner, job_id)
+        if offset < 0 or not 1 <= limit <= 200:
+            raise HTTPException(400, "Pagination requires offset >= 0 and limit between 1 and 200")
+        value = store.get(owner, job_id, offset=offset, limit=limit)
         if value is None:
             raise HTTPException(404, "Job not found")
         return value
 
     @app.get("/api/jobs/{job_id}/events")
-    async def events(job_id: str, request: Request):
-        value = await get_job(job_id, request)
-        return {"jobId": job_id, "status": value["status"], "slices": value["slices"], "updatedAt": value["updatedAt"]}
+    async def events(job_id: str, request: Request, offset: int = 0, limit: int = 100):
+        value = await get_job(job_id, request, offset, limit)
+        return {**value, "jobId": job_id}
 
     @app.delete("/api/jobs/{job_id}", status_code=202)
     async def cancel(job_id: str, request: Request):
