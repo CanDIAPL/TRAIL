@@ -12,10 +12,6 @@ A generic **astronomy pipeline orchestrator** with a separate deterministic **au
 
 Source repository: [CanDIAPL/TRAIL](https://github.com/CanDIAPL/TRAIL).
 
-The [brand assets](branding/README.md) include a transparent square emblem,
-light/dark wordmarks, full-name layouts and a multi-resolution favicon. The
-emblem connects astronomy tools along a winding route into a spiral galaxy.
-
 The MMP developer builder declares a graph using ordinary values, objects, tables and files. The automation library generates readable Python and an execution manifest without running the graph. The orchestrator manages ownership, independent slices, dependencies, cancellation and published outputs through a named execution-backend interface. Neither tool declarations nor adapters require a particular survey, instrument or science dataset format.
 
 The first running pipeline is:
