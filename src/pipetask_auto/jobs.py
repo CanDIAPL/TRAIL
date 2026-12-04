@@ -106,7 +106,7 @@ class JobStore:
                 if prior is not None:
                     if prior["digest"] != digest:
                         raise IdempotencyConflict("This Idempotency-Key was already used for a different job request")
-                    return self.get(owner, prior["job"])
+                    return self.get(owner, prior["job"], limit=100)
             active = db.execute("SELECT COUNT(*) FROM jobs WHERE owner=? AND status IN ('queued','running')", (owner,)).fetchone()[0]
             if active >= 10:
                 raise ValidationError("At most 10 active pipeline jobs are allowed per user")
@@ -116,7 +116,7 @@ class JobStore:
         directory = self.root / job_id
         directory.mkdir(mode=0o700)
         private_json(directory / "request.json", {"request": request, "identity": identity})
-        return self.get(owner, job_id)
+        return self.get(owner, job_id, limit=100)
 
     def row(self, owner: str, job_id: str):
         if not isinstance(job_id, str) or len(job_id) != 36:
@@ -189,4 +189,4 @@ class JobStore:
                 slice_dir = directory / f"slice-{index:05d}"
                 slice_dir.mkdir(mode=0o700, exist_ok=True)
                 (slice_dir / "cancel").touch(mode=0o600)
-        return self.get(owner, job_id)
+        return self.get(owner, job_id, limit=100)
