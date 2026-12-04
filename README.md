@@ -1,4 +1,4 @@
-# TRAIL
+# <img src="src/pipetask_auto/static/trail-icon-512.png" width="52" height="52" alt=""> TRAIL
 
 **Task Routing, Automation & Integration Layer**
 
@@ -7,6 +7,10 @@ TRAIL takes its name from [Trail](https://publications.gc.ca/collections/collect
 A generic **astronomy pipeline orchestrator** with a separate deterministic **automation library** for CanDIAPL. Developers declare typed inputs, outputs and connections; the system generates tool wrappers and tracks their execution.
 
 Source repository: [CanDIAPL/TRAIL](https://github.com/CanDIAPL/TRAIL).
+
+The [brand assets](branding/README.md) include a transparent square emblem,
+light/dark wordmarks, full-name layouts and a multi-resolution favicon. The
+emblem connects astronomy tools along a winding route into a spiral galaxy.
 
 The MMP developer builder declares a graph using ordinary values, objects, tables and files. The automation library generates readable Python and an execution manifest without running the graph. The orchestrator manages ownership, independent slices, dependencies, cancellation and published outputs through a named execution-backend interface. Neither tool declarations nor adapters require a particular survey, instrument or science dataset format.
 
