@@ -5,6 +5,8 @@ import unittest
 from pathlib import Path
 
 from pipetask_auto.compiler import compile_graph, compile_task
+from pipetask_auto.execution import get_executor
+from pipetask_auto.automation import get_automation_backend
 from pipetask_auto.metadata import ValidationError, json_data
 from pipetask_auto.registry import approved_callable
 from pipetask_auto.security import authenticated_owner, owner_key, within
@@ -25,6 +27,15 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(names, ["PhotometryConnections", "PhotometryConfig", "PhotometryTask"])
         self.assertIn("storageClass='StructuredDataDict'", one["source"])
         self.assertIn("def run(self, cube)", one["source"])
+
+    def test_backend_selection_is_explicit_and_has_no_fallback(self):
+        self.assertEqual(get_executor().id, "pipetask")
+        self.assertEqual(get_automation_backend().id, "pipetask")
+        for selector in (get_executor, get_automation_backend):
+            with self.assertRaises(ValueError):
+                selector("os.system")
+            with self.assertRaises(ValueError):
+                selector("native")
 
     def test_injection_in_description_is_only_an_ast_literal(self):
         marker = "'); __import__('os').system('touch injected'); #\nclass Injected: pass"

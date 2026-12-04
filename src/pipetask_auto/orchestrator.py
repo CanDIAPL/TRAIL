@@ -1,20 +1,19 @@
-"""Execute real Rubin quantum graphs, independently from the source generator."""
+"""Coordinate typed tool-graph jobs independently from task generation and engines."""
 
 from __future__ import annotations
 
 import concurrent.futures
 import json
 import os
-import subprocess
-import sys
 import threading
 import time
 import uuid
 from pathlib import Path
 
-from .compiler import compile_pipeline
+from .execution import ExecutionRequest, get_executor
 from .jobs import JobStore
 from .registry import catalog
+from .workflows import persisted_job
 from .security import private_json, public_error
 
 
@@ -24,7 +23,7 @@ def slice_state(path: Path, value: dict) -> None:
 
 
 def run_slice(store: JobStore, row: dict, index: int) -> None:
-    request = json.loads(row["request"])
+    request = persisted_job(json.loads(row["request"]))
     identity = json.loads(row["identity"])
     job_id = row["id"]
     slice_id = f"slice-{index:05d}"
@@ -38,35 +37,26 @@ def run_slice(store: JobStore, row: dict, index: int) -> None:
     attempt = directory / ("attempt-" + uuid.uuid4().hex)
     attempt.mkdir(mode=0o700)
     entries = catalog()
-    tasks = [{"id": name, "adapter": adapter.id, "description": adapter.description, "inputs": list(adapter.inputs), "outputs": list(adapter.outputs)} for name, adapter in (("cutout", entries["candiapl.cutout.v1"]), ("astrophot", entries["astrophot.joint.v1"]))]
-    source, pipeline = compile_pipeline(tasks, set(entries))
-    (attempt / "generated_tasks.py").write_text(source, encoding="utf-8")
-    parameters = {"jobId": job_id, "sliceId": slice_id, "identity": identity, "target": request["targets"][index], "cutout": request["cutout"], "astrophot": request["astrophot"]}
-    for config in pipeline["tasks"].values():
-        # PEX overrides parse strings as Python literals. Quote the entire JSON
-        # string as a literal so the override stays a string (not a parsed dict).
-        # repr escapes every user value; nothing here is executable input code.
-        config["config"] = {"config_json": repr(json.dumps(parameters, allow_nan=False))}
-    private_json(attempt / "pipeline.json", pipeline)  # JSON is a strict YAML subset.
-    environment = dict(os.environ)
-    environment["PIPETASK_SLICE_DIR"] = str(directory)
-    source_root = str(Path(__file__).resolve().parents[1])
-    environment["PYTHONPATH"] = os.pathsep.join((str(attempt), source_root))
-    # Prevent numerical libraries multiplying server concurrency by CPU count.
-    environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    slice_request = request["slices"][index]
+    parameters = {}
+    for task in request["pipeline"]["tasks"]:
+        task_id = task["id"]
+        parameters[task_id] = {
+            **request.get("sharedParameters", {}).get(task_id, {}),
+            **slice_request["parameters"].get(task_id, {}),
+            "jobId": job_id, "sliceId": slice_id, "taskId": task_id, "identity": identity,
+        }
+    execution = ExecutionRequest(attempt, directory, request["pipeline"], parameters, slice_request["inputs"], set(entries))
     try:
         with (attempt / "worker.log").open("xb") as log:
             os.chmod(attempt / "worker.log", 0o600)
-            result = subprocess.run([sys.executable, "-m", "pipetask_auto.worker", str(attempt)], cwd=attempt, env=environment, stdout=log, stderr=subprocess.STDOUT, shell=False, timeout=172800)
+            result = get_executor(os.environ.get("PIPETASK_EXECUTOR", "pipetask")).execute(execution, log)
         if (directory / "cancel").exists():
             slice_state(state, {"status": "cancelled", "updatedAt": time.time()})
         elif result.returncode != 0:
-            slice_state(state, {"status": "failed", "error": "A pipeline step failed. The downstream fit was not started unless its cutout succeeded.", "updatedAt": time.time()})
+            slice_state(state, {"status": "failed", "error": "A pipeline step failed. Dependent tasks require their declared upstream outputs.", "updatedAt": time.time()})
         else:
-            output = directory / "astrophot.completed.json"
-            if not output.exists():
-                raise RuntimeError("Quantum graph completed without its declared fit output")
-            slice_state(state, {"status": "completed", "outputs": json.loads(output.read_text()), "updatedAt": time.time()})
+            slice_state(state, {"status": "completed", "outputs": result.outputs, "updatedAt": time.time()})
     except BaseException as exc:
         slice_state(state, {"status": "failed", "error": public_error(exc), "updatedAt": time.time()})
 

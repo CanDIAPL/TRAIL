@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "candiapl-pipetask-auto"
 version = "0.1.0"
-description = "Deterministic PipelineTask generation and isolated astronomy pipeline orchestration"
+description = "Generic astronomy pipeline orchestration with deterministic tool-wrapper automation"
 requires-python = ">=3.12"
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1"]
 

@@ -30,10 +30,13 @@
     const section = node("div", "slice");
     const heading = node("div", "slice-heading");
     const target = slice.target || {};
-    heading.append(node("span", "slice-title", (target.id || slice.id) + " · RA " + Number(target.ra).toFixed(5) + "°, Dec " + Number(target.dec).toFixed(5) + "°"), badge(slice.status));
+    const coordinates = Number.isFinite(target.ra) && Number.isFinite(target.dec) ? " · RA " + target.ra.toFixed(5) + "°, Dec " + target.dec.toFixed(5) + "°" : "";
+    heading.append(node("span", "slice-title", (target.id || slice.id) + coordinates), badge(slice.status));
     section.append(heading);
     const stages = node("div", "stages");
-    stages.append(node("span", "", "Cutout"), badge(slice.steps?.cutout?.status || "pending"), node("span", "", "→"), node("span", "", "AstroPhot"), badge(slice.steps?.astrophot?.status || "pending"));
+    for (const [task, state] of Object.entries(slice.steps || {})) {
+      stages.append(node("span", "", task), badge(state.status || "pending"));
+    }
     section.append(stages);
     if (slice.error) section.append(node("p", "error-message", slice.error));
     if (slice.artifacts?.length) section.append(node("p", "job-meta", slice.artifacts.length + " results available in SILKEN Jobs and viewers"));
@@ -97,7 +100,7 @@
     });
     const summary = node("summary");
     const info = node("div");
-    info.append(node("div", "job-title", job.name || "AstroPhot"), node("div", "job-meta", date(job.createdAt)));
+    info.append(node("div", "job-title", job.name || "Pipeline run"), node("div", "job-meta", date(job.createdAt)));
     const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
     summary.append(info, node("span", "summary-count job-meta", (job.counts?.completed || 0) + "/" + total + " slices complete"), badge(job.status));
     details.append(summary);
@@ -116,7 +119,7 @@
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
       root.replaceChildren(...jobs.map(renderJob));
       await Promise.allSettled(jobs.filter(job => open.has(job.id)).map(job => loadPage(job)));
-      status.textContent = jobs.length ? "Updated " + new Date().toLocaleTimeString() + " · " + jobs.length + " runs" : "No pipeline runs yet. Open SILKEN, choose AstroPhot, and select a sky region or table rows.";
+      status.textContent = jobs.length ? "Updated " + new Date().toLocaleTimeString() + " · " + jobs.length + " runs" : "No pipeline runs yet. Build a pipeline in MMP, or submit AstroPhot regions and table rows from SILKEN.";
       status.className = "";
     } catch (error) {status.textContent = error.message; status.className = "error";}
     finally {updating = false; refresh.disabled = false;}

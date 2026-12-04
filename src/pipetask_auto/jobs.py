@@ -1,4 +1,4 @@
-"""Persistent, owner-scoped jobs; actual work is run by Rubin pipetask processes."""
+"""Persistent, owner-scoped generic graph runs and bounded slice views."""
 
 from __future__ import annotations
 
@@ -15,65 +15,13 @@ from typing import Any
 
 from .metadata import ValidationError, json_data
 from .security import private_json
+from .workflows import persisted_job, validate_job
 
 
 class IdempotencyConflict(ValidationError):
     pass
 
 
-def validate_job(value: Any) -> dict:
-    json_data(value, max_bytes=1_048_576)
-    if not isinstance(value, dict) or set(value) - {"schemaVersion", "pipeline", "name", "targets", "cutout", "astrophot"}:
-        raise ValidationError("Unsupported pipeline request fields")
-    if value.get("schemaVersion") != 1 or value.get("pipeline") != "astrophot":
-        raise ValidationError("The supported pipeline is schemaVersion 1 astrophot")
-    name = value.get("name", "AstroPhot")
-    if not isinstance(name, str) or not name.strip() or len(name) > 120:
-        raise ValidationError("Job name must contain 1–120 characters")
-    targets = value.get("targets")
-    if not isinstance(targets, list) or not 1 <= len(targets) <= 1000:
-        raise ValidationError("Choose between 1 and 1000 sky coordinates per job")
-    normalized = []
-    ids = set()
-    for index, target in enumerate(targets):
-        if not isinstance(target, dict) or set(target) - {"id", "ra", "dec", "width_arcsec", "height_arcsec"}:
-            raise ValidationError("Unsupported sky target fields")
-        entry = dict(target)
-        for key, lower, upper in (("ra", 0, 360), ("dec", -90, 90), ("width_arcsec", 0.01, 3600), ("height_arcsec", 0.01, 3600)):
-            number = entry.get(key)
-            if type(number) not in (int, float) or not math.isfinite(number) or number < lower or number > upper or (key == "ra" and number == 360):
-                raise ValidationError(f"Invalid {key} for target {index + 1}")
-        entry["id"] = entry.get("id", f"target-{index + 1}")
-        if not isinstance(entry["id"], str) or not entry["id"] or len(entry["id"]) > 128 or entry["id"] in ids or any(ord(c) < 32 for c in entry["id"]):
-            raise ValidationError("Target IDs must be unique bounded strings")
-        ids.add(entry["id"])
-        normalized.append(entry)
-    cutout = value.get("cutout")
-    astrophot = value.get("astrophot")
-    if not isinstance(cutout, dict) or not isinstance(astrophot, dict):
-        raise ValidationError("Cutout and AstroPhot configuration are required")
-    if set(cutout) - {"images", "pixels"} or not isinstance(cutout.get("images"), list) or not 1 <= len(cutout["images"]) <= 16:
-        raise ValidationError("Choose between 1 and 16 image sources")
-    if type(cutout.get("pixels", 256)) is not int or not 16 <= cutout.get("pixels", 256) <= 2048:
-        raise ValidationError("Cutout pixels must be an integer between 16 and 2048")
-    if set(astrophot) - {"models", "calibration"}:
-        raise ValidationError("Unsupported AstroPhot configuration")
-    models = astrophot.get("models")
-    if not isinstance(models, list) or not 1 <= len(models) <= 32:
-        raise ValidationError("Choose between 1 and 32 scene models")
-    for model in models:
-        if not isinstance(model, dict) or set(model) - {"name", "type", "params", "offset_ra_arcsec", "offset_dec_arcsec"}:
-            raise ValidationError("Unsupported scene model fields")
-        if not isinstance(model.get("name"), str) or not 1 <= len(model["name"]) <= 80 or not isinstance(model.get("type"), str) or not 1 <= len(model["type"]) <= 100:
-            raise ValidationError("Each model needs a name and registered AstroPhot type")
-    calibration = astrophot.get("calibration")
-    if not isinstance(calibration, dict) or calibration.get("mode") not in {"estimated", "provided"}:
-        raise ValidationError("Choose provided or explicitly estimated calibration")
-    if calibration["mode"] == "estimated":
-        fwhm = calibration.get("psf_fwhm_arcsec")
-        if calibration.get("acknowledged") is not True or type(fwhm) not in (int, float) or not 0 < fwhm <= 3600:
-            raise ValidationError("Estimated calibration requires acknowledgement and a positive PSF FWHM")
-    return {"schemaVersion": 1, "pipeline": "astrophot", "name": name.strip(), "targets": normalized, "cutout": {**cutout, "pixels": cutout.get("pixels", 256)}, "astrophot": astrophot}
 
 
 class JobStore:
@@ -128,13 +76,14 @@ class JobStore:
         row = self.row(owner, job_id)
         if row is None:
             return None
-        request = json.loads(row["request"])
+        request = persisted_job(json.loads(row["request"]))
         directory = self.root / job_id
         slices = []
         counts = {key: 0 for key in ("queued", "running", "completed", "failed", "cancelled")}
         page_bytes = 0
         next_offset = None
-        for index, target in enumerate(request["targets"]):
+        for index, slice_ in enumerate(request["slices"]):
+            target = slice_["target"]
             slice_id = f"slice-{index:05d}"
             location = directory / slice_id
             state_file = location / "state.json"
@@ -150,7 +99,8 @@ class JobStore:
             state = {"id": slice_id, "target": target, **state}
             state["steps"] = {}
             state["artifacts"] = []
-            for step in ("cutout", "astrophot"):
+            for step in (task["id"] for task in request["pipeline"]["tasks"]):
+                state["steps"][step] = {"status": "pending"}
                 file = location / f"{step}.state.json"
                 if file.exists():
                     stage = json.loads(file.read_text())
@@ -162,7 +112,7 @@ class JobStore:
                 continue
             slices.append(state)
             page_bytes += encoded_size
-        return {"id": job_id, "pipeline": request["pipeline"], "name": request["name"], "status": row["status"], "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "totalSlices": len(request["targets"]), "sliceOffset": offset, "sliceLimit": limit, "nextOffset": next_offset, "slices": slices}
+        return {"id": job_id, "pipeline": request["pipeline"]["id"], "name": request["name"], "status": row["status"], "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "totalSlices": len(request["slices"]), "sliceOffset": offset, "sliceLimit": limit, "nextOffset": next_offset, "slices": slices}
 
     def list(self, owner: str, limit: int = 50) -> list[dict]:
         with self.connect() as db:
@@ -184,8 +134,8 @@ class JobStore:
         if row["status"] in {"queued", "running"}:
             directory = self.root / job_id
             (directory / "cancel").touch(mode=0o600)
-            request = json.loads(row["request"])
-            for index in range(len(request["targets"])):
+            request = persisted_job(json.loads(row["request"]))
+            for index in range(len(request["slices"])):
                 slice_dir = directory / f"slice-{index:05d}"
                 slice_dir.mkdir(mode=0o700, exist_ok=True)
                 (slice_dir / "cancel").touch(mode=0o600)

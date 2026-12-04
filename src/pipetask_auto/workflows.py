@@ -1,0 +1,111 @@
+"""Generic run declarations: approved typed graphs plus independent slice inputs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .compiler import compile_graph
+from .metadata import ValidationError, json_data, variable
+from .registry import catalog
+
+RESERVED_PARAMETERS = {"identity", "jobId", "sliceId", "taskId"}
+
+
+def validate_value(value: Any, port: dict) -> None:
+    """Validate the declared JSON base type and multiplicity before Butler ingest."""
+    if value is None and (port["cardinality"] == "optional" or not port["required"]):
+        return
+    dtype = port["type"]
+    validators = {
+        "any": lambda value: True,
+        "string": lambda value: type(value) is str,
+        "integer": lambda value: type(value) is int,
+        "number": lambda value: type(value) in (int, float),
+        "boolean": lambda value: type(value) is bool,
+        "array": lambda value: type(value) is list,
+        "object": lambda value: type(value) is dict,
+        "file": lambda value: type(value) in (str, dict),
+        "table": lambda value: type(value) in (dict, list),
+    }
+    values = value if port["cardinality"] == "many" and type(value) is list else [value]
+    if port["cardinality"] == "many" and type(value) is not list:
+        raise ValidationError(f"External input {port['name']} requires an array of values")
+    if not all(validators[dtype](item) for item in values):
+        raise ValidationError(f"External input {port['name']} does not match its declared {dtype} type")
+
+
+def validate_registered_contracts(graph: dict, entries: dict) -> None:
+    """Compilation may draft contracts; execution must match installed callables."""
+    for task in graph["tasks"]:
+        adapter = entries[task["adapter"]]
+        for kind in ("inputs", "outputs"):
+            declared = {port["name"]: port for port in task[kind]}
+            installed = {port["name"]: variable(port, "Installed adapter port") for port in getattr(adapter, kind)}
+            if declared.keys() != installed.keys():
+                raise ValidationError(f"Task {task['id']} {kind} must match the registered adapter")
+            for name, port in declared.items():
+                if any(port[field] != installed[name][field] for field in ("type", "cardinality", "required")):
+                    raise ValidationError(f"Task {task['id']}.{name} changes a registered port type or cardinality")
+                if installed[name].get("units") and port.get("units") != installed[name]["units"]:
+                    raise ValidationError(f"Task {task['id']}.{name} changes registered units")
+
+
+def validate_job(value: Any) -> dict:
+    json_data(value, max_bytes=1_048_576)
+    entries = catalog()
+    if isinstance(value, dict) and value.get("pipeline") == "astrophot":
+        from .presets.astrophot import expand, validate_astrophot_job
+        return expand(validate_astrophot_job(value), entries)
+    if not isinstance(value, dict) or set(value) - {"schemaVersion", "pipeline", "name", "slices"} or value.get("schemaVersion") != 1:
+        raise ValidationError("Expected schemaVersion 1, a declared pipeline graph and slices")
+    compiled = compile_graph({"schemaVersion": 1, "pipeline": value.get("pipeline")}, set(entries))
+    graph = compiled["manifest"]
+    validate_registered_contracts(graph, entries)
+    name = value.get("name", graph["id"])
+    if not isinstance(name, str) or not name.strip() or len(name) > 120:
+        raise ValidationError("Job name must contain 1–120 characters")
+    slices = value.get("slices")
+    if not isinstance(slices, list) or not 1 <= len(slices) <= 1000:
+        raise ValidationError("A pipeline job requires 1–1000 independent slices")
+    task_ids = {task["id"] for task in graph["tasks"]}
+    ports = {(task["id"], port["name"]): port for task in graph["tasks"] for port in task["inputs"]}
+    externals = {(item["task"], item["input"]) for item in graph["externalInputs"]}
+    normalized, ids = [], set()
+    for index, slice_ in enumerate(slices):
+        if not isinstance(slice_, dict) or set(slice_) - {"id", "parameters", "inputs"}:
+            raise ValidationError("A slice accepts only id, per-task parameters and external inputs")
+        id_ = slice_.get("id", f"item-{index + 1}")
+        if not isinstance(id_, str) or not 1 <= len(id_) <= 128 or id_ in ids or any(ord(c) < 32 for c in id_):
+            raise ValidationError("Slice IDs must be unique bounded strings")
+        ids.add(id_)
+        parameters = slice_.get("parameters", {})
+        if not isinstance(parameters, dict) or set(parameters) - task_ids:
+            raise ValidationError("Slice parameters must name declared tasks")
+        for configuration in parameters.values():
+            if not isinstance(configuration, dict) or RESERVED_PARAMETERS & set(configuration):
+                raise ValidationError("Parameters must be data objects; execution identity is server-controlled")
+        inputs = slice_.get("inputs", {})
+        if not isinstance(inputs, dict) or set(inputs) - task_ids:
+            raise ValidationError("External inputs must name declared tasks")
+        supplied = set()
+        for task_id, values in inputs.items():
+            if not isinstance(values, dict):
+                raise ValidationError("External inputs must map input names to values")
+            for input_name, data in values.items():
+                key = (task_id, input_name)
+                if key not in externals:
+                    raise ValidationError("Only explicitly declared external inputs can be ingested")
+                validate_value(data, ports[key])
+                supplied.add(key)
+        for key in externals - supplied:
+            if ports[key]["required"] and ports[key]["cardinality"] != "optional":
+                raise ValidationError(f"Slice {id_} is missing external input {key[0]}.{key[1]}")
+        normalized.append({"id": id_, "target": {"id": id_}, "parameters": parameters, "inputs": inputs})
+    return {"schemaVersion": 1, "pipeline": graph, "name": name.strip(), "slices": normalized}
+
+
+def persisted_job(value: dict) -> dict:
+    """Read original AstroPhot requests written before the generic job schema."""
+    if value.get("pipeline") == "astrophot":
+        return validate_job(value)
+    return value

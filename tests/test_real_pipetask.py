@@ -16,7 +16,7 @@ from unittest.mock import patch
 from pipetask_auto.jobs import JobStore
 from pipetask_auto.orchestrator import run_slice
 from pipetask_auto.security import owner_key
-from test_api import example_job
+from test_api import example_job, generic_job
 
 
 class RealPipetaskTests(unittest.TestCase):
@@ -26,6 +26,7 @@ class RealPipetaskTests(unittest.TestCase):
         self.calls = []
         self.steps = {}
         self.fail_cutout = False
+        self.external_step = None
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -59,7 +60,7 @@ class RealPipetaskTests(unittest.TestCase):
                 if not cutout:
                     # The dependency must carry the actual preceding step output.
                     assert body["inputs"]["cube"]["target"] == body["target"]
-                    assert body["inputs"]["cube"]["step_id"] == "step-1"
+                    assert body["inputs"]["cube"]["step_id"] == (outer.external_step or "step-1")
                     output["parameters"] = {"chi2_ndf": 1.0}
                 self.response({"id": step_id, "status": "completed", "outputs": {"cube" if cutout else "fit": output}, "artifacts": []})
 
@@ -75,10 +76,10 @@ class RealPipetaskTests(unittest.TestCase):
         self.server.server_close()
         self.temp.cleanup()
 
-    def execute(self):
+    def execute(self, payload=None):
         store = JobStore(self.root)
         owner = owner_key("cadc", "mike")
-        job = store.create(owner, {"issuer": "cadc", "subject": "mike"}, example_job())
+        job = store.create(owner, {"issuer": "cadc", "subject": "mike"}, payload or example_job())
         row = dict(store.row(owner, job["id"]))
         run_slice(store, row, 0)
         result = store.get(owner, job["id"])
@@ -90,7 +91,7 @@ class RealPipetaskTests(unittest.TestCase):
         logs = "\n".join(path.read_text() for path in self.logs)
         self.assertEqual(result["status"], "completed", logs)
         self.assertEqual([entry["adapter"] for entry in self.calls], ["candiapl.cutout.v1", "astrophot.joint.v1"])
-        self.assertIn("fit", result["outputs"])
+        self.assertIn("fit", result["outputs"]["astrophot"])
         self.assertEqual(len(list(self.root.glob("*/slice-*/attempt-*/pipeline.qgraph"))), 1)
         self.assertIn("2 quanta", logs)
 
@@ -99,7 +100,22 @@ class RealPipetaskTests(unittest.TestCase):
         result = self.execute()
         self.assertEqual(result["status"], "failed")
         self.assertEqual([entry["adapter"] for entry in self.calls], ["candiapl.cutout.v1"])
-        self.assertNotIn("astrophot", result["steps"])
+        self.assertEqual(result["steps"]["astrophot"]["status"], "pending")
+
+    def test_generic_graph_ingests_external_input_and_executes_named_task(self):
+        payload = generic_job()
+        original = example_job()
+        target = original["targets"][0]
+        self.external_step = "owned-prior-cutout"
+        payload["slices"][0]["inputs"]["photometry"]["cube"] = {"step_id": self.external_step, "target": target}
+        payload["slices"][0]["parameters"] = {"photometry": {"target": target, "cutout": original["cutout"], "astrophot": original["astrophot"]}}
+        result = self.execute(payload)
+        logs = "\n".join(path.read_text() for path in self.logs)
+        self.assertEqual(result["status"], "completed", logs)
+        self.assertEqual([entry["adapter"] for entry in self.calls], ["astrophot.joint.v1"])
+        self.assertEqual(self.calls[0]["inputs"]["cube"]["step_id"], self.external_step)
+        self.assertIn("photometry", result["steps"])
+        self.assertIn("fit", result["outputs"]["photometry"])
 
 
 if __name__ == "__main__":

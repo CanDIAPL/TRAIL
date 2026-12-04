@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .compiler import compile_graph, compile_task
+from .execution import get_executor
 from .jobs import IdempotencyConflict, JobStore
 from .metadata import ValidationError
 from .orchestrator import JobManager
@@ -32,6 +33,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     async def lifespan(app):
         if len(api_token) < 32:
             raise RuntimeError("PIPETASK_API_TOKEN must contain at least 32 random characters")
+        get_executor(os.environ.get("PIPETASK_EXECUTOR", "pipetask"))
         if start_workers:
             manager.start()
         yield
@@ -94,11 +96,11 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
             installed = importlib.util.find_spec("lsst.ctrl.mpexec") is not None
         except ModuleNotFoundError:
             installed = False
-        return {"status": "ok", "version": __version__, "pipetaskAvailable": installed, "callbacksConfigured": bool(os.environ.get("PIPETASK_CALLBACK_URL") and len(os.environ.get("PIPETASK_CALLBACK_TOKEN", "")) >= 32)}
+        return {"status": "ok", "version": __version__, "build_commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "pipetaskAvailable": installed, "callbacksConfigured": bool(os.environ.get("PIPETASK_CALLBACK_URL") and len(os.environ.get("PIPETASK_CALLBACK_TOKEN", "")) >= 32)}
 
     @app.get("/api/build-info")
     async def build_info():
-        return {"name": "Pipetask Auto", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "compilerSchemaVersion": 1}
+        return {"name": "Pipetask Auto", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "compilerSchemaVersion": 1}
 
     @app.get("/", response_class=HTMLResponse)
     @app.get(base_path, response_class=HTMLResponse)

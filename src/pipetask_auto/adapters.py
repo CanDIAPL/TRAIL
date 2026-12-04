@@ -15,8 +15,8 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-from .metadata import ValidationError, json_data
-from .security import private_json, upstream_json
+from .metadata import ValidationError, identifier, json_data, variable
+from .security import private_json, public_error, upstream_json
 
 
 class StepCancelled(RuntimeError):
@@ -38,9 +38,12 @@ def unwrap_value(value: dict | None, default: Any = None) -> Any:
 
 def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
     workdir = Path(os.environ["PIPETASK_SLICE_DIR"]).resolve()
-    key = "cutout" if adapter == "candiapl.cutout.v1" else "astrophot"
+    output_name = "cube" if adapter == "candiapl.cutout.v1" else "fit"
+    key = identifier(parameters.get("taskId") or ("cutout" if adapter == "candiapl.cutout.v1" else "astrophot"), "Task ID")
     state_path = workdir / f"{key}.state.json"
     completed = workdir / f"{key}.completed.json"
+    if (workdir / "cancel").exists():
+        raise StepCancelled("Slice was cancelled before remote submission")
     if completed.exists():
         return json.loads(completed.read_text(encoding="utf-8"))
     url = os.environ.get("PIPETASK_CALLBACK_URL", "")
@@ -48,7 +51,7 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
     if not url or len(token) < 32:
         raise RuntimeError("SILKEN callback service is not configured")
     owner_headers = {"x-candiapl-subject": parameters["identity"]["subject"], "x-candiapl-issuer": parameters["identity"]["issuer"]}
-    idempotency_key = hashlib.sha256((parameters["jobId"] + "/" + parameters["sliceId"] + "/" + adapter).encode()).hexdigest()
+    idempotency_key = hashlib.sha256((parameters["jobId"] + "/" + parameters["sliceId"] + "/" + key + "/" + adapter).encode()).hexdigest()
     body = {"adapter": adapter, "target": parameters["target"], "cutout": parameters["cutout"], "astrophot": parameters["astrophot"], "inputs": inputs, "idempotencyKey": idempotency_key}
     last = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     step_id = last.get("id")
@@ -87,12 +90,12 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
         private_json(state_path, state)
         if phase == "completed":
             outputs = status.get("outputs")
-            if not isinstance(outputs, dict) or set(outputs) != ({"cube"} if key == "cutout" else {"fit"}):
+            if not isinstance(outputs, dict) or set(outputs) != {output_name}:
                 raise ValidationError("Worker omitted the declared output manifest")
             json_data(outputs, max_bytes=4_194_304)
             # A cutout output must stay bound to its specific input coordinate.
             # SILKEN validates ownership again when consuming this manifest.
-            output = outputs["cube" if key == "cutout" else "fit"]
+            output = outputs[output_name]
             if not isinstance(output, dict):
                 raise ValidationError("Worker output manifest must be an object")
             output.setdefault("stepId", step_id)
@@ -119,6 +122,7 @@ def run_astrophot(parameters: dict, cube: dict) -> dict:
 
 def dispatch(adapter_id: str, parameters: dict, inputs: dict) -> dict:
     from .registry import approved_callable, catalog
+    from .workflows import validate_value
     if not isinstance(parameters, dict) or not isinstance(inputs, dict):
         raise ValidationError("Task parameters and inputs must be JSON objects")
     entry = catalog().get(adapter_id)
@@ -128,7 +132,30 @@ def dispatch(adapter_id: str, parameters: dict, inputs: dict) -> dict:
     if set(inputs) != set(declared):
         raise ValidationError("Task inputs do not match the approved adapter")
     approved_callable(entry.callable, declared)
-    result = entry.callable(parameters=parameters, **inputs)
-    if not isinstance(result, dict) or set(result) != {field["name"] for field in entry.outputs}:
-        raise ValidationError("Adapter returned undeclared outputs")
-    return result
+    for port in entry.inputs:
+        validate_value(inputs[port["name"]], variable(port, "Installed input"))
+    state_path = None
+    if parameters.get("taskId") and os.environ.get("PIPETASK_SLICE_DIR"):
+        task_id = identifier(parameters["taskId"], "Task ID")
+        state_path = Path(os.environ["PIPETASK_SLICE_DIR"]) / f"{task_id}.state.json"
+    def mark(status, error=None):
+        if state_path is None:
+            return
+        prior = json.loads(state_path.read_text()) if state_path.exists() else {}
+        value = {**prior, "adapter": adapter_id, "status": status, "updatedAt": time.time()}
+        if error:
+            value["error"] = error
+        private_json(state_path, value)
+    mark("running")
+    try:
+        result = entry.callable(parameters=parameters, **inputs)
+        if not isinstance(result, dict) or set(result) != {field["name"] for field in entry.outputs}:
+            raise ValidationError("Adapter returned undeclared outputs")
+        for port in entry.outputs:
+            validate_value(result[port["name"]], variable(port, "Installed output"))
+        json_data(result, max_bytes=4_194_304)
+        mark("completed")
+        return result
+    except Exception as exc:
+        mark("cancelled" if isinstance(exc, StepCancelled) else "failed", public_error(exc))
+        raise

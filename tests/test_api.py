@@ -1,17 +1,26 @@
 import copy
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from pipetask_auto.jobs import validate_job
 from pipetask_auto.metadata import ValidationError
 from pipetask_auto.service import create_app
+from pipetask_auto.registry import catalog
 
 
 def example_job():
     return {"schemaVersion": 1, "pipeline": "astrophot", "name": "M51 test", "targets": [{"id": "row-1", "ra": 202.4696, "dec": 47.1952, "width_arcsec": 60, "height_arcsec": 40}], "cutout": {"images": [{"type": "hips", "hips_id": "CDS/P/PanSTARRS/DR1/g"}], "pixels": 256}, "astrophot": {"models": [{"name": "galaxy", "type": "sersic galaxy model"}], "calibration": {"mode": "estimated", "acknowledged": True, "psf_fwhm_arcsec": 1.2}}}
+
+
+def generic_job():
+    adapter = catalog()["astrophot.joint.v1"]
+    task = {"id": "photometry", "adapter": adapter.id, "inputs": list(adapter.inputs), "outputs": list(adapter.outputs)}
+    return {"schemaVersion": 1, "pipeline": {"id": "reuse_images", "tasks": [task], "connections": [], "externalInputs": [{"task": "photometry", "input": "cube"}]}, "slices": [{"id": "object-1", "inputs": {"photometry": {"cube": {"step_id": "owned-cutout", "target": {"id": "object-1"}}}}}]}
 
 
 class ApiTests(unittest.TestCase):
@@ -30,6 +39,15 @@ class ApiTests(unittest.TestCase):
         result = self.client.post("/api/jobs", json=example_job(), headers={"x-candiapl-subject": "mike", "x-candiapl-issuer": "cadc"})
         self.assertEqual(result.status_code, 401)
         self.assertEqual(self.client.get("/api/adapters").status_code, 401)
+
+    def test_activation_health_reports_the_deployed_source(self):
+        with patch.dict(os.environ, {"PIPETASK_BUILD_COMMIT": "a" * 40, "PIPETASK_EXECUTOR": "pipetask", "PIPETASK_CALLBACK_URL": "https://silken.example/workspace", "PIPETASK_CALLBACK_TOKEN": "b" * 40}):
+            health = self.client.get("/healthz").json()
+            self.assertEqual(health["status"], "ok")
+            self.assertEqual(health["build_commit"], "a" * 40)
+            self.assertEqual(health["executor"], "pipetask")
+            self.assertTrue(health["callbacksConfigured"])
+            self.assertEqual(self.client.get("/api/build-info").json()["commit"], health["build_commit"])
 
     def test_other_owner_cannot_read_cancel_or_enumerate(self):
         submitted = self.client.post("/api/jobs", headers=self.headers, json=example_job())
@@ -108,6 +126,32 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(first["counts"]["queued"], 7)
         self.assertEqual([s["target"]["id"] for s in first["slices"]], ["0", "1", "2"])
         self.assertEqual([s["target"]["id"] for s in second["slices"]], ["3", "4", "5"])
+
+    def test_generic_run_accepts_declared_graph_and_independent_slices(self):
+        payload = generic_job()
+        payload["slices"].append({**copy.deepcopy(payload["slices"][0]), "id": "object-2"})
+        response = self.client.post("/api/jobs", headers=self.headers, json=payload)
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["pipeline"], "reuse_images")
+        self.assertEqual(response.json()["totalSlices"], 2)
+        self.assertEqual(response.json()["slices"][1]["target"], {"id": "object-2"})
+        self.assertNotIn("parameters", response.json()["slices"][0])
+
+    def test_generic_run_rejects_missing_untyped_and_undeclared_external_values(self):
+        for values in ({}, {"cube": []}, {"cube": {}, "unknown": {}}):
+            payload = generic_job()
+            payload["slices"][0]["inputs"]["photometry"] = values
+            with self.subTest(values=values):
+                self.assertEqual(self.client.post("/api/jobs", headers=self.headers, json=payload).status_code, 400)
+
+    def test_generic_run_cannot_change_installed_signature_or_identity(self):
+        payload = generic_job()
+        payload["pipeline"]["tasks"][0]["inputs"][0]["type"] = "string"
+        self.assertEqual(self.client.post("/api/jobs", headers=self.headers, json=payload).status_code, 400)
+        for key in ("identity", "jobId", "sliceId", "taskId"):
+            payload = generic_job()
+            payload["slices"][0]["parameters"] = {"photometry": {key: "forged"}}
+            self.assertEqual(self.client.post("/api/jobs", headers=self.headers, json=payload).status_code, 400)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,15 @@ from pipetask_auto.metadata import ValidationError
 
 
 class AdapterTests(unittest.TestCase):
+    def test_cancelled_slice_does_not_launch_the_next_step(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "cancel").touch()
+            parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
+            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json") as upstream:
+                with self.assertRaises(StepCancelled):
+                    run_astrophot(parameters, {"target": parameters["target"], "step_id": "cutout_done"})
+                upstream.assert_not_called()
+
     def test_cancellation_reaches_active_remote_step(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

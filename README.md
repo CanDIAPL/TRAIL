@@ -1,10 +1,10 @@
 # Pipetask Auto
 
-A separate deterministic **automation library** and **Rubin pipetask orchestration service** for CanDIAPL.
+A generic **astronomy pipeline orchestrator** with a separate deterministic **automation library** for CanDIAPL. Developers declare typed inputs, outputs and connections; the system generates tool wrappers and tracks their execution.
 
 Source repository: [CanDIAPL/pipetask](https://github.com/CanDIAPL/pipetask).
 
-The MMP developer builder declares typed inputs, outputs and graph connections. The compiler generates readable Python PipelineTaskConnections, PipelineTaskConfig and PipelineTask.run implementations plus a pipeline YAML document. Generation does not run code. The orchestration service executes the generated graph with the real Rubin pipetask CLI and Butler.
+The MMP developer builder declares a graph using ordinary values, objects, tables and files. The automation library generates readable Python and an execution manifest without running the graph. The orchestrator manages ownership, independent slices, dependencies, cancellation and published outputs through a named execution-backend interface. Neither tool declarations nor adapters require a particular survey, instrument or science dataset format.
 
 The first running pipeline is:
 
@@ -13,7 +13,15 @@ The first running pipeline is:
 3. Submit Connor's headless AstroPhot-tool fit against that slice's images.
 4. Expose model/residual FITS and numeric results to SILKEN as they become available.
 
-Each coordinate has an isolated Butler repository and output collection, so dimensionless task connections never mix data from different sky regions. A failed cutout prevents its dependent fit from running. Other coordinate slices can finish independently.
+Each coordinate has isolated execution state and output storage, so different sky regions never share their intermediate results. A failed cutout prevents its dependent fit from running. Other coordinate slices can finish independently.
+
+## Automation and execution backends
+
+Generation and orchestration are separate APIs. The generic compiler facade resolves an installed AutomationBackend; the job coordinator hands a typed ExecutionRequest to a PipelineExecutor. Requests cannot name a Python module, executable or uninstalled backend.
+
+The first installed backend is **pipetask**, using the real LSST pipetask implementation and Butler. Its generator emits PipelineTaskConnections, PipelineTaskConfig and PipelineTask.run classes plus a pipeline document. Its executor creates a separate Butler repository per coordinate, builds a saved quantum graph and executes that graph through the pipetask CLI. There is no substitute executor or fallback that bypasses pipetask.
+
+Engine-specific generation lives in automation/pipetask.py; Butler setup and process execution live in backends/pipetask.py and backends/pipetask_worker.py. Typed tool contracts, reviewed adapter registration, authentication, job storage and lifecycle coordination are independent of those modules. Adding another backend requires an explicit reviewed deployment change, implementing both interfaces and the associated dependency tests.
 
 ## Development
 
@@ -26,7 +34,7 @@ python -m venv .venv
 .venv/bin/python -m unittest discover -s tests -v
 ~~~
 
-The integration tests create actual Butler repositories, save real two-quantum graphs and execute them with Rubin. Their SILKEN worker is a clearly marked HTTP test double: these tests prove dependency behavior, not a real CANFAR session or a scientific fit. Staging verification must additionally exercise the real cutout, AstroPhot image, Jobs UI and viewer imports.
+The integration tests create actual Butler repositories, save real two-quantum graphs and execute them with pipetask. Their SILKEN worker is a clearly marked HTTP test double: these tests prove dependency behavior, not a real CANFAR session or a scientific fit. Staging verification must additionally exercise the real cutout, AstroPhot image, Jobs UI and viewer imports.
 
 ## Compiler API
 
@@ -39,7 +47,7 @@ All private API routes require a server credential in Authorization: Bearer … 
 | GET /api/adapters | Installed, approved adapters with their I/O declarations |
 | POST /api/compile | Compile one declared task |
 | POST /api/compile-pipeline | Validate and compile a declared DAG |
-| POST /api/jobs | Submit the first supported astrophot pipeline |
+| POST /api/jobs | Execute a declared graph with independent slices, or submit the AstroPhot preset |
 | GET /api/jobs | Owner-scoped runs |
 | GET /api/jobs/{id} | Per-coordinate steps, artifacts and results |
 | GET /api/jobs/{id}/events | Current incremental slice state |
@@ -47,9 +55,17 @@ All private API routes require a server credential in Authorization: Bearer … 
 
 examples/astrophot-pipeline.json is the actual generic compiler request. examples/compiled-astrophot.json includes the generated source and YAML. The externalInputs list explicitly names every required input that must be ingested into Butler before a general graph executes. Unwired required inputs, cycles, incompatible types/units/cardinalities and multiply bound inputs are rejected.
 
-The generic compiler accepts at most 16 tasks and 64 edges. Dataset types use StructuredDataDict envelopes {"schemaVersion":1,"value":…} so primitive, array and object values retain their type when crossing Butler. The generated wrapper unwraps values before calling the installed function. Collections and file artifacts remain server-managed.
+The generic compiler accepts at most 16 tasks and 64 edges. The pipetask backend maps those ordinary typed ports to StructuredDataDict envelopes {"schemaVersion":1,"value":…} so primitive, array and object values retain their type when crossing Butler. The generated wrapper unwraps values before calling the installed function. Collections and file artifacts remain server-managed.
 
-The automatic job endpoint currently launches the validated two-step AstroPhot preset. Other generic graphs can be compiled and reviewed; running a newly installed astronomy adapter also requires its reviewed worker implementation and explicitly ingested external inputs.
+The run endpoint accepts the same declared graph as the compiler and executes it over independent slices. Each task must exactly match an installed adapter's input/output names, base types and cardinalities. The service recompiles the declaration; callers cannot upload generated source. Installing another astronomy tool requires a reviewed adapter implementation. No survey-specific ports or sky coordinates are required by the generic run API.
+
+## Generic graph runs
+
+POST /api/jobs accepts {schemaVersion:1, pipeline:<declared graph>, name?, slices:[{id?, parameters?, inputs?}]}. parameters maps task IDs to data-only configuration objects. inputs maps task IDs and explicit external input names to JSON values. Each required external input must be supplied for every slice, and the service checks its declared type and cardinality before ingesting it. File values are references or manifests whose access checks belong to the installed adapter; they never become import paths or shell commands.
+
+Authenticated identity, jobId, sliceId and taskId are injected by the server and cannot be overridden by parameters. A slice's output map is keyed first by task ID and then output name. Repeated uses of the same adapter have distinct task state, idempotency keys and datasets. The request is limited to one MiB and 1–1000 slices; larger tables should be submitted as multiple jobs or referenced through an approved dataset adapter.
+
+examples/generic-job.json shows the full two-step pipeline in this generic format. Automation and execution remain separate actions: compiling a graph does not submit a job. The generic runner ingests declared external values, executes the actual dependency graph and verifies every declared output dataset. The AstroPhot shorthand below expands to that same representation in presets/astrophot.py.
 
 ## Job request
 
@@ -110,6 +126,8 @@ The service listens on port **8000**, using host networking behind the existing 
 Job listing returns compact summaries. Detail and events endpoints accept offset/limit (default 100, maximum 200) and return totalSlices, sliceOffset, sliceLimit and nullable nextOffset. A page may contain fewer slices when its artifacts approach the response size bound; follow nextOffset rather than assuming a fixed page size.
 
 Configure independent 32+ character PIPETASK_API_TOKEN and PIPETASK_CALLBACK_TOKEN values through the deployment secret mechanism. Configure the fixed SILKEN staging callback origin. deploy/env.example contains names only; deploy/compose.yaml supplies resource limits and a persistent volume. The worker coordinator must run in a single service process; slice concurrency is controlled by PIPETASK_CONCURRENCY (default 2, maximum 8).
+
+The activation health check at /healthz returns status, version, build_commit, executor, pipetaskAvailable and callbacksConfigured. A ready staging deployment has status "ok", the expected source SHA in build_commit, executor "pipetask", and both availability booleans true. Set PIPETASK_BUILD_COMMIT from the source revision during deployment. /api/build-info exposes the same revision under commit.
 
 Arbutus provisioning and staging rollout are maintained separately under deploy/arbutus/. Production is outside this project's current rollout.
 
