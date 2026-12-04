@@ -1,0 +1,17 @@
+{
+  "name": "candiapl-trail-dev",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "husky",
+    "check:version": "node scripts/version/check-version.mjs",
+    "test:version": "node --test tests/version-hooks.test.mjs"
+  },
+  "devDependencies": {
+    "husky": "9.1.7"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

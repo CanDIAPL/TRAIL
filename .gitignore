@@ -7,3 +7,4 @@ dist/
 .env
 state/
 test-results/
+node_modules/

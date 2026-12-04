@@ -34,6 +34,14 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements.lock
+      - name: Install developer hook tools
+        env:
+          HUSKY: "0"
+        run: npm ci --no-audit --no-fund
+      - name: Check synchronized versions and commit hooks
+        run: |
+          npm run check:version
+          npm run test:version
       - name: Install locked runtime and test dependencies
         # The lock includes httpx, the project's test extra, and the real backend.
         run: |

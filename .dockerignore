@@ -6,3 +6,4 @@ state
 test-results
 .env
 tests
+node_modules/

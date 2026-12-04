@@ -44,6 +44,31 @@ python -m venv .venv
 
 The integration tests create actual Butler repositories, save real two-quantum graphs and execute them with pipetask. Their SILKEN worker is a clearly marked HTTP test double: these tests prove dependency behavior, not a real CANFAR session or a scientific fit. Staging verification must additionally exercise the real cutout, AstroPhot image, Jobs UI and viewer imports.
 
+### Commit versions
+
+TRAIL uses the same Husky commit-prefix convention as SILKEN and MMP. Install the developer hooks once with Node.js 18 or newer:
+
+~~~bash
+npm ci
+npm run check:version
+npm run test:version
+~~~
+
+The private npm package supplies developer hooks. The application is installed and executed as a Python package.
+
+| Commit subject | Version change |
+| --- | --- |
+| `patch: Fix a defect` | `0.0.1` → `0.0.2` |
+| `minor(science): Add a capability` | `0.0.1` → `0.1.0` |
+| `major: Change a contract` | `0.0.1` → `1.0.0` |
+| Other prefixes | Keep the current version |
+
+Prefixes are case-insensitive and may include a scope. After the commit, Husky updates `pyproject.toml`, `src/trail/__init__.py`, `package.json` and both root versions in `package-lock.json`, then amends that same commit. It leaves unrelated staged paths alone. The check command and CI reject mismatched versions.
+
+An ordinary amend or reused commit message does not increment again. Set `CC_FORCE_VERSION_BUMP=1` to request an increment during an amend, `SKIP_VERSION_BUMP=1` to preserve an explicit release version, or `HUSKY=0` to disable hooks for an automated operation. `git commit --no-verify` alone does not disable Git's post-commit hook. If version files have pending edits, the hook reports the skipped bump and leaves those edits intact.
+
+The first finished TRAIL release starts at **0.0.1**. Creating a commit does not create a release tag or deploy the service; staging activation remains a separate action.
+
 ## Compiler API
 
 All private API routes require a server credential in Authorization: Bearer … plus x-candiapl-issuer and x-candiapl-subject. MMP and SILKEN authenticate the user and set those headers; clients never receive the service token.

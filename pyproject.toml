@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "candiapl-trail"
-version = "0.1.0"
+version = "0.0.1"
 description = "Task Routing, Automation, and Integration Layer: generic pipeline orchestration with typed task generation and deterministic automation"
 requires-python = ">=3.12"
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1"]

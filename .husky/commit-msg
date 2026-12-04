@@ -1,0 +1,10 @@
+#!/usr/bin/env sh
+# Husky v9: don't source husky.sh (deprecated).
+# Husky prepends node_modules/.bin, but some repos can have a "node" dependency
+# whose shim can break `node` resolution on Windows. Strip the prefix so we run
+# the system Node binary.
+PATH="${PATH#node_modules/.bin:}"
+
+# Version bumping is handled in the post-commit hook so it lands in the commit.
+# Git builds the commit tree before commit-msg runs, so staging here is too late.
+exit 0
