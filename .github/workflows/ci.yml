@@ -44,4 +44,4 @@ jobs:
         # No external astronomy credentials or deployment secrets are required.
         run: python -m unittest discover -s tests -v
       - name: Check browser JavaScript
-        run: node --check src/pipetask_auto/static/app.js
+        run: node --check src/trail/static/app.js

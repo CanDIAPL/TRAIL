@@ -25,7 +25,7 @@ def owner_key(issuer: str, subject: str) -> str:
 
 def authenticated_owner(authorization: str | None, issuer: str | None, subject: str | None, token: str) -> str:
     if len(token) < 32:
-        raise RuntimeError("PIPETASK_API_TOKEN must contain at least 32 characters")
+        raise RuntimeError("TRAIL_API_TOKEN must contain at least 32 characters")
     candidate = authorization.removeprefix("Bearer ") if authorization and authorization.startswith("Bearer ") else ""
     if not hmac.compare_digest(candidate.encode(), token.encode()):
         raise PermissionError("Authentication required")

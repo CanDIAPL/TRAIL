@@ -18,13 +18,13 @@ def cancel_remote_step(state_path: Path, identity: dict, *, status: str | None =
     state = json.loads(state_path.read_text())
     if not state.get("id") or state.get("adapter") not in CALLBACK_ADAPTERS:
         return True
-    token = os.environ.get("PIPETASK_CALLBACK_TOKEN", "")
+    token = os.environ.get("TRAIL_CALLBACK_TOKEN", "")
     try:
         if len(token) < 32:
             raise RuntimeError("Callback authentication unavailable")
         result = upstream_json(
-            os.environ.get("PIPETASK_CALLBACK_URL", ""),
-            "/api/pipetask/service/steps/" + urllib.parse.quote(state["id"], safe=""),
+            os.environ.get("TRAIL_CALLBACK_URL", ""),
+            "/api/trail/service/steps/" + urllib.parse.quote(state["id"], safe=""),
             token=token,
             owner_headers={"x-candiapl-issuer": identity["issuer"], "x-candiapl-subject": identity["subject"]},
             method="DELETE", timeout=10,

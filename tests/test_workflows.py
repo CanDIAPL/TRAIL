@@ -3,10 +3,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from pipetask_auto.adapters import dispatch
-from pipetask_auto.metadata import ValidationError, variable
-from pipetask_auto.registry import Adapter, port
-from pipetask_auto.workflows import validate_value
+from trail.adapters import dispatch
+from trail.metadata import ValidationError, variable
+from trail.registry import Adapter, port
+from trail.workflows import validate_value
 
 
 class RuntimeContractTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class RuntimeContractTests(unittest.TestCase):
         def compute(parameters, value):
             return {"result": True}
         entry = Adapter("test.numeric.v1", compute, "Test-only installed callable", (port("value", dtype="number"),), (port("result", dtype="number"),))
-        with patch("pipetask_auto.registry.catalog", return_value={entry.id: entry}):
+        with patch("trail.registry.catalog", return_value={entry.id: entry}):
             with self.assertRaises(ValidationError):
                 dispatch(entry.id, {}, {"value": 2})
 

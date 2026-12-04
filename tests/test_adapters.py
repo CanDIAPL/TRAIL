@@ -6,8 +6,8 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
-from pipetask_auto.adapters import StepCancelled, run_astrophot, run_cutout
-from pipetask_auto.metadata import ValidationError
+from trail.adapters import StepCancelled, run_astrophot, run_cutout
+from trail.metadata import ValidationError
 
 
 class AdapterTests(unittest.TestCase):
@@ -15,7 +15,7 @@ class AdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             (Path(temp) / "cancel").touch()
             parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
-            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json") as upstream:
+            with patch.dict(os.environ, {"TRAIL_SLICE_DIR": temp, "TRAIL_CALLBACK_URL": "https://silken.example", "TRAIL_CALLBACK_TOKEN": "x" * 40}), patch("trail.adapters.upstream_json") as upstream:
                 with self.assertRaises(StepCancelled):
                     run_astrophot(parameters, {"target": parameters["target"], "step_id": "cutout_done"})
                 upstream.assert_not_called()
@@ -31,7 +31,7 @@ class AdapterTests(unittest.TestCase):
                     return {"id": "owned-step", "status": "pending"}
                 return {"id": "owned-step", "status": "cancelled"}
             parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
-            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json", side_effect=upstream), patch("pipetask_auto.cleanup.upstream_json", side_effect=upstream):
+            with patch.dict(os.environ, {"TRAIL_SLICE_DIR": temp, "TRAIL_CALLBACK_URL": "https://silken.example", "TRAIL_CALLBACK_TOKEN": "x" * 40}), patch("trail.adapters.upstream_json", side_effect=upstream), patch("trail.cleanup.upstream_json", side_effect=upstream):
                 with self.assertRaises(StepCancelled):
                     run_cutout(parameters)
             self.assertEqual(calls, ["POST", "DELETE"])
@@ -49,7 +49,7 @@ class AdapterTests(unittest.TestCase):
                     return {"id": "owned-step", "status": "cancelled"}
                 raise urllib.error.URLError("Temporary outage")
             parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
-            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json", side_effect=upstream), patch("pipetask_auto.cleanup.upstream_json", side_effect=upstream), patch("pipetask_auto.adapters.time.sleep"):
+            with patch.dict(os.environ, {"TRAIL_SLICE_DIR": temp, "TRAIL_CALLBACK_URL": "https://silken.example", "TRAIL_CALLBACK_TOKEN": "x" * 40}), patch("trail.adapters.upstream_json", side_effect=upstream), patch("trail.cleanup.upstream_json", side_effect=upstream), patch("trail.adapters.time.sleep"):
                 with self.assertRaises(urllib.error.URLError):
                     run_cutout(parameters)
             self.assertEqual(calls[-1], "DELETE")
@@ -60,7 +60,7 @@ class AdapterTests(unittest.TestCase):
     def test_timeout_preserves_unconfirmed_cleanup_and_remote_id(self):
         with tempfile.TemporaryDirectory() as temp:
             parameters = {"identity": {"issuer": "cadc", "subject": "mike"}, "jobId": "job", "sliceId": "slice", "target": {"id": "one"}, "cutout": {}, "astrophot": {}}
-            with patch.dict(os.environ, {"PIPETASK_SLICE_DIR": temp, "PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.adapters.upstream_json", return_value={"id": "owned-step", "status": "pending"}), patch("pipetask_auto.cleanup.upstream_json", side_effect=urllib.error.URLError("Offline")) as cleanup, patch("pipetask_auto.adapters.time.monotonic", side_effect=[0, 21601]):
+            with patch.dict(os.environ, {"TRAIL_SLICE_DIR": temp, "TRAIL_CALLBACK_URL": "https://silken.example", "TRAIL_CALLBACK_TOKEN": "x" * 40}), patch("trail.adapters.upstream_json", return_value={"id": "owned-step", "status": "pending"}), patch("trail.cleanup.upstream_json", side_effect=urllib.error.URLError("Offline")) as cleanup, patch("trail.adapters.time.monotonic", side_effect=[0, 21601]):
                 with self.assertRaises(TimeoutError):
                     run_cutout(parameters)
             self.assertEqual(cleanup.call_args.kwargs["method"], "DELETE")
@@ -70,7 +70,7 @@ class AdapterTests(unittest.TestCase):
             self.assertIn("could not be confirmed", state["cleanupError"])
 
     def test_cross_slice_cube_is_rejected_before_remote_request(self):
-        with patch("pipetask_auto.adapters.upstream_json") as upstream:
+        with patch("trail.adapters.upstream_json") as upstream:
             with self.assertRaises(ValidationError):
                 run_astrophot({"target": {"id": "wanted"}}, {"target": {"id": "different"}})
             upstream.assert_not_called()

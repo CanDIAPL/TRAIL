@@ -48,7 +48,7 @@ def catalog() -> dict[str, Adapter]:
     }
     # Only installed, administrator-reviewed packages can extend executable code.
     # A browser declaration cannot install a package or select an import path.
-    for entry_point in importlib.metadata.entry_points(group="candiapl.pipetask.adapters"):
+    for entry_point in importlib.metadata.entry_points(group="candiapl.trail.adapters"):
         extension = entry_point.load()()
         for adapter in extension:
             if not isinstance(adapter, Adapter) or adapter.id in adapters:

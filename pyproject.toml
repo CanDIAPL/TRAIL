@@ -14,11 +14,10 @@ runtime = ["lsst-ctrl-mpexec>=29,<32", "astropy>=7,<8", "numpy>=2,<3"]
 test = ["httpx>=0.27,<1"]
 
 [project.scripts]
-trail = "pipetask_auto.cli:main"
-pipetask-auto = "pipetask_auto.cli:main"
+trail = "trail.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-pipetask_auto = ["static/*"]
+trail = ["static/*"]

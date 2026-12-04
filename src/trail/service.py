@@ -24,16 +24,16 @@ from .security import authenticated_owner
 
 
 def create_app(*, root: Path | None = None, token: str | None = None, start_workers: bool = True) -> FastAPI:
-    state_root = root or Path(os.environ.get("PIPETASK_STATE_DIR", "/var/lib/pipetask-auto"))
-    api_token = token if token is not None else os.environ.get("PIPETASK_API_TOKEN", "")
+    state_root = root or Path(os.environ.get("TRAIL_STATE_DIR", "/var/lib/trail"))
+    api_token = token if token is not None else os.environ.get("TRAIL_API_TOKEN", "")
     store = JobStore(state_root)
-    manager = JobManager(store, int(os.environ.get("PIPETASK_CONCURRENCY", "2")))
+    manager = JobManager(store, int(os.environ.get("TRAIL_CONCURRENCY", "2")))
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if len(api_token) < 32:
-            raise RuntimeError("PIPETASK_API_TOKEN must contain at least 32 random characters")
-        get_executor(os.environ.get("PIPETASK_EXECUTOR", "pipetask"))
+            raise RuntimeError("TRAIL_API_TOKEN must contain at least 32 random characters")
+        get_executor(os.environ.get("TRAIL_EXECUTOR", "pipetask"))
         if start_workers:
             manager.start()
         yield
@@ -43,10 +43,10 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     app = FastAPI(title="TRAIL", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store = store
     static_root = Path(__file__).parent / "static"
-    base_path = os.environ.get("PIPETASK_BASE_PATH", "/launch/trail").rstrip("/")
+    base_path = os.environ.get("TRAIL_BASE_PATH", "/launch/trail").rstrip("/")
     if not re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", base_path):
-        raise RuntimeError("PIPETASK_BASE_PATH must be a fixed URL path")
-    launch_paths = tuple(dict.fromkeys(("/launch/trail", "/launch/pipetask", base_path)))
+        raise RuntimeError("TRAIL_BASE_PATH must be a fixed URL path")
+    launch_paths = tuple(dict.fromkeys(("/launch/trail", base_path)))
     app.mount("/assets", StaticFiles(directory=static_root), name="assets")
     for index, prefix in enumerate(launch_paths):
         app.mount(prefix + "/assets", StaticFiles(directory=static_root), name=f"prefixed-assets-{index}")
@@ -98,11 +98,11 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
             installed = importlib.util.find_spec("lsst.ctrl.mpexec") is not None
         except ModuleNotFoundError:
             installed = False
-        return {"status": "ok", "version": __version__, "build_commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "pipetaskAvailable": installed, "callbacksConfigured": bool(os.environ.get("PIPETASK_CALLBACK_URL") and len(os.environ.get("PIPETASK_CALLBACK_TOKEN", "")) >= 32)}
+        return {"status": "ok", "version": __version__, "build_commit": os.environ.get("TRAIL_BUILD_COMMIT", "unknown"), "executor": os.environ.get("TRAIL_EXECUTOR", "pipetask"), "pipetaskAvailable": installed, "callbacksConfigured": bool(os.environ.get("TRAIL_CALLBACK_URL") and len(os.environ.get("TRAIL_CALLBACK_TOKEN", "")) >= 32)}
 
     @app.get("/api/build-info")
     async def build_info():
-        return {"name": "TRAIL", "fullName": "Task Routing, Automation, and Integration Layer", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "compilerSchemaVersion": 1}
+        return {"name": "TRAIL", "fullName": "Task Routing, Automation, and Integration Layer", "version": __version__, "commit": os.environ.get("TRAIL_BUILD_COMMIT", "unknown"), "executor": os.environ.get("TRAIL_EXECUTOR", "pipetask"), "compilerSchemaVersion": 1}
 
     @app.get("/", response_class=HTMLResponse)
     async def landing(request: Request):

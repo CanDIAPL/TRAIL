@@ -49,7 +49,7 @@ def export() -> None:
                 image.resize((width, height), Image.Resampling.LANCZOS).save(
                     OUT / folder / f"{name}-{width}.png", optimize=True)
 
-    runtime = ROOT.parent / "src" / "pipetask_auto" / "static"
+    runtime = ROOT.parent / "src" / "trail" / "static"
     runtime.mkdir(parents=True, exist_ok=True)
     for size in (16, 32, 180, 512):
         shutil.copyfile(OUT / "icons" / f"trail-icon-{size}.png", runtime / f"trail-icon-{size}.png")

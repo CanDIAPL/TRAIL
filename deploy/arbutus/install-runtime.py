@@ -15,9 +15,9 @@ import json,os,tempfile
 from pathlib import Path
 request=json.load(__import__('sys').stdin)
 allowed={
- '/opt/pipetask-staging/secrets/pipetask.env':{'PIPETASK_API_TOKEN','PIPETASK_CALLBACK_TOKEN','PIPETASK_CALLBACK_URL','PIPETASK_STEP_TIMEOUT_SECONDS'},
- '/opt/mmp-staging/secrets/mmp.env':{'PIPETASK_UPSTREAM','PIPETASK_API_TOKEN'},
- '/opt/mmp-staging/secrets/silken.env':{'PIPETASK_BASE_URL','PIPETASK_API_TOKEN','PIPETASK_CALLBACK_TOKEN'},
+ '/opt/trail-staging/secrets/trail.env':{'TRAIL_API_TOKEN','TRAIL_CALLBACK_TOKEN','TRAIL_CALLBACK_URL','TRAIL_STEP_TIMEOUT_SECONDS'},
+ '/opt/mmp-staging/secrets/mmp.env':{'TRAIL_UPSTREAM','TRAIL_API_TOKEN'},
+ '/opt/mmp-staging/secrets/silken.env':{'TRAIL_BASE_URL','TRAIL_API_TOKEN','TRAIL_CALLBACK_TOKEN'},
 }
 for name,updates in request.items():
  if name not in allowed or set(updates)-allowed[name]: raise SystemExit('Unreviewed runtime destination/key')
@@ -30,7 +30,7 @@ for name,updates in request.items():
   if key.endswith('_TOKEN') and current.get(key) and current[key]!=value: raise SystemExit('Existing dedicated token differs; explicit rotation required')
  p.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
  result='\n'.join([line for line in lines if line.split('=',1)[0] not in updates]+[f'{key}={value}' for key,value in updates.items()])+'\n'
- fd,tmp=tempfile.mkstemp(prefix='.pipetask-',dir=p.parent)
+ fd,tmp=tempfile.mkstemp(prefix='.trail-',dir=p.parent)
  try:
   os.fchmod(fd,0o600)
   with os.fdopen(fd,'w') as f:f.write(result)
@@ -46,23 +46,23 @@ def main():
  p.add_argument('--mmp-ssh-config',required=True,type=Path)
  args=p.parse_args()
  config=args.config_directory.resolve()
- if config.name!='pipetask-staging':p.error('Expected dedicated pipetask-staging directory')
+ if config.name!='trail-staging':p.error('Expected dedicated trail-staging directory')
  token_file=config/'runtime.json'
  if token_file.exists():
   tokens=json.loads(token_file.read_text())
  else:
-  tokens={key:secrets.token_urlsafe(48) for key in ['PIPETASK_API_TOKEN','PIPETASK_CALLBACK_TOKEN']}
+  tokens={key:secrets.token_urlsafe(48) for key in ['TRAIL_API_TOKEN','TRAIL_CALLBACK_TOKEN']}
   config.mkdir(parents=True,exist_ok=True);private_path(config)
   with token_file.open('x',encoding='utf-8') as stream:json.dump(tokens,stream)
   private_path(token_file)
- if set(tokens)!={'PIPETASK_API_TOKEN','PIPETASK_CALLBACK_TOKEN'} or any(len(v)<43 for v in tokens.values()):
+ if set(tokens)!={'TRAIL_API_TOKEN','TRAIL_CALLBACK_TOKEN'} or any(len(v)<43 for v in tokens.values()):
   raise SystemExit('Invalid dedicated runtime token file')
- service={**tokens,'PIPETASK_CALLBACK_URL':'https://staging.portal.candiapl.ca/workspace','PIPETASK_STEP_TIMEOUT_SECONDS':'21600'}
- stage={'/opt/mmp-staging/secrets/mmp.env':{'PIPETASK_UPSTREAM':'https://staging.portal.candiapl.ca/launch/trail/','PIPETASK_API_TOKEN':tokens['PIPETASK_API_TOKEN']},
-        '/opt/mmp-staging/secrets/silken.env':{'PIPETASK_BASE_URL':'https://staging.portal.candiapl.ca/launch/trail/',**tokens}}
+ service={**tokens,'TRAIL_CALLBACK_URL':'https://staging.portal.candiapl.ca/workspace','TRAIL_STEP_TIMEOUT_SECONDS':'21600'}
+ stage={'/opt/mmp-staging/secrets/mmp.env':{'TRAIL_UPSTREAM':'https://staging.portal.candiapl.ca/launch/trail/','TRAIL_API_TOKEN':tokens['TRAIL_API_TOKEN']},
+        '/opt/mmp-staging/secrets/silken.env':{'TRAIL_BASE_URL':'https://staging.portal.candiapl.ca/launch/trail/',**tokens}}
  encoded=base64.b64encode(REMOTE.encode()).decode()
  command="sudo -n python3 -c \"import base64;exec(base64.b64decode('"+encoded+"'))\""
- for ssh_config,host,updates in [(config/'ssh-config','pipetask-staging',{'/opt/pipetask-staging/secrets/pipetask.env':service}),(args.mmp_ssh_config,'mmp-staging',stage)]:
+ for ssh_config,host,updates in [(config/'ssh-config','trail-staging',{'/opt/trail-staging/secrets/trail.env':service}),(args.mmp_ssh_config,'mmp-staging',stage)]:
   subprocess.run(['ssh','-F',str(ssh_config),host,command],input=json.dumps(updates).encode(),check=True,timeout=45)
  print('Staging runtime tokens installed. Recreate applications through their normal staged deployments.')
 

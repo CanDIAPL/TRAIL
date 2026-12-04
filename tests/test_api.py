@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from pipetask_auto.jobs import validate_job
-from pipetask_auto.metadata import ValidationError
-from pipetask_auto.service import create_app
-from pipetask_auto.registry import catalog
+from trail.jobs import validate_job
+from trail.metadata import ValidationError
+from trail.service import create_app
+from trail.registry import catalog
 
 
 def example_job():
@@ -41,7 +41,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/adapters").status_code, 401)
 
     def test_activation_health_reports_the_deployed_source(self):
-        with patch.dict(os.environ, {"PIPETASK_BUILD_COMMIT": "a" * 40, "PIPETASK_EXECUTOR": "pipetask", "PIPETASK_CALLBACK_URL": "https://silken.example/workspace", "PIPETASK_CALLBACK_TOKEN": "b" * 40}):
+        with patch.dict(os.environ, {"TRAIL_BUILD_COMMIT": "a" * 40, "TRAIL_EXECUTOR": "pipetask", "TRAIL_CALLBACK_URL": "https://silken.example/workspace", "TRAIL_CALLBACK_TOKEN": "b" * 40}):
             health = self.client.get("/healthz").json()
             self.assertEqual(health["status"], "ok")
             self.assertEqual(health["build_commit"], "a" * 40)
@@ -108,7 +108,7 @@ class ApiTests(unittest.TestCase):
 
     def test_public_homepage_has_no_outputs_and_static_assets_work(self):
         self.client.post("/api/jobs", headers=self.headers, json=example_job())
-        for prefix in ("/launch/trail", "/launch/pipetask"):
+        for prefix in ("/launch/trail",):
             for ending in ("", "/"):
                 page = self.client.get(prefix + ending, follow_redirects=False)
                 self.assertEqual(page.status_code, 200)
@@ -121,7 +121,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/assets/app.js").status_code, 200)
 
     def test_proxy_prefix_selects_only_recognized_assets_and_never_authenticates(self):
-        for prefix in ("/launch/trail", "/launch/pipetask"):
+        for prefix in ("/launch/trail",):
             headers = {"X-Forwarded-Prefix": prefix}
             page = self.client.get("/", headers=headers, follow_redirects=False)
             self.assertEqual(page.status_code, 200)
@@ -132,16 +132,16 @@ class ApiTests(unittest.TestCase):
             self.assertIn('href="/launch/trail/assets/app.css"', page.text)
             self.assertNotIn(prefix, page.text)
 
-    def test_legacy_configured_prefix_keeps_new_public_route_available(self):
-        with patch.dict(os.environ, {"PIPETASK_BASE_PATH": "/launch/pipetask"}):
-            app = create_app(root=Path(self.temp.name) / "legacy-config", token=self.token, start_workers=False)
+    def test_configured_prefix_keeps_canonical_route_available(self):
+        with patch.dict(os.environ, {"TRAIL_BASE_PATH": "/launch/example"}):
+            app = create_app(root=Path(self.temp.name) / "custom-config", token=self.token, start_workers=False)
         with TestClient(app) as client:
             root = client.get("/", follow_redirects=False)
-            self.assertIn('href="/launch/pipetask/assets/app.css"', root.text)
+            self.assertIn('href="/launch/example/assets/app.css"', root.text)
             canonical = client.get("/", headers={"X-Forwarded-Prefix": "/launch/trail"}, follow_redirects=False)
             self.assertIn('href="/launch/trail/assets/app.css"', canonical.text)
             self.assertEqual(client.get("/launch/trail/", follow_redirects=False).status_code, 200)
-            self.assertEqual(client.get("/launch/pipetask/", follow_redirects=False).status_code, 200)
+            self.assertEqual(client.get("/launch/example/", follow_redirects=False).status_code, 200)
 
     def test_summary_and_detail_pagination_keep_all_counts(self):
         payload = example_job()

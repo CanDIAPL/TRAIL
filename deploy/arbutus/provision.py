@@ -18,7 +18,7 @@ import time
 import uuid
 
 HERE = Path(__file__).resolve().parent
-OWNER = "CanDIAPL PipeTask staging"
+OWNER = "CanDIAPL TRAIL staging"
 
 
 class ProvisionError(RuntimeError):
@@ -74,10 +74,10 @@ class Provisioner:
         self.site = json.loads(HERE.joinpath("site.json").read_text())
         self.config = Path(args.config_directory).resolve()
         # A typo cannot turn this script into a production-state editor.
-        if self.config.name != "pipetask-staging":
-            raise ProvisionError("The configuration directory must end in pipetask-staging.")
+        if self.config.name != "trail-staging":
+            raise ProvisionError("The configuration directory must end in trail-staging.")
         self.state_path = self.config / "state.json"
-        self.key = self.config / "pipetask-staging-ed25519"
+        self.key = self.config / "trail-staging-ed25519"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
         if self.state and (self.state.get("environment") != "staging" or
                            self.state.get("project_id") != self.site["expected_project_id"]):
@@ -208,7 +208,7 @@ class Provisioner:
                   public_origin=self.site["public_origin"], security_group_id=self.site["security_group_id"],
                   public_proxy_ipv4=self.site["public_proxy_ipv4"])
         if not self.key.exists():
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "candiapl-pipetask-staging", "-f", str(self.key)], check=True)
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "candiapl-trail-staging", "-f", str(self.key)], check=True)
             private_path(self.key)
         keypairs = self.call("keypair", "list")
         matching_keys = [key for key in keypairs if field(key, "Name") == self.site["keypair_name"]]
@@ -238,11 +238,11 @@ class Provisioner:
             raise ProvisionError(f"Staging volume has unexpected type {actual_type!r}; reconcile it manually before continuing.")
         self.save(volume_type=actual_type, volume_size_gib=self.site["volume_size_gib"])
         port = self.created("port_id", "port", "create", "--network", field(network, "ID"),
-                            "--security-group", sg, "--description", OWNER, "--tag", "candiapl-pipetask-staging", self.site["port_name"])
+                            "--security-group", sg, "--description", OWNER, "--tag", "candiapl-trail-staging", self.site["port_name"])
         server = self.created("server_id", "server", "create", "--flavor", field(flavor, "ID"), "--volume", volume,
                               "--port", port, "--key-name", self.site["keypair_name"], "--user-data", HERE / "cloud-init.yaml",
-                              "--property", "managed_by=candiapl-pipetask-staging", "--property", "environment=staging",
-                              "--tag", "candiapl-pipetask-staging", "--wait", self.site["server_name"])
+                              "--property", "managed_by=candiapl-trail-staging", "--property", "environment=staging",
+                              "--tag", "candiapl-trail-staging", "--wait", self.site["server_name"])
         port_info = self.call("port", "show", port)
         fixed = field(port_info, "fixed_ips")
         addresses = [item.get("ip_address") for item in fixed] if isinstance(fixed, list) else re.findall(r"ip_address=['\"]([^'\"]+)", str(fixed))
@@ -251,7 +251,7 @@ class Provisioner:
             raise ProvisionError("Staging port has no unique private IPv4.")
         ipv4 = addresses[0]
         if sorted(field(port_info, "security_group_ids") or []) != [sg]:
-            raise ProvisionError("PipeTask port must have only the reviewed application security group.")
+            raise ProvisionError("TRAIL port must have only the reviewed application security group.")
         self.save(private_ipv4=ipv4, flavor_name=self.site["flavor_name"])
         self.pin_host_key(server, ipv4)
         print(json.dumps({"environment": "staging", "server_id": server, "private_ipv4": ipv4,
@@ -261,7 +261,7 @@ class Provisioner:
     def pin_host_key(self, server, ipv4):
         for _ in range(120):
             console = self.call("console", "log", "show", server, json_output=False)
-            matches = re.findall(r"CANDIAPL_PIPETASK_HOST_KEY_ED25519_PUBLIC=(ssh-ed25519 [A-Za-z0-9+/=]+)", console)
+            matches = re.findall(r"CANDIAPL_TRAIL_HOST_KEY_ED25519_PUBLIC=(ssh-ed25519 [A-Za-z0-9+/=]+)", console)
             if matches:
                 if len(set(matches)) != 1:
                     raise ProvisionError("Conflicting host keys in authenticated staging console.")
@@ -293,7 +293,7 @@ class Provisioner:
         if not identity.is_file() or not jump_known.is_file():
             raise ProvisionError("The reviewed jump key/known-hosts reference is unavailable.")
         jump = f'Host mmp-jump\n  HostName {settings["hostname"]}\n  User ubuntu\n  IdentityFile "{identity.as_posix()}"\n  UserKnownHostsFile "{jump_known.as_posix()}"\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  BatchMode yes\n'
-        config.write_text(jump + f'Host pipetask-staging\n  HostName {ipv4}\n  User ubuntu\n  IdentityFile "{self.key.as_posix()}"\n  UserKnownHostsFile "{known.as_posix()}"\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  ProxyJump mmp-jump\n  BatchMode yes\n', encoding="utf-8")
+        config.write_text(jump + f'Host trail-staging\n  HostName {ipv4}\n  User ubuntu\n  IdentityFile "{self.key.as_posix()}"\n  UserKnownHostsFile "{known.as_posix()}"\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  ProxyJump mmp-jump\n  BatchMode yes\n', encoding="utf-8")
         private_path(config)
         self.save(host_key_ed25519=host_key, host_key_verified_via="authenticated-openstack-console")
 
@@ -304,7 +304,7 @@ def main():
     parser.add_argument("--credentials", required=True, help="Protected application-credential JSON; never printed.")
     default_config = Path(os.environ.get("CANDIAPL_CONFIG_DIR") or
                           (str(Path(os.environ["APPDATA"]) / "candiapl") if os.name == "nt" else str(Path.home() / ".config/candiapl")))
-    parser.add_argument("--config-directory", default=str(default_config / "arbutus/pipetask-staging"))
+    parser.add_argument("--config-directory", default=str(default_config / "arbutus/trail-staging"))
     parser.add_argument("--jump-ssh-config", required=True)
     parser.add_argument("--preflight", action="store_true")
     args = parser.parse_args()

@@ -6,9 +6,9 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
-from pipetask_auto.jobs import JobStore
-from pipetask_auto.orchestrator import JobManager
-from pipetask_auto.security import owner_key, private_json
+from trail.jobs import JobStore
+from trail.orchestrator import JobManager
+from trail.security import owner_key, private_json
 from test_api import example_job
 
 
@@ -26,7 +26,7 @@ class CleanupRetryTests(unittest.TestCase):
             self.assertIsNone(store.cancel(owner_key("cadc", "other"), job["id"]))
             manager = JobManager(store, concurrency=1)
             try:
-                with patch.dict(os.environ, {"PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.cleanup.upstream_json", side_effect=urllib.error.URLError("Offline")) as first:
+                with patch.dict(os.environ, {"TRAIL_CALLBACK_URL": "https://silken.example", "TRAIL_CALLBACK_TOKEN": "x" * 40}), patch("trail.cleanup.upstream_json", side_effect=urllib.error.URLError("Offline")) as first:
                     self.assertTrue(store.cancel(owner, job["id"])["cleanupRequested"])
                     manager.tick()
                     manager.cleaning[job["id"]].result(timeout=2)
@@ -35,7 +35,7 @@ class CleanupRetryTests(unittest.TestCase):
                 after = store.get(owner, job["id"])
                 self.assertTrue(after["slices"][0]["cleanupUnconfirmed"])
                 self.assertEqual(after["slices"][0]["steps"]["cutout"]["id"], "owned-remote")
-                with patch.dict(os.environ, {"PIPETASK_CALLBACK_URL": "https://silken.example", "PIPETASK_CALLBACK_TOKEN": "x" * 40}), patch("pipetask_auto.cleanup.upstream_json", return_value={"status": "cancelled"}) as second:
+                with patch.dict(os.environ, {"TRAIL_CALLBACK_URL": "https://silken.example", "TRAIL_CALLBACK_TOKEN": "x" * 40}), patch("trail.cleanup.upstream_json", return_value={"status": "cancelled"}) as second:
                     store.cancel(owner, job["id"])
                     manager.tick()
                     manager.cleaning[job["id"]].result(timeout=2)

@@ -26,7 +26,7 @@ def main():
             print(result["source"])
     else:
         import uvicorn
-        uvicorn.run("pipetask_auto.service:create_app", factory=True, host=args.host, port=args.port, workers=1, proxy_headers=False)
+        uvicorn.run("trail.service:create_app", factory=True, host=args.host, port=args.port, workers=1, proxy_headers=False)
 
 
 if __name__ == "__main__":

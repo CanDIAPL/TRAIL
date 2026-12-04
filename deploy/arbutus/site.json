@@ -1,15 +1,15 @@
 {
   "environment": "staging",
   "public_origin": "https://staging.portal.candiapl.ca",
-  "server_name": "pipetask-staging",
+  "server_name": "trail-staging",
   "security_group_name": "candiapl-apps-sg",
   "security_group_id": "2b01c708-7c5f-4464-8ead-c56ac6e05825",
   "production_proxy_ipv4": "192.168.214.236",
   "public_proxy_ipv4": "206.12.103.68",
   "stage_http_port": 8000,
-  "port_name": "pipetask-staging-port",
-  "volume_name": "pipetask-staging-root",
-  "keypair_name": "pipetask-staging-key",
+  "port_name": "trail-staging-port",
+  "volume_name": "trail-staging-root",
+  "keypair_name": "trail-staging-key",
   "flavor_name": "cb4-15gb-140",
   "minimum_vcpus": 4,
   "minimum_ram_mib": 8192,
@@ -18,7 +18,7 @@
   "image_name": "Ubuntu-24.04-x64-2025-08",
   "network_name": "rrg-rhlozek-network",
   "expected_project_id": "f1d590d52a51420ea003228748fb0f2c",
-  "install_root": "/opt/pipetask-staging",
+  "install_root": "/opt/trail-staging",
   "github_repository": "CanDIAPL/TRAIL",
   "github_branch": "staging"
 }

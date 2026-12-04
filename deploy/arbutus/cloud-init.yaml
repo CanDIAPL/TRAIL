@@ -17,7 +17,7 @@ write_files:
     permissions: "0644"
     content: |
       {"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}
-  - path: /etc/ssh/sshd_config.d/99-pipetask-staging.conf
+  - path: /etc/ssh/sshd_config.d/99-trail-staging.conf
     permissions: "0644"
     content: |
       PasswordAuthentication no
@@ -25,9 +25,9 @@ write_files:
       PermitRootLogin no
       PubkeyAuthentication yes
 runcmd:
-  - [install, -d, -m, "0755", /opt/pipetask-staging/releases, /var/lib/candiapl-pipetask-staging]
-  - [install, -d, -m, "0700", /opt/pipetask-staging/secrets]
-  - [install, -d, -o, "65532", -g, "65532", -m, "0700", /opt/pipetask-staging/state]
+  - [install, -d, -m, "0755", /opt/trail-staging/releases, /var/lib/candiapl-trail-staging]
+  - [install, -d, -m, "0700", /opt/trail-staging/secrets]
+  - [install, -d, -o, "65532", -g, "65532", -m, "0700", /opt/trail-staging/state]
   - [systemctl, enable, --now, docker.service]
   - [systemctl, restart, ssh.service]
   - [ufw, default, deny, incoming]
@@ -36,7 +36,7 @@ runcmd:
   - [ufw, allow, from, 192.168.214.236, to, any, port, "8000", proto, tcp]
   - [ufw, --force, enable]
   - |
-      printf 'CANDIAPL_PIPETASK_HOST_KEY_ED25519_PUBLIC=%s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" | tee /var/lib/candiapl-pipetask-staging/host-key-info /dev/console
+      printf 'CANDIAPL_TRAIL_HOST_KEY_ED25519_PUBLIC=%s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" | tee /var/lib/candiapl-trail-staging/host-key-info /dev/console
       if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
         if [ ! -f /swapfile ]; then
           fallocate -l 2G /swapfile
@@ -47,4 +47,4 @@ runcmd:
       fi
       grep -q '^/swapfile ' /etc/fstab || printf '/swapfile none swap sw 0 0\n' >> /etc/fstab
   - [apt-get, clean]
-final_message: "PipeTask isolated staging bootstrap completed after $UPTIME seconds"
+final_message: "TRAIL isolated staging bootstrap completed after $UPTIME seconds"

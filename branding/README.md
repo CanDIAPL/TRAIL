@@ -56,6 +56,6 @@ have an accessible name such as `TRAIL home`.
 ## Rebuild the size exports
 
 With Pillow installed, run `python branding/export.py` from the repository root.
-This also updates the application icon and favicon copies in `src/pipetask_auto/static`.
+This also updates the application icon and favicon copies in `src/trail/static`.
 The five PNG masters are the source artwork; the generated size exports can be
 reproduced from them.

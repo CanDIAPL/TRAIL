@@ -4,12 +4,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pipetask_auto.compiler import compile_graph, compile_task
-from pipetask_auto.execution import get_executor
-from pipetask_auto.automation import get_automation_backend
-from pipetask_auto.metadata import ValidationError, json_data
-from pipetask_auto.registry import approved_callable
-from pipetask_auto.security import authenticated_owner, owner_key, within
+from trail.compiler import compile_graph, compile_task
+from trail.execution import get_executor
+from trail.automation import get_automation_backend
+from trail.metadata import ValidationError, json_data
+from trail.registry import approved_callable
+from trail.security import authenticated_owner, owner_key, within
 
 
 class CompilerTests(unittest.TestCase):

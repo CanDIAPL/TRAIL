@@ -31,7 +31,7 @@ def compile_task(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
         "import lsst.pex.config as pexConfig",
         "import lsst.pipe.base as pipeBase",
         "import lsst.pipe.base.connectionTypes as cT",
-        "from pipetask_auto.adapters import dispatch, unwrap_value, wrap_value",
+        "from trail.adapters import dispatch, unwrap_value, wrap_value",
         "",
         f"class {stem}Connections(pipeBase.PipelineTaskConnections, dimensions=()):",
     ]

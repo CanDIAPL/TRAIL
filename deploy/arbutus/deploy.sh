@@ -5,15 +5,15 @@ set -euo pipefail
 sha="${1:?full source SHA required}"
 archive="${2:?source archive required}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
-root=/opt/pipetask-staging
-[[ "$(hostname -s)" = pipetask-staging ]] || { echo 'Wrong deployment host.' >&2; exit 2; }
-exec 9>/var/lock/candiapl-pipetask-staging.lock
+root=/opt/trail-staging
+[[ "$(hostname -s)" = trail-staging ]] || { echo 'Wrong deployment host.' >&2; exit 2; }
+exec 9>/var/lock/candiapl-trail-staging.lock
 flock -w 60 9
 release="$root/releases/$sha"
-image="local/candiapl-pipetask:sha-$sha"
+image="local/candiapl-trail:sha-$sha"
 install -d -m 0755 "$root/releases" "$release"
 install -d -m 0700 -o 65532 -g 65532 "$root/state"
-test -s "$root/secrets/pipetask.env"
+test -s "$root/secrets/trail.env"
 if [ ! -f "$release/.source-complete" ]; then
   tar -xf "$archive" --directory "$release" --no-same-owner
   test -f "$release/Dockerfile"
@@ -31,15 +31,15 @@ id=$(docker image inspect --format '{{.Id}}' "$image")
 revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")
 environment=$(docker image inspect --format '{{index .Config.Labels "ca.candiapl.environment"}}' "$id")
 [[ "$revision" = "$sha" && "$environment" = staging && "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 3
-printf 'PIPETASK_STAGING_IMAGE=%s\n' "$id" > "$release/.deployment.env"
+printf 'TRAIL_STAGING_IMAGE=%s\n' "$id" > "$release/.deployment.env"
 chmod 0600 "$release/.deployment.env"
 previous=''
 if [ -L "$root/current" ]; then previous=$(readlink -f "$root/current"); fi
-compose=(docker compose --project-name candiapl-pipetask-staging --env-file "$release/.deployment.env" -f "$release/deploy/arbutus/compose.yaml")
+compose=(docker compose --project-name candiapl-trail-staging --env-file "$release/.deployment.env" -f "$release/deploy/arbutus/compose.yaml")
 "${compose[@]}" config --quiet
 restore_previous() {
   if [ -n "$previous" ]; then
-    docker compose --project-name candiapl-pipetask-staging --env-file "$previous/.deployment.env" -f "$previous/deploy/arbutus/compose.yaml" up -d --no-build --pull never
+    docker compose --project-name candiapl-trail-staging --env-file "$previous/.deployment.env" -f "$previous/deploy/arbutus/compose.yaml" up -d --no-build --pull never
   else
     "${compose[@]}" down
   fi

@@ -13,9 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from pipetask_auto.jobs import JobStore
-from pipetask_auto.orchestrator import run_slice
-from pipetask_auto.security import owner_key
+from trail.jobs import JobStore
+from trail.orchestrator import run_slice
+from trail.security import owner_key
 from test_api import example_job, generic_job
 
 
@@ -40,6 +40,9 @@ class RealPipetaskTests(unittest.TestCase):
                 self.wfile.write(json.dumps(value).encode())
 
             def do_POST(self):
+                if self.path != "/api/trail/service/steps":
+                    self.send_error(404)
+                    return
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.headers.get("Authorization") != "Bearer " + "b" * 40:
                     self.send_error(401)
@@ -50,6 +53,9 @@ class RealPipetaskTests(unittest.TestCase):
                 self.response({"id": step_id, "status": "pending"})
 
             def do_GET(self):
+                if not self.path.startswith("/api/trail/service/steps/"):
+                    self.send_error(404)
+                    return
                 step_id = self.path.split("/")[-1]
                 body = outer.steps[step_id]
                 cutout = body["adapter"] == "candiapl.cutout.v1"
@@ -67,7 +73,7 @@ class RealPipetaskTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.env = patch.dict(os.environ, {"PIPETASK_CALLBACK_URL": f"http://127.0.0.1:{self.server.server_port}", "PIPETASK_CALLBACK_TOKEN": "b" * 40, "PIPETASK_POLL_SECONDS": "0.01"})
+        self.env = patch.dict(os.environ, {"TRAIL_CALLBACK_URL": f"http://127.0.0.1:{self.server.server_port}", "TRAIL_CALLBACK_TOKEN": "b" * 40, "TRAIL_POLL_SECONDS": "0.01"})
         self.env.start()
 
     def tearDown(self):

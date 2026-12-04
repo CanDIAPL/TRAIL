@@ -36,13 +36,13 @@ class PipetaskExecutor:
             "outputs": [{"task": task["id"], "name": port["name"], "dataset": port["dataset"]} for task in manifest["tasks"] for port in task["outputs"]],
         })
         environment = dict(os.environ)
-        environment["PIPETASK_SLICE_DIR"] = str(request.slice_dir)
+        environment["TRAIL_SLICE_DIR"] = str(request.slice_dir)
         from pathlib import Path
         source_root = str(Path(__file__).resolve().parents[2])
         environment["PYTHONPATH"] = os.pathsep.join((str(request.attempt_dir), source_root))
         environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
         result = subprocess.run(
-            [sys.executable, "-m", "pipetask_auto.backends.pipetask_worker", str(request.attempt_dir)],
+            [sys.executable, "-m", "trail.backends.pipetask_worker", str(request.attempt_dir)],
             cwd=request.attempt_dir, env=environment, stdout=log, stderr=subprocess.STDOUT,
             shell=False, timeout=request.timeout_seconds,
         )

@@ -102,12 +102,12 @@ Estimated calibration must be explicitly acknowledged. It is a convenience for e
 
 ## SILKEN callback boundary
 
-The trusted adapters call the fixed PIPETASK_CALLBACK_URL, never a URL from a job:
+The trusted adapters call the fixed TRAIL_CALLBACK_URL, never a URL from a job:
 
 ~~~text
-POST   /api/pipetask/service/steps
-GET    /api/pipetask/service/steps/{id}
-DELETE /api/pipetask/service/steps/{id}
+POST   /api/trail/service/steps
+GET    /api/trail/service/steps/{id}
+DELETE /api/trail/service/steps/{id}
 ~~~
 
 The submitted body is {adapter,target,cutout,astrophot,inputs,idempotencyKey}. The per-step key derives from the parent job, slice and adapter. A step result reports pending|queued|running|completed|failed|cancelled, and completed outputs must be exactly {"cube":{…}} or {"fit":{…}}. The cube's full target must match the fit's target. SILKEN resolves the opaque cube.step_id against its owner-scoped manifest; it does not trust caller-supplied artifact paths.
@@ -120,7 +120,7 @@ CADC credentials remain in SILKEN. The pipeline process sees the server callback
 - Descriptions/defaults are encoded as Python AST/string literals; inputs cannot insert statements.
 - Neither source generation nor execution accepts Python source, shell commands, import paths, pickle files or serialized code.
 - Executable adapters come from a deployment-controlled registry. The compiler's adapter ID is not a Python import path.
-- Installed extensions use the candiapl.pipetask.adapters package entry-point group, return reviewed Adapter objects, and pass explicit signature introspection. Installing such a package is an administrator/deployment action, not a browser API.
+- Installed extensions use the candiapl.trail.adapters package entry-point group, return reviewed Adapter objects, and pass explicit signature introspection. Installing such a package is an administrator/deployment action, not a browser API.
 - Generated code imports only fixed libraries and the trusted dispatch layer. The runner uses argument-array subprocess calls with shell=False.
 - Job storage is private, owner-scoped and persistent. Exact identities derive from a verified service credential plus issuer/subject; changing untrusted headers without that credential cannot access jobs.
 - Callback redirects are rejected, remote callbacks require HTTPS, payloads and concurrency are bounded, and artifacts reject traversal/symlink escapes.
@@ -131,17 +131,15 @@ CADC credentials remain in SILKEN. The pipeline process sees the server callback
 
 The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The MMP proxy mounts its non-sensitive UI at /launch/trail and lists it at /tools/trail. The UI reads private job data through authenticated MMP /api/pipeline-builder/jobs routes. Compiler generation remains a separate MMP builder feature.
 
-The previous /launch/pipetask path remains a compatibility alias. Its API requests must be internally routed to TRAIL without an HTTP redirect because authenticated clients reject redirects. The service serves both landing/static prefixes and accepts only recognized launch prefixes from the edge's X-Forwarded-Prefix header.
-
-The preferred package and command names are candiapl-trail and trail. The pipetask-auto command remains an alias. Existing PIPETASK_* settings, the pipetask_auto Python namespace, adapter entry-point group, callback URLs, storage layout and pipetask-staging infrastructure identity are retained for compatibility. These implementation identifiers do not rename the real external pipetask execution backend.
+The Python package is `trail`, installed from `candiapl-trail`; the command is `trail`. Service configuration uses `TRAIL_*` settings, and reviewed adapter extensions register through `candiapl.trail.adapters`. The deployment uses the `trail-staging` VM, SSH alias and Compose project. The external `pipetask` command is the installed execution backend.
 
 Job listing returns compact summaries. Detail and events endpoints accept offset/limit (default 100, maximum 200) and return totalSlices, sliceOffset, sliceLimit and nullable nextOffset. A page may contain fewer slices when its artifacts approach the response size bound; follow nextOffset rather than assuming a fixed page size.
 
 Terminal polling failures and step deadlines attempt authenticated cancellation of the known remote worker. The step ID and explicit remoteCleanup outcome remain visible if that cleanup cannot be confirmed. DELETE on a failed or cancelled job queues a bounded cleanup retry through the same worker pool; it never creates a new science run. The job monitor offers Retry remote cleanup for these runs. A queued retry is persisted across service restarts, and an unsuccessful attempt leaves the unresolved state available for another retry.
 
-Configure independent 32+ character PIPETASK_API_TOKEN and PIPETASK_CALLBACK_TOKEN values through the deployment secret mechanism. Configure the fixed SILKEN staging callback origin. deploy/env.example contains names only; deploy/compose.yaml supplies resource limits and a persistent volume. The worker coordinator must run in a single service process; slice concurrency is controlled by PIPETASK_CONCURRENCY (default 2, maximum 8).
+Configure independent 32+ character TRAIL_API_TOKEN and TRAIL_CALLBACK_TOKEN values through the deployment secret mechanism. Configure the fixed SILKEN staging callback origin. deploy/env.example contains names only; deploy/compose.yaml supplies resource limits and a persistent volume. The worker coordinator must run in a single service process; slice concurrency is controlled by TRAIL_CONCURRENCY (default 2, maximum 8).
 
-The activation health check at /healthz returns status, version, build_commit, executor, pipetaskAvailable and callbacksConfigured. A ready staging deployment has status "ok", the expected source SHA in build_commit, executor "pipetask", and both availability booleans true. Set PIPETASK_BUILD_COMMIT from the source revision during deployment. /api/build-info exposes the same revision under commit.
+The activation health check at /healthz returns status, version, build_commit, executor, pipetaskAvailable and callbacksConfigured. A ready staging deployment has status "ok", the expected source SHA in build_commit, executor "pipetask", and both availability booleans true. Set TRAIL_BUILD_COMMIT from the source revision during deployment. /api/build-info exposes the same revision under commit.
 
 Arbutus provisioning and staging rollout are maintained separately under deploy/arbutus/. Production is outside this project's current rollout.
 

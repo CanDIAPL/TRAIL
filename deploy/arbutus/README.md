@@ -4,10 +4,7 @@ This directory provisions and deploys the generic pipeline service on its own
 Arbutus instance. It is separate from SILKEN's science workers and MMP's web
 application. The canonical public route is `/launch/trail/` on the staging portal.
 
-The existing VM, SSH alias, configuration directory, state mount and Compose
-project keep their `pipetask-staging` identifiers. The project rename does not
-move private state, rotate credentials, recreate resources or weaken ownership
-checks. GitHub source now lives at `CanDIAPL/TRAIL`.
+The VM, SSH alias and protected operator directory use `trail-staging`. Runtime data lives under `/opt/trail-staging/state`; the container mounts it at `/var/lib/trail`. GitHub source lives at `CanDIAPL/TRAIL`.
 
 ## Infrastructure
 
@@ -21,7 +18,7 @@ and port 8000 only from the existing edge; host networking preserves that filter
 Run the provisioner with `--preflight` first, then without it, supplying a
 protected application-credential JSON and the existing pinned `mmp-jump` SSH
 configuration. The dedicated configuration directory must end in
-`pipetask-staging`. Host keys are pinned from authenticated OpenStack console
+`trail-staging`. Host keys are pinned from authenticated OpenStack console
 output. No account secret enters cloud-init or Git.
 
 ```text
@@ -32,14 +29,14 @@ python deploy/arbutus/provision.py --credentials <protected-file> --jump-ssh-con
 ## Runtime credentials and activation
 
 `install-runtime.py` creates separate random API and callback tokens in the
-protected operator directory, then installs only the documented `PIPETASK_`
+protected operator directory, then installs only the documented `TRAIL_`
 settings on this VM and MMP staging. Existing different tokens are never silently
 rotated. Secrets cross SSH stdin and are written as root-owned 0600 files; values
 are not logged. CADC credentials are held by SILKEN, not this service.
 
 ```text
-python deploy/arbutus/install-runtime.py --config-directory <pipetask-staging-directory> --mmp-ssh-config <existing-staging-config>
-python deploy/arbutus/deploy.py --ssh-config <pipetask-staging-directory>/ssh-config --revision <full-commit>
+python deploy/arbutus/install-runtime.py --config-directory <trail-staging-directory> --mmp-ssh-config <existing-staging-config>
+python deploy/arbutus/deploy.py --ssh-config <trail-staging-directory>/ssh-config --revision <full-commit>
 ```
 
 The deployer requires a clean committed tree, transfers a Git archive, verifies
@@ -62,13 +59,6 @@ Authorization and verified owner headers are preserved; redirects are forbidden.
 No extra security group or broad inbound rule is needed. The MMP staging catalog
 seed is maintained in the MMP repository and runs after this service is healthy.
 
-During the coordinated rename, MMP retains `/launch/pipetask/...` as an internal
-compatibility route to `/launch/trail/...`. It must preserve methods, bodies,
-query strings and owner/authentication headers without an HTTP redirect. Do not
-register the same upstream twice; use the managed migration/compatibility route.
-Install the edge alias before switching canonical upstream defaults. The service
-accepts both recognized launch prefixes for its landing page and static assets.
-
-MMP receives `PIPETASK_UPSTREAM` and the API token. SILKEN receives
-`PIPETASK_BASE_URL`, the API token and the separate callback token. The service's
+MMP receives `TRAIL_UPSTREAM` and the API token. SILKEN receives
+`TRAIL_BASE_URL`, the API token and the separate callback token. The service's
 fixed callback base is `https://staging.portal.candiapl.ca/workspace`.

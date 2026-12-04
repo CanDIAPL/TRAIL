@@ -51,7 +51,7 @@ def run_slice(store: JobStore, row: dict, index: int) -> None:
     try:
         with (attempt / "worker.log").open("xb") as log:
             os.chmod(attempt / "worker.log", 0o600)
-            result = get_executor(os.environ.get("PIPETASK_EXECUTOR", "pipetask")).execute(execution, log)
+            result = get_executor(os.environ.get("TRAIL_EXECUTOR", "pipetask")).execute(execution, log)
         if (directory / "cancel").exists():
             slice_state(state, {"status": "cancelled", "updatedAt": time.time()})
         elif result.returncode != 0:
@@ -68,11 +68,11 @@ class JobManager:
     def __init__(self, store: JobStore, concurrency: int = 2):
         self.store = store
         self.concurrency = min(8, max(1, concurrency))
-        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="pipetask-slice")
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.concurrency, thread_name_prefix="trail-slice")
         self.running: dict[tuple[str, int], concurrent.futures.Future] = {}
         self.cleaning: dict[str, concurrent.futures.Future] = {}
         self.stop_event = threading.Event()
-        self.thread = threading.Thread(target=self.loop, daemon=True, name="pipetask-queue")
+        self.thread = threading.Thread(target=self.loop, daemon=True, name="trail-queue")
 
     def start(self) -> None:
         self.thread.start()

@@ -38,7 +38,7 @@ def unwrap_value(value: dict | None, default: Any = None) -> Any:
 
 
 def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
-    workdir = Path(os.environ["PIPETASK_SLICE_DIR"]).resolve()
+    workdir = Path(os.environ["TRAIL_SLICE_DIR"]).resolve()
     output_name = "cube" if adapter == "candiapl.cutout.v1" else "fit"
     key = identifier(parameters.get("taskId") or ("cutout" if adapter == "candiapl.cutout.v1" else "astrophot"), "Task ID")
     state_path = workdir / f"{key}.state.json"
@@ -47,8 +47,8 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
         raise StepCancelled("Slice was cancelled before remote submission")
     if completed.exists():
         return json.loads(completed.read_text(encoding="utf-8"))
-    url = os.environ.get("PIPETASK_CALLBACK_URL", "")
-    token = os.environ.get("PIPETASK_CALLBACK_TOKEN", "")
+    url = os.environ.get("TRAIL_CALLBACK_URL", "")
+    token = os.environ.get("TRAIL_CALLBACK_TOKEN", "")
     if not url or len(token) < 32:
         raise RuntimeError("SILKEN callback service is not configured")
     owner_headers = {"x-candiapl-subject": parameters["identity"]["subject"], "x-candiapl-issuer": parameters["identity"]["issuer"]}
@@ -57,13 +57,13 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
     last = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     step_id = last.get("id")
     if not step_id:
-        created = upstream_json(url, "/api/pipetask/service/steps", token=token, owner_headers=owner_headers, body=body, method="POST")
+        created = upstream_json(url, "/api/trail/service/steps", token=token, owner_headers=owner_headers, body=body, method="POST")
         step_id = created.get("id")
         if not isinstance(step_id, str) or not step_id or len(step_id) > 200:
             raise ValidationError("Cutout worker returned an invalid step ID")
         private_json(state_path, {"id": step_id, "adapter": adapter, "status": "pending", "startedAt": time.time()})
-    path = "/api/pipetask/service/steps/" + urllib.parse.quote(step_id, safe="")
-    deadline = time.monotonic() + min(86400, max(60, int(os.environ.get("PIPETASK_STEP_TIMEOUT_SECONDS", "21600"))))
+    path = "/api/trail/service/steps/" + urllib.parse.quote(step_id, safe="")
+    deadline = time.monotonic() + min(86400, max(60, int(os.environ.get("TRAIL_STEP_TIMEOUT_SECONDS", "21600"))))
     failures = 0
     while time.monotonic() < deadline:
         if (workdir / "cancel").exists():
@@ -105,7 +105,7 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
             return outputs
         if phase in {"failed", "cancelled"}:
             raise StepCancelled("Upstream step was cancelled") if phase == "cancelled" else RuntimeError("Upstream astronomy step failed")
-        time.sleep(float(os.environ.get("PIPETASK_POLL_SECONDS", "2")))
+        time.sleep(float(os.environ.get("TRAIL_POLL_SECONDS", "2")))
     cancel_remote_step(state_path, parameters["identity"], status="failed")
     raise TimeoutError("Astronomy step exceeded its configured time limit")
 
@@ -135,9 +135,9 @@ def dispatch(adapter_id: str, parameters: dict, inputs: dict) -> dict:
     for port in entry.inputs:
         validate_value(inputs[port["name"]], variable(port, "Installed input"))
     state_path = None
-    if parameters.get("taskId") and os.environ.get("PIPETASK_SLICE_DIR"):
+    if parameters.get("taskId") and os.environ.get("TRAIL_SLICE_DIR"):
         task_id = identifier(parameters["taskId"], "Task ID")
-        state_path = Path(os.environ["PIPETASK_SLICE_DIR"]) / f"{task_id}.state.json"
+        state_path = Path(os.environ["TRAIL_SLICE_DIR"]) / f"{task_id}.state.json"
     def mark(status, error=None):
         if state_path is None:
             return
