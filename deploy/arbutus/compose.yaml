@@ -1,0 +1,25 @@
+services:
+  pipetask:
+    image: ${PIPETASK_STAGING_IMAGE:?exact staging image ID required}
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - /opt/pipetask-staging/secrets/pipetask.env
+    environment:
+      PIPETASK_STATE_DIR: /var/lib/pipetask-auto
+      PIPETASK_BASE_PATH: /launch/pipetask
+      PIPETASK_CONCURRENCY: "2"
+      MPLCONFIGDIR: /tmp/matplotlib
+      XDG_CACHE_HOME: /tmp/cache
+    user: "65532:65532"
+    volumes:
+      - /opt/pipetask-staging/state:/var/lib/pipetask-auto
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 3
+    stop_grace_period: 25s

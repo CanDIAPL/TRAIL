@@ -1,0 +1,50 @@
+#cloud-config
+ssh_pwauth: false
+disable_root: true
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - docker.io
+  - docker-compose-v2
+  - docker-buildx
+  - git
+  - ufw
+  - unattended-upgrades
+write_files:
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"}}
+  - path: /etc/ssh/sshd_config.d/99-pipetask-staging.conf
+    permissions: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+      PubkeyAuthentication yes
+runcmd:
+  - [install, -d, -m, "0755", /opt/pipetask-staging/releases, /var/lib/candiapl-pipetask-staging]
+  - [install, -d, -m, "0700", /opt/pipetask-staging/secrets]
+  - [install, -d, -o, "65532", -g, "65532", -m, "0700", /opt/pipetask-staging/state]
+  - [systemctl, enable, --now, docker.service]
+  - [systemctl, restart, ssh.service]
+  - [ufw, default, deny, incoming]
+  - [ufw, default, allow, outgoing]
+  - [ufw, allow, from, 192.168.214.236, to, any, port, "22", proto, tcp]
+  - [ufw, allow, from, 192.168.214.236, to, any, port, "8000", proto, tcp]
+  - [ufw, --force, enable]
+  - |
+      printf 'CANDIAPL_PIPETASK_HOST_KEY_ED25519_PUBLIC=%s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" | tee /var/lib/candiapl-pipetask-staging/host-key-info /dev/console
+      if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
+        if [ ! -f /swapfile ]; then
+          fallocate -l 2G /swapfile
+          chmod 0600 /swapfile
+          mkswap /swapfile
+        fi
+        swapon /swapfile
+      fi
+      grep -q '^/swapfile ' /etc/fstab || printf '/swapfile none swap sw 0 0\n' >> /etc/fstab
+  - [apt-get, clean]
+final_message: "PipeTask isolated staging bootstrap completed after $UPTIME seconds"
