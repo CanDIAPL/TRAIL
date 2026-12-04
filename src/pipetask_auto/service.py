@@ -102,7 +102,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
 
     @app.get("/api/build-info")
     async def build_info():
-        return {"name": "TRAIL", "fullName": "Task Routing, Automation & Integration Layer", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "compilerSchemaVersion": 1}
+        return {"name": "TRAIL", "fullName": "Task Routing, Automation, and Integration Layer", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "compilerSchemaVersion": 1}
 
     @app.get("/", response_class=HTMLResponse)
     async def landing(request: Request):

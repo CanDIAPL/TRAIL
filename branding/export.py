@@ -64,7 +64,7 @@ def export() -> None:
                             "transparent": image.getchannel("A").getextrema()[0] == 0,
                             "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
     (OUT / "asset-manifest.json").write_text(json.dumps({
-        "name": "TRAIL", "expansion": "Task Routing, Automation & Integration Layer",
+        "name": "TRAIL", "expansion": "Task Routing, Automation, and Integration Layer",
         "icon": "Telescope and image detector connected by a winding path into a spiral galaxy",
         "source": "Built-in image generation; PNG masters with alpha preserved",
         "favicon_sizes": [16, 32, 48, 64], "images": records,

@@ -33,9 +33,9 @@ consistent. No additional symbols or decorative effects.
 Retain the icon-and-name arrangement and add the exact expansion below TRAIL,
 on two readable lines:
 
-> Task Routing, Automation
+> Task Routing, Automation,
 >
-> & Integration Layer
+> and Integration Layer
 
 Keep the expansion smaller than the name but readable. Produce both light- and
 dark-surface variants with transparent backgrounds.

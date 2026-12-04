@@ -1,6 +1,6 @@
 # TRAIL brand assets
 
-**TRAIL — Task Routing, Automation & Integration Layer**
+**TRAIL — Task Routing, Automation, and Integration Layer**
 
 The emblem connects a telescope and an image-detector aperture with a winding
 route that flows into a spiral galaxy. The same forms are retained in the icon,

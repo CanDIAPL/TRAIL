@@ -50,7 +50,7 @@ class ApiTests(unittest.TestCase):
             build = self.client.get("/api/build-info").json()
             self.assertEqual(build["commit"], health["build_commit"])
             self.assertEqual(build["name"], "TRAIL")
-            self.assertEqual(build["fullName"], "Task Routing, Automation & Integration Layer")
+            self.assertEqual(build["fullName"], "Task Routing, Automation, and Integration Layer")
 
     def test_other_owner_cannot_read_cancel_or_enumerate(self):
         submitted = self.client.post("/api/jobs", headers=self.headers, json=example_job())

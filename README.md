@@ -1,6 +1,6 @@
 # <img src="src/pipetask_auto/static/trail-icon-512.png" width="52" height="52" alt=""> TRAIL
 
-**Task Routing, Automation & Integration Layer**
+**Task Routing, Automation, and Integration Layer**
 
 TRAIL takes its name from [Trail](https://publications.gc.ca/collections/collection_2013/aac-aafc/agrhist/A53-1672-1983-eng.pdf#page=11), an applecrab variety developed at the Central Experimental Farm in Ottawa, continuing CanDIAPL's Canadian apple naming tradition.
 
