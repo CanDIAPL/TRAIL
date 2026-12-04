@@ -153,6 +153,16 @@ class ApiTests(unittest.TestCase):
             payload["slices"][0]["parameters"] = {"photometry": {key: "forged"}}
             self.assertEqual(self.client.post("/api/jobs", headers=self.headers, json=payload).status_code, 400)
 
+    def test_preset_marker_cannot_be_spoofed_by_generic_graph_id(self):
+        payload = generic_job()
+        payload["pipeline"]["id"] = "astrophot"
+        generic = self.client.post("/api/jobs", headers=self.headers, json=payload)
+        self.assertIsNone(generic.json()["preset"])
+        preset = self.client.post("/api/jobs", headers=self.headers, json=example_job())
+        self.assertEqual(preset.json()["preset"], "astrophot")
+        payload["preset"] = "astrophot"
+        self.assertEqual(self.client.post("/api/jobs", headers=self.headers, json=payload).status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

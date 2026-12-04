@@ -112,7 +112,7 @@ class JobStore:
                 continue
             slices.append(state)
             page_bytes += encoded_size
-        return {"id": job_id, "pipeline": request["pipeline"]["id"], "name": request["name"], "status": row["status"], "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "totalSlices": len(request["slices"]), "sliceOffset": offset, "sliceLimit": limit, "nextOffset": next_offset, "slices": slices}
+        return {"id": job_id, "pipeline": request["pipeline"]["id"], "preset": request.get("preset"), "name": request["name"], "status": row["status"], "createdAt": row["created"], "updatedAt": row["updated"], "counts": counts, "totalSlices": len(request["slices"]), "sliceOffset": offset, "sliceLimit": limit, "nextOffset": next_offset, "slices": slices}
 
     def list(self, owner: str, limit: int = 50) -> list[dict]:
         with self.connect() as db:
