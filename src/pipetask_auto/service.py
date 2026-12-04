@@ -1,0 +1,155 @@
+"""Private service API, reached through authenticated MMP/SILKEN BFFs."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import json
+import os
+import re
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .compiler import compile_graph, compile_task
+from .jobs import IdempotencyConflict, JobStore
+from .metadata import ValidationError
+from .orchestrator import JobManager
+from .registry import catalog, public_catalog
+from .security import authenticated_owner
+
+
+def create_app(*, root: Path | None = None, token: str | None = None, start_workers: bool = True) -> FastAPI:
+    state_root = root or Path(os.environ.get("PIPETASK_STATE_DIR", "/var/lib/pipetask-auto"))
+    api_token = token if token is not None else os.environ.get("PIPETASK_API_TOKEN", "")
+    store = JobStore(state_root)
+    manager = JobManager(store, int(os.environ.get("PIPETASK_CONCURRENCY", "2")))
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        if len(api_token) < 32:
+            raise RuntimeError("PIPETASK_API_TOKEN must contain at least 32 random characters")
+        if start_workers:
+            manager.start()
+        yield
+        if start_workers:
+            manager.stop()
+
+    app = FastAPI(title="Pipetask Auto", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.store = store
+    static_root = Path(__file__).parent / "static"
+    base_path = os.environ.get("PIPETASK_BASE_PATH", "/launch/pipetask").rstrip("/")
+    if not re.fullmatch(r"/[A-Za-z0-9/_-]+", base_path):
+        raise RuntimeError("PIPETASK_BASE_PATH must be a fixed URL path")
+    app.mount("/assets", StaticFiles(directory=static_root), name="assets")
+    app.mount(base_path + "/assets", StaticFiles(directory=static_root), name="prefixed-assets")
+
+    @app.middleware("http")
+    async def headers_and_limits(request: Request, call_next):
+        try:
+            length = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            return JSONResponse({"error": "Invalid Content-Length"}, status_code=400)
+        if length > 1_048_576 or length < 0:
+            return JSONResponse({"error": "Request body is too large"}, status_code=413)
+        response = await call_next(request)
+        response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'self'"})
+        return response
+
+    def identity(request: Request):
+        try:
+            issuer, subject = request.headers.get("x-candiapl-issuer"), request.headers.get("x-candiapl-subject")
+            key = authenticated_owner(request.headers.get("authorization"), issuer, subject, api_token)
+            return key, {"issuer": issuer, "subject": subject}
+        except PermissionError:
+            raise HTTPException(401, "Authentication required")
+        except ValidationError as exc:
+            raise HTTPException(400, str(exc))
+
+    async def body(request: Request):
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 1_048_576:
+                raise HTTPException(413, "Request body is too large")
+        try:
+            return json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            raise HTTPException(400, "Expected a JSON request body")
+
+    @app.exception_handler(ValidationError)
+    async def validation_error(request, exc):
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.exception_handler(IdempotencyConflict)
+    async def conflict(request, exc):
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+    @app.get("/healthz")
+    async def health():
+        try:
+            installed = importlib.util.find_spec("lsst.ctrl.mpexec") is not None
+        except ModuleNotFoundError:
+            installed = False
+        return {"status": "ok", "version": __version__, "pipetaskAvailable": installed, "callbacksConfigured": bool(os.environ.get("PIPETASK_CALLBACK_URL") and len(os.environ.get("PIPETASK_CALLBACK_TOKEN", "")) >= 32)}
+
+    @app.get("/api/build-info")
+    async def build_info():
+        return {"name": "Pipetask Auto", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "compilerSchemaVersion": 1}
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get(base_path, response_class=HTMLResponse)
+    @app.get(base_path + "/", response_class=HTMLResponse)
+    async def landing():
+        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", base_path)
+
+    @app.get("/api/adapters")
+    async def adapters(request: Request):
+        identity(request)
+        return {"schemaVersion": 1, "adapters": public_catalog()}
+
+    @app.post("/api/compile")
+    async def compile_(request: Request):
+        identity(request)
+        return compile_task(await body(request), set(catalog()))
+
+    @app.post("/api/compile-pipeline")
+    async def compile_pipeline_(request: Request):
+        identity(request)
+        return compile_graph(await body(request), set(catalog()))
+
+    @app.get("/api/jobs")
+    async def jobs(request: Request, limit: int = 50):
+        owner, _ = identity(request)
+        return {"jobs": store.list(owner, limit)}
+
+    @app.post("/api/jobs", status_code=202)
+    async def submit(request: Request):
+        owner, who = identity(request)
+        return store.create(owner, who, await body(request), request.headers.get("idempotency-key"))
+
+    @app.get("/api/jobs/{job_id}")
+    async def get_job(job_id: str, request: Request):
+        owner, _ = identity(request)
+        value = store.get(owner, job_id)
+        if value is None:
+            raise HTTPException(404, "Job not found")
+        return value
+
+    @app.get("/api/jobs/{job_id}/events")
+    async def events(job_id: str, request: Request):
+        value = await get_job(job_id, request)
+        return {"jobId": job_id, "status": value["status"], "slices": value["slices"], "updatedAt": value["updatedAt"]}
+
+    @app.delete("/api/jobs/{job_id}", status_code=202)
+    async def cancel(job_id: str, request: Request):
+        owner, _ = identity(request)
+        value = store.cancel(owner, job_id)
+        if value is None:
+            raise HTTPException(404, "Job not found")
+        return value
+
+    return app

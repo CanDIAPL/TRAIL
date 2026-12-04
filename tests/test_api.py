@@ -1,0 +1,99 @@
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from pipetask_auto.jobs import validate_job
+from pipetask_auto.metadata import ValidationError
+from pipetask_auto.service import create_app
+
+
+def example_job():
+    return {"schemaVersion": 1, "pipeline": "astrophot", "name": "M51 test", "targets": [{"id": "row-1", "ra": 202.4696, "dec": 47.1952, "width_arcsec": 60, "height_arcsec": 40}], "cutout": {"images": [{"type": "hips", "hips_id": "CDS/P/PanSTARRS/DR1/g"}], "pixels": 256}, "astrophot": {"models": [{"name": "galaxy", "type": "sersic galaxy model"}], "calibration": {"mode": "estimated", "acknowledged": True, "psf_fwhm_arcsec": 1.2}}}
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.token = "test-token-" + "a" * 40
+        self.headers = {"Authorization": "Bearer " + self.token, "x-candiapl-subject": "mike", "x-candiapl-issuer": "cadc"}
+        self.app = create_app(root=Path(self.temp.name), token=self.token, start_workers=False)
+        self.client = TestClient(self.app)
+
+    def tearDown(self):
+        self.client.close()
+        self.temp.cleanup()
+
+    def test_identity_cannot_be_spoofed_without_token(self):
+        result = self.client.post("/api/jobs", json=example_job(), headers={"x-candiapl-subject": "mike", "x-candiapl-issuer": "cadc"})
+        self.assertEqual(result.status_code, 401)
+        self.assertEqual(self.client.get("/api/adapters").status_code, 401)
+
+    def test_other_owner_cannot_read_cancel_or_enumerate(self):
+        submitted = self.client.post("/api/jobs", headers=self.headers, json=example_job())
+        self.assertEqual(submitted.status_code, 202, submitted.text)
+        job_id = submitted.json()["id"]
+        other = {**self.headers, "x-candiapl-subject": "other"}
+        for method in (self.client.get, self.client.delete):
+            self.assertEqual(method(f"/api/jobs/{job_id}", headers=other).status_code, 404)
+        self.assertEqual(self.client.get("/api/jobs", headers=other).json(), {"jobs": []})
+        own = self.client.get(f"/api/jobs/{job_id}", headers=self.headers)
+        self.assertEqual(len(own.json()["slices"]), 1)
+        self.assertEqual(own.headers["cache-control"], "no-store")
+
+    def test_bulk_preserves_each_coordinate_even_when_repeated(self):
+        payload = example_job()
+        payload["targets"].append({**payload["targets"][0], "id": "row-2"})
+        result = self.client.post("/api/jobs", headers=self.headers, json=payload)
+        self.assertEqual(len(result.json()["slices"]), 2)
+        self.assertEqual(result.json()["counts"]["queued"], 2)
+
+    def test_bounds_and_estimate_acknowledgement(self):
+        for key, value in [("ra", 360), ("dec", 91), ("width_arcsec", 0), ("height_arcsec", 99999)]:
+            payload = example_job()
+            payload["targets"][0][key] = value
+            with self.subTest(key=key):
+                self.assertEqual(self.client.post("/api/jobs", headers=self.headers, json=payload).status_code, 400)
+        payload = example_job()
+        payload["astrophot"]["calibration"]["acknowledged"] = False
+        self.assertEqual(self.client.post("/api/jobs", headers=self.headers, json=payload).status_code, 400)
+
+    def test_malformed_and_oversized_json_are_rejected(self):
+        malformed = self.client.post("/api/compile", headers=self.headers, content="{broken")
+        self.assertEqual(malformed.status_code, 400)
+        oversized = self.client.post("/api/compile", headers=self.headers, content="x" * 1_048_577)
+        self.assertEqual(oversized.status_code, 413)
+
+    def test_compiler_rejects_code_and_returns_source(self):
+        request = {"schemaVersion": 1, "task": {"id": "cutout", "adapter": "candiapl.cutout.v1", "inputs": [], "outputs": [{"name": "cube", "type": "object"}]}}
+        result = self.client.post("/api/compile", json=request, headers=self.headers)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn("class CutoutTask", result.json()["source"])
+        request["task"]["source"] = "import os; os.system('id')"
+        self.assertEqual(self.client.post("/api/compile", json=request, headers=self.headers).status_code, 400)
+
+    def test_job_idempotency_is_owner_scoped_and_body_bound(self):
+        headers = {**self.headers, "Idempotency-Key": "click-123"}
+        first = self.client.post("/api/jobs", headers=headers, json=example_job())
+        repeated = self.client.post("/api/jobs", headers=headers, json=example_job())
+        self.assertEqual(first.json()["id"], repeated.json()["id"])
+        changed = example_job()
+        changed["targets"][0]["ra"] = 12
+        self.assertEqual(self.client.post("/api/jobs", headers=headers, json=changed).status_code, 409)
+        other = {**headers, "x-candiapl-subject": "other"}
+        self.assertNotEqual(first.json()["id"], self.client.post("/api/jobs", headers=other, json=example_job()).json()["id"])
+
+    def test_public_homepage_has_no_outputs_and_static_assets_work(self):
+        self.client.post("/api/jobs", headers=self.headers, json=example_job())
+        page = self.client.get("/launch/pipetask")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("M51 test", page.text)
+        self.assertEqual(self.client.get("/assets/app.js").status_code, 200)
+        self.assertEqual(self.client.get("/launch/pipetask/assets/app.css").status_code, 200)
+        self.assertIn("script-src 'self'", page.headers["content-security-policy"])
+
+
+if __name__ == "__main__":
+    unittest.main()

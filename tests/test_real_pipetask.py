@@ -1,0 +1,106 @@
+"""Real Butler/qgraph integration with a deterministic HTTP worker double.
+
+These tests prove orchestration and scoping; they do not claim a real AstroPhot
+fit or CANFAR session. Staging smoke tests cover those external systems.
+"""
+
+import json
+import os
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+from pipetask_auto.jobs import JobStore
+from pipetask_auto.orchestrator import run_slice
+from pipetask_auto.security import owner_key
+from test_api import example_job
+
+
+class RealPipetaskTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.calls = []
+        self.steps = {}
+        self.fail_cutout = False
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def response(self, value):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(value).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.headers.get("Authorization") != "Bearer " + "b" * 40:
+                    self.send_error(401)
+                    return
+                outer.calls.append(body)
+                step_id = "step-" + str(len(outer.calls))
+                outer.steps[step_id] = body
+                self.response({"id": step_id, "status": "pending"})
+
+            def do_GET(self):
+                step_id = self.path.split("/")[-1]
+                body = outer.steps[step_id]
+                cutout = body["adapter"] == "candiapl.cutout.v1"
+                if cutout and outer.fail_cutout:
+                    self.response({"id": step_id, "status": "failed"})
+                    return
+                output = {"step_id": step_id, "target": body["target"], "files": [], "provenance": {"testDouble": True}}
+                if not cutout:
+                    # The dependency must carry the actual preceding step output.
+                    assert body["inputs"]["cube"]["target"] == body["target"]
+                    assert body["inputs"]["cube"]["step_id"] == "step-1"
+                    output["parameters"] = {"chi2_ndf": 1.0}
+                self.response({"id": step_id, "status": "completed", "outputs": {"cube" if cutout else "fit": output}, "artifacts": []})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.env = patch.dict(os.environ, {"PIPETASK_CALLBACK_URL": f"http://127.0.0.1:{self.server.server_port}", "PIPETASK_CALLBACK_TOKEN": "b" * 40, "PIPETASK_POLL_SECONDS": "0.01"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.server.shutdown()
+        self.server.server_close()
+        self.temp.cleanup()
+
+    def execute(self):
+        store = JobStore(self.root)
+        owner = owner_key("cadc", "mike")
+        job = store.create(owner, {"issuer": "cadc", "subject": "mike"}, example_job())
+        row = dict(store.row(owner, job["id"]))
+        run_slice(store, row, 0)
+        result = store.get(owner, job["id"])
+        self.logs = list((self.root / job["id"]).glob("slice-*/attempt-*/worker.log"))
+        return result["slices"][0]
+
+    def test_real_qgraph_executes_cutout_before_fit_and_records_outputs(self):
+        result = self.execute()
+        logs = "\n".join(path.read_text() for path in self.logs)
+        self.assertEqual(result["status"], "completed", logs)
+        self.assertEqual([entry["adapter"] for entry in self.calls], ["candiapl.cutout.v1", "astrophot.joint.v1"])
+        self.assertIn("fit", result["outputs"])
+        self.assertEqual(len(list(self.root.glob("*/slice-*/attempt-*/pipeline.qgraph"))), 1)
+        self.assertIn("2 quanta", logs)
+
+    def test_failed_cutout_never_starts_downstream_astrophot(self):
+        self.fail_cutout = True
+        result = self.execute()
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual([entry["adapter"] for entry in self.calls], ["candiapl.cutout.v1"])
+        self.assertNotIn("astrophot", result["steps"])
+
+
+if __name__ == "__main__":
+    unittest.main()

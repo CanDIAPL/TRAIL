@@ -1,0 +1,116 @@
+# Pipetask Auto
+
+A separate deterministic **automation library** and **Rubin pipetask orchestration service** for CanDIAPL.
+
+The MMP developer builder declares typed inputs, outputs and graph connections. The compiler generates readable Python PipelineTaskConnections, PipelineTaskConfig and PipelineTask.run implementations plus a pipeline YAML document. Generation does not run code. The orchestration service executes the generated graph with the real Rubin pipetask CLI and Butler.
+
+The first running pipeline is:
+
+1. Submit one CanDIAPL FITS cutout slice for the selected sky coordinate.
+2. Wait for that slice's outputs.
+3. Submit Connor's headless AstroPhot-tool fit against that slice's images.
+4. Expose model/residual FITS and numeric results to SILKEN as they become available.
+
+Each coordinate has an isolated Butler repository and output collection, so dimensionless task connections never mix data from different sky regions. A failed cutout prevents its dependent fit from running. Other coordinate slices can finish independently.
+
+## Development
+
+Python 3.12 or newer is required. The reproducible staging runtime uses requirements.lock, including lsst-ctrl-mpexec==30.0.12 and pinned Butler/PipelineTask dependencies.
+
+~~~bash
+python -m venv .venv
+.venv/bin/python -m pip install -r requirements.lock
+.venv/bin/python -m pip install --no-deps -e .
+.venv/bin/python -m unittest discover -s tests -v
+~~~
+
+The integration tests create actual Butler repositories, save real two-quantum graphs and execute them with Rubin. Their SILKEN worker is a clearly marked HTTP test double: these tests prove dependency behavior, not a real CANFAR session or a scientific fit. Staging verification must additionally exercise the real cutout, AstroPhot image, Jobs UI and viewer imports.
+
+## Compiler API
+
+All private API routes require a server credential in Authorization: Bearer … plus x-candiapl-issuer and x-candiapl-subject. MMP and SILKEN authenticate the user and set those headers; clients never receive the service token.
+
+| Route | Purpose |
+| --- | --- |
+| GET /healthz | Non-sensitive service/runtime health |
+| GET /api/build-info | Version, source commit and compiler schema version |
+| GET /api/adapters | Installed, approved adapters with their I/O declarations |
+| POST /api/compile | Compile one declared task |
+| POST /api/compile-pipeline | Validate and compile a declared DAG |
+| POST /api/jobs | Submit the first supported astrophot pipeline |
+| GET /api/jobs | Owner-scoped runs |
+| GET /api/jobs/{id} | Per-coordinate steps, artifacts and results |
+| GET /api/jobs/{id}/events | Current incremental slice state |
+| DELETE /api/jobs/{id} | Cancel unfinished slices and their active remote steps |
+
+examples/astrophot-pipeline.json is the actual generic compiler request. examples/compiled-astrophot.json includes the generated source and YAML. The externalInputs list explicitly names every required input that must be ingested into Butler before a general graph executes. Unwired required inputs, cycles, incompatible types/units/cardinalities and multiply bound inputs are rejected.
+
+The generic compiler accepts at most 16 tasks and 64 edges. Dataset types use StructuredDataDict envelopes {"schemaVersion":1,"value":…} so primitive, array and object values retain their type when crossing Butler. The generated wrapper unwraps values before calling the installed function. Collections and file artifacts remain server-managed.
+
+The automatic job endpoint currently launches the validated two-step AstroPhot preset. Other generic graphs can be compiled and reviewed; running a newly installed astronomy adapter also requires its reviewed worker implementation and explicitly ingested external inputs.
+
+## Job request
+
+~~~json
+{
+  "schemaVersion": 1,
+  "pipeline": "astrophot",
+  "name": "Selected galaxies",
+  "targets": [
+    {"id": "row-1", "ra": 202.4696, "dec": 47.1952, "width_arcsec": 60, "height_arcsec": 40}
+  ],
+  "cutout": {
+    "images": [{"type": "hips", "hips_id": "CDS/P/PanSTARRS/DR1/g"}],
+    "pixels": 256
+  },
+  "astrophot": {
+    "models": [{"name": "galaxy", "type": "sersic galaxy model"}],
+    "calibration": {"mode": "estimated", "acknowledged": true, "psf_fwhm_arcsec": 1.2}
+  }
+}
+~~~
+
+Send Idempotency-Key to deduplicate submissions: the same owner/key/body returns the original job; a changed body with the same key returns HTTP 409. One request accepts 1–1000 coordinates, 1–16 source images and 1–32 scene models. Sources can be HiPS surveys, authorized FITS paths, or indexed owned datasets, with final source and scientific validation performed again by SILKEN.
+
+Estimated calibration must be explicitly acknowledged. It is a convenience for exploratory fitting, not measured instrument calibration. Provided variance, mask and PSF artifacts should be used for calibrated science. No calibration is silently invented by this service.
+
+## SILKEN callback boundary
+
+The trusted adapters call the fixed PIPETASK_CALLBACK_URL, never a URL from a job:
+
+~~~text
+POST   /api/pipetask/service/steps
+GET    /api/pipetask/service/steps/{id}
+DELETE /api/pipetask/service/steps/{id}
+~~~
+
+The submitted body is {adapter,target,cutout,astrophot,inputs,idempotencyKey}. The per-step key derives from the parent job, slice and adapter. A step result reports pending|queued|running|completed|failed|cancelled, and completed outputs must be exactly {"cube":{…}} or {"fit":{…}}. The cube's full target must match the fit's target. SILKEN resolves the opaque cube.step_id against its owner-scoped manifest; it does not trust caller-supplied artifact paths.
+
+CADC credentials remain in SILKEN. The pipeline process sees the server callback token through its environment and carries only authenticated identity identifiers and data configuration into the Butler graph. Tokens are never embedded in generated Python, pipeline YAML, job JSON or browser responses.
+
+## Security design
+
+- Metadata identifiers are bounded, ASCII and checked against Python keywords, task attributes and compiler-local names.
+- Descriptions/defaults are encoded as Python AST/string literals; inputs cannot insert statements.
+- Neither source generation nor execution accepts Python source, shell commands, import paths, pickle files or serialized code.
+- Executable adapters come from a deployment-controlled registry. The compiler's adapter ID is not a Python import path.
+- Installed extensions use the candiapl.pipetask.adapters package entry-point group, return reviewed Adapter objects, and pass explicit signature introspection. Installing such a package is an administrator/deployment action, not a browser API.
+- Generated code imports only fixed libraries and the trusted dispatch layer. The runner uses argument-array subprocess calls with shell=False.
+- Job storage is private, owner-scoped and persistent. Exact identities derive from a verified service credential plus issuer/subject; changing untrusted headers without that credential cannot access jobs.
+- Callback redirects are rejected, remote callbacks require HTTPS, payloads and concurrency are bounded, and artifacts reject traversal/symlink escapes.
+- JSON configuration is quoted again for PEX overrides because PEX interprets override strings as literals. A real qgraph test covers the boundary.
+- The service runs as an unprivileged container with a read-only root filesystem, limited resources and a writable private state volume.
+
+## Staging deployment
+
+The service listens on port **8000**. The MMP proxy mounts its non-sensitive UI at /launch/pipetask and lists it at /tools. The UI reads private job data through authenticated MMP /api/pipeline-builder/jobs routes. Compiler generation remains a separate MMP builder feature.
+
+Configure independent 32+ character PIPETASK_API_TOKEN and PIPETASK_CALLBACK_TOKEN values through the deployment secret mechanism. Configure the fixed SILKEN staging callback origin. deploy/env.example contains names only; deploy/compose.yaml supplies resource limits and a persistent volume. The worker coordinator must run in a single service process; slice concurrency is controlled by PIPETASK_CONCURRENCY (default 2, maximum 8).
+
+Arbutus provisioning and staging rollout are maintained separately under deploy/arbutus/. Production is outside this project's current rollout.
+
+## Primary references
+
+- JJ's [pipetask-toy](https://github.com/ijiraq/pipetask-toy), demonstrating real Butler/qgraph execution.
+- Rubin [PipelineTask documentation](https://pipelines.lsst.io/modules/lsst.pipe.base/creating-a-pipelinetask.html) and [pipetask CLI](https://pipelines.lsst.io/modules/lsst.ctrl.mpexec/pipetask.html).
+- Connor's [AstroPhot-tool](https://github.com/CanDIAPL/AstroPhot-tool) headless FITS/JSON wrapper.
