@@ -12,22 +12,15 @@ A generic **astronomy pipeline orchestrator** with a separate deterministic **au
 
 Source repository: [CanDIAPL/TRAIL](https://github.com/CanDIAPL/TRAIL).
 
-The MMP developer builder declares a graph using ordinary values, objects, tables and files. The automation library generates readable Python and an execution manifest without running the graph. The orchestrator manages ownership, independent slices, dependencies, cancellation and published outputs through a named execution-backend interface. Neither tool declarations nor adapters require a particular survey, instrument or science dataset format.
+Developers describe a graph using ordinary values, objects, tables and files. The automation library generates readable Python and an execution manifest without running the graph. The orchestrator manages ownership, independent slices, dependencies, cancellation and published outputs through a named execution-backend interface. Tool declarations do not require a particular survey, instrument, dataset format or user interface.
 
-The first running pipeline is:
-
-1. Submit one CanDIAPL FITS cutout slice for the selected sky coordinate.
-2. Wait for that slice's outputs.
-3. Submit Connor's headless AstroPhot-tool fit against that slice's images.
-4. Expose model/residual FITS and numeric results to SILKEN as they become available.
-
-Each coordinate has isolated execution state and output storage, so different sky regions never share their intermediate results. A failed cutout prevents its dependent fit from running. Other coordinate slices can finish independently.
+TRAIL, MMP and SILKEN are separate tools. MMP can provide a developer interface and authenticated gateway; SILKEN can provide astronomy data, execution adapters and viewers. Either is an optional integration. TRAIL's core can run an independently installed tool without either application or any SILKEN callback configuration.
 
 ## Automation and execution backends
 
 Generation and orchestration are separate APIs. The generic compiler facade resolves an installed AutomationBackend; the job coordinator hands a typed ExecutionRequest to a PipelineExecutor. Requests cannot name a Python module, executable or uninstalled backend.
 
-The first installed backend is **pipetask**, using the real LSST pipetask implementation and Butler. Its generator emits PipelineTaskConnections, PipelineTaskConfig and PipelineTask.run classes plus a pipeline document. Its executor creates a separate Butler repository per coordinate, builds a saved quantum graph and executes that graph through the pipetask CLI. There is no substitute executor or fallback that bypasses pipetask.
+The first installed backend is **pipetask**, using the real LSST pipetask implementation and Butler. Its generator emits PipelineTaskConnections, PipelineTaskConfig and PipelineTask.run classes plus a pipeline document. Its executor creates a separate Butler repository per independent slice, builds a saved quantum graph and executes that graph through the pipetask CLI. There is no substitute executor or fallback that bypasses pipetask.
 
 Engine-specific generation lives in automation/pipetask.py; Butler setup and process execution live in backends/pipetask.py and backends/pipetask_worker.py. Typed tool contracts, reviewed adapter registration, authentication, job storage and lifecycle coordination are independent of those modules. Adding another backend requires an explicit reviewed deployment change, implementing both interfaces and the associated dependency tests.
 
@@ -38,11 +31,11 @@ Python 3.12 or newer is required. The reproducible staging runtime uses requirem
 ~~~bash
 python -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock
-.venv/bin/python -m pip install --no-deps -e .
+.venv/bin/python -m pip install --no-deps -e . ./examples/adapters/numeric
 .venv/bin/python -m unittest discover -s tests -v
 ~~~
 
-The integration tests create actual Butler repositories, save real two-quantum graphs and execute them with pipetask. Their SILKEN worker is a clearly marked HTTP test double: these tests prove dependency behavior, not a real CANFAR session or a scientific fit. Staging verification must additionally exercise the real cutout, AstroPhot image, Jobs UI and viewer imports.
+The integration tests create actual Butler repositories, save real two-quantum graphs and execute them with pipetask. A separately installed numeric adapter runs a two-step graph over two slices with no enabled SILKEN integration or callback settings. Additional tests explicitly enable SILKEN and use a clearly marked HTTP science-worker double to prove cutout dependency and cleanup behavior. Those tests do not claim a real CANFAR session or scientific fit; staging verification additionally exercises the real tools and their user interfaces.
 
 ### Commit versions
 
@@ -71,7 +64,7 @@ The first finished TRAIL release starts at **0.0.1**. Creating a commit does not
 
 ## Compiler API
 
-All private API routes require a server credential in Authorization: Bearer … plus x-candiapl-issuer and x-candiapl-subject. MMP and SILKEN authenticate the user and set those headers; clients never receive the service token.
+All private API routes require a server credential in Authorization: Bearer … plus x-candiapl-issuer and x-candiapl-subject. An authenticated server gateway verifies the user and sets those headers; browsers never receive the service token. The staging integration uses MMP and SILKEN as gateways, while other deployments may supply their own trusted gateway.
 
 | Route | Purpose |
 | --- | --- |
@@ -80,13 +73,13 @@ All private API routes require a server credential in Authorization: Bearer … 
 | GET /api/adapters | Installed, approved adapters with their I/O declarations |
 | POST /api/compile | Compile one declared task |
 | POST /api/compile-pipeline | Validate and compile a declared DAG |
-| POST /api/jobs | Execute a declared graph with independent slices, or submit the AstroPhot preset |
+| POST /api/jobs | Execute a declared graph with independent slices, or an enabled integration preset |
 | GET /api/jobs | Owner-scoped runs |
-| GET /api/jobs/{id} | Per-coordinate steps, artifacts and results |
+| GET /api/jobs/{id} | Per-slice steps, artifacts and results |
 | GET /api/jobs/{id}/events | Current incremental slice state |
 | DELETE /api/jobs/{id} | Cancel unfinished slices and their active remote steps |
 
-examples/astrophot-pipeline.json is the actual generic compiler request. examples/compiled-astrophot.json includes the generated source and YAML. The externalInputs list explicitly names every required input that must be ingested into Butler before a general graph executes. Unwired required inputs, cycles, incompatible types/units/cardinalities and multiply bound inputs are rejected.
+`examples/numeric-job.json` contains an independent numeric graph. Its `pipeline` object can also be sent to the graph compiler. The optional SILKEN example is in `examples/astrophot-pipeline.json`, with generated source and YAML in `examples/compiled-astrophot.json`. The externalInputs list explicitly names every required input that must be ingested into Butler before a general graph executes. Unwired required inputs, cycles, incompatible types/units/cardinalities and multiply bound inputs are rejected.
 
 The generic compiler accepts at most 16 tasks and 64 edges. The pipetask backend maps those ordinary typed ports to StructuredDataDict envelopes {"schemaVersion":1,"value":…} so primitive, array and object values retain their type when crossing Butler. The generated wrapper unwraps values before calling the installed function. Collections and file artifacts remain server-managed.
 
@@ -98,9 +91,32 @@ POST /api/jobs accepts {schemaVersion:1, pipeline:<declared graph>, name?, slice
 
 Authenticated identity, jobId, sliceId and taskId are injected by the server and cannot be overridden by parameters. A slice's output map is keyed first by task ID and then output name. Repeated uses of the same adapter have distinct task state, idempotency keys and datasets. The request is limited to one MiB and 1–1000 slices; larger tables should be submitted as multiple jobs or referenced through an approved dataset adapter.
 
-examples/generic-job.json shows the full two-step pipeline in this generic format. Automation and execution remain separate actions: compiling a graph does not submit a job. The generic runner ingests declared external values, executes the actual dependency graph and verifies every declared output dataset. The AstroPhot shorthand below expands to that same representation in presets/astrophot.py.
+`examples/numeric-job.json` connects two uses of `example.numeric.scale.v1`. The first task multiplies each external number by two; the second multiplies that output by three. Its two slices produce 18 and 24. Install the example adapter from `examples/adapters/numeric` to enable it; it is not bundled into the production container. No coordinates, survey inputs, SILKEN callbacks or external astronomy service are involved.
 
-## Job request
+Automation and execution remain separate actions: compiling a graph does not submit a job. The generic runner ingests declared external values, executes the actual dependency graph and verifies every declared output dataset. Send `Idempotency-Key` to deduplicate submissions: the same owner, key and body return the original job; a changed body with the same key returns HTTP 409.
+
+## Installed adapters and optional integrations
+
+New tools register typed inputs, outputs and an ordinary Python callable through the `candiapl.trail.adapters` package entry-point group. The callable accepts `parameters` plus the declared input names and returns exactly the declared output names. `examples/adapters/numeric` is a complete installable example. Installing a reviewed adapter package extends the registry without changing TRAIL's compiler, scheduler or API. Requests cannot install code or provide an import path.
+
+An adapter that creates a remote step can also register `cancel(*, state, identity)`. The core calls that handler only for an existing step ID and preserves the explicit `confirmed`, `requested` or `unconfirmed` cleanup result. The handler owns the remote service's protocol and credentials. A stored remote ID with no enabled cleanup handler remains visibly unconfirmed; the core never silently assumes that worker stopped. Local callables need no remote cleanup handler.
+
+An integration groups adapters, optional shorthand presets and a readiness function using an installed `candiapl.trail.integrations` entry point. Its provider returns `trail.registry.Integration`; each preset expands data into the same graph-and-slices representation. Deployment administrators explicitly select provider IDs with `TRAIL_INTEGRATIONS`; the default is empty. Installing a provider alone does not enable it, and browser requests cannot select providers. The core does not import disabled integrations.
+
+The bundled `silken` provider lives entirely in `src/trail/integrations/silken`. It registers the existing cutout and AstroPhot adapters, their callback cleanup handler and the `astrophot` shorthand preset. Its public adapter IDs and existing request/job state formats stay unchanged. A separate integration can add its own tools, presets and readiness checks without editing this module or the core.
+
+## Optional SILKEN integration: first astronomy test case
+
+Enable `TRAIL_INTEGRATIONS=silken` and configure the fixed callback URL and token to use this integration. AstroPhot is the first end-to-end test case, rather than a required TRAIL dependency:
+
+1. Submit one CanDIAPL FITS cutout slice for the selected sky coordinate.
+2. Wait for that slice's outputs.
+3. Submit Connor's headless AstroPhot-tool fit against that slice's images.
+4. Expose model/residual FITS and numeric results to SILKEN as they become available.
+
+Each coordinate has isolated state and output storage. A failed cutout prevents its dependent fit from running; other slices can finish independently. `examples/generic-job.json` expresses this pipeline as a generic graph. The shorthand below expands to the same representation inside `integrations/silken/preset.py`.
+
+### AstroPhot preset request
 
 ~~~json
 {
@@ -121,11 +137,11 @@ examples/generic-job.json shows the full two-step pipeline in this generic forma
 }
 ~~~
 
-Send Idempotency-Key to deduplicate submissions: the same owner/key/body returns the original job; a changed body with the same key returns HTTP 409. One request accepts 1–1000 coordinates, 1–16 source images and 1–32 scene models. Sources can be HiPS surveys, authorized FITS paths, or indexed owned datasets, with final source and scientific validation performed again by SILKEN.
+One AstroPhot preset request accepts 1–1000 coordinates, 1–16 source images and 1–32 scene models. Sources can be HiPS surveys, authorized FITS paths, or indexed owned datasets, with final source and scientific validation performed again by SILKEN.
 
 Estimated calibration must be explicitly acknowledged. It is a convenience for exploratory fitting, not measured instrument calibration. Provided variance, mask and PSF artifacts should be used for calibrated science. No calibration is silently invented by this service.
 
-## SILKEN callback boundary
+### SILKEN callback boundary
 
 The trusted adapters call the fixed TRAIL_CALLBACK_URL, never a URL from a job:
 
@@ -135,7 +151,7 @@ GET    /api/trail/service/steps/{id}
 DELETE /api/trail/service/steps/{id}
 ~~~
 
-The submitted body is {adapter,target,cutout,astrophot,inputs,idempotencyKey}. The per-step key derives from the parent job, slice and adapter. A step result reports pending|queued|running|completed|failed|cancelled, and completed outputs must be exactly {"cube":{…}} or {"fit":{…}}. The cube's full target must match the fit's target. SILKEN resolves the opaque cube.step_id against its owner-scoped manifest; it does not trust caller-supplied artifact paths.
+The submitted body is {adapter,target,cutout,astrophot,inputs,idempotencyKey}. The per-step key derives from the parent job, slice, task and adapter. A step result reports pending|queued|running|completed|failed|cancelled, and completed outputs must be exactly {"cube":{…}} or {"fit":{…}}. The cube's full target must match the fit's target. SILKEN resolves the opaque cube.step_id against its owner-scoped manifest; it does not trust caller-supplied artifact paths.
 
 CADC credentials remain in SILKEN. The pipeline process sees the server callback token through its environment and carries only authenticated identity identifiers and data configuration into the Butler graph. Tokens are never embedded in generated Python, pipeline YAML, job JSON or browser responses.
 
@@ -154,7 +170,9 @@ CADC credentials remain in SILKEN. The pipeline process sees the server callback
 
 ## Staging deployment
 
-The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The MMP proxy mounts its non-sensitive UI at /launch/trail and lists it at /tools/trail. The UI reads private job data through authenticated MMP /api/pipeline-builder/jobs routes. Compiler generation remains a separate MMP builder feature.
+The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The current staging deployment explicitly enables the SILKEN integration. MMP mounts TRAIL's non-sensitive UI at `/launch/trail` and lists it at `/tools/trail`. Compiler generation remains a separate MMP builder feature.
+
+TRAIL does not implement standalone browser sign-in. An authenticated gateway is needed to expose private jobs to a browser. Configure `TRAIL_UI_JOBS_PATH`, `TRAIL_UI_BUILDER_PATH` and `TRAIL_UI_TOOLS_PATH` as deployment-only, fixed same-origin paths. Staging explicitly uses `/api/pipeline-builder/jobs`, `/pipeline-builder` and `/tools`. External origins, query strings and traversal are rejected. With no jobs path configured, the landing page explains the gateway requirement and makes no private API requests. Service credentials stay on the server and are never inserted into the page.
 
 The Python package is `trail`, installed from `candiapl-trail`; the command is `trail`. Service configuration uses `TRAIL_*` settings, and reviewed adapter extensions register through `candiapl.trail.adapters`. The deployment uses the `trail-staging` VM, SSH alias and Compose project. The external `pipetask` command is the installed execution backend.
 
@@ -162,9 +180,9 @@ Job listing returns compact summaries. Detail and events endpoints accept offset
 
 Terminal polling failures and step deadlines attempt authenticated cancellation of the known remote worker. The step ID and explicit remoteCleanup outcome remain visible if that cleanup cannot be confirmed. DELETE on a failed or cancelled job queues a bounded cleanup retry through the same worker pool; it never creates a new science run. The job monitor offers Retry remote cleanup for these runs. A queued retry is persisted across service restarts, and an unsuccessful attempt leaves the unresolved state available for another retry.
 
-Configure independent 32+ character TRAIL_API_TOKEN and TRAIL_CALLBACK_TOKEN values through the deployment secret mechanism. Configure the fixed SILKEN staging callback origin. deploy/env.example contains names only; deploy/compose.yaml supplies resource limits and a persistent volume. The worker coordinator must run in a single service process; slice concurrency is controlled by TRAIL_CONCURRENCY (default 2, maximum 8).
+Configure a 32+ character `TRAIL_API_TOKEN` through the deployment secret mechanism. The optional SILKEN integration additionally needs its own independent `TRAIL_CALLBACK_TOKEN` and fixed `TRAIL_CALLBACK_URL`; neither is needed for an independent local adapter. deploy/env.example contains names only; deploy/compose.yaml supplies resource limits and a persistent volume. The worker coordinator must run in a single service process; slice concurrency is controlled by TRAIL_CONCURRENCY (default 2, maximum 8).
 
-The activation health check at /healthz returns status, version, build_commit, executor, pipetaskAvailable and callbacksConfigured. A ready staging deployment has status "ok", the expected source SHA in build_commit, executor "pipetask", and both availability booleans true. Set TRAIL_BUILD_COMMIT from the source revision during deployment. /api/build-info exposes the same revision under commit.
+The activation health check at `/healthz` returns `status`, `version`, `build_commit`, `executor`, `pipetaskAvailable` and readiness for explicitly enabled `integrations`. The SILKEN provider also supplies the existing `callbacksConfigured` field for staging compatibility. A ready staging deployment has status `ok`, the expected source SHA, executor `pipetask`, and both backend and SILKEN readiness true. A generic deployment with no enabled integrations has an empty readiness map and no SILKEN callback requirement. Set TRAIL_BUILD_COMMIT from the source revision during deployment. /api/build-info exposes the same revision under commit.
 
 Arbutus provisioning and staging rollout are maintained separately under deploy/arbutus/. Production is outside this project's current rollout.
 

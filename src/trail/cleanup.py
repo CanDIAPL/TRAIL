@@ -1,35 +1,25 @@
-"""Bounded, owner-authenticated cleanup of already-created remote science steps."""
+"""Bounded cleanup through the registered handler for an already-created step."""
 
 from __future__ import annotations
 
 import json
-import os
 import time
-import urllib.parse
 from pathlib import Path
 
-from .security import private_json, upstream_json
-
-CALLBACK_ADAPTERS = {"candiapl.cutout.v1", "astrophot.joint.v1"}
+from .registry import catalog
+from .security import private_json
 
 
 def cancel_remote_step(state_path: Path, identity: dict, *, status: str | None = None) -> bool:
     """Keep the remote ID and explicit outcome even if cancellation cannot reach it."""
     state = json.loads(state_path.read_text())
-    if not state.get("id") or state.get("adapter") not in CALLBACK_ADAPTERS:
+    if not state.get("id"):
         return True
-    token = os.environ.get("TRAIL_CALLBACK_TOKEN", "")
     try:
-        if len(token) < 32:
-            raise RuntimeError("Callback authentication unavailable")
-        result = upstream_json(
-            os.environ.get("TRAIL_CALLBACK_URL", ""),
-            "/api/trail/service/steps/" + urllib.parse.quote(state["id"], safe=""),
-            token=token,
-            owner_headers={"x-candiapl-issuer": identity["issuer"], "x-candiapl-subject": identity["subject"]},
-            method="DELETE", timeout=10,
-        )
-        phase = result.get("status")
+        adapter = catalog().get(state.get("adapter"))
+        if adapter is None or adapter.cancel is None:
+            raise RuntimeError("Cleanup handler is not enabled for this remote step")
+        phase = adapter.cancel(state=state, identity=identity)
         if phase not in {"cancelled", "completed", "failed", "pending", "queued", "running"}:
             raise RuntimeError("Cleanup response omitted a known worker status")
         state["remoteCleanup"] = "confirmed" if phase in {"cancelled", "completed", "failed"} else "requested"

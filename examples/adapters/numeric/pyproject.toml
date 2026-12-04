@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=75,<81"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trail-numeric-example"
+version = "0.0.1"
+description = "Minimal independently installed numeric adapter for TRAIL"
+requires-python = ">=3.12"
+dependencies = ["candiapl-trail"]
+
+[project.entry-points."candiapl.trail.adapters"]
+numeric = "trail_numeric_example:register"
+
+[tool.setuptools]
+py-modules = ["trail_numeric_example"]

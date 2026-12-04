@@ -3,7 +3,12 @@
   const root = document.getElementById("job-list");
   const status = document.getElementById("status");
   const refresh = document.getElementById("refresh");
-  const base = "/api/pipeline-builder/jobs";
+  const base = document.body.dataset.jobsPath;
+  if (!base) {
+    status.textContent = "An authenticated browser gateway is needed to view private runs. Configure its same-origin jobs route in this deployment.";
+    refresh.hidden = true;
+    return;
+  }
   let updating = false;
   const open = new Set();
   const pages = new Map();
@@ -23,7 +28,7 @@
   };
   async function request(url, method = "GET") {
     const response = await fetch(url, {method, credentials: "same-origin", headers: {Accept: "application/json", "Content-Type": "application/json"}, cache: "no-store"});
-    if (!response.ok) throw new Error(response.status === 401 ? "Sign in to MMP to view your pipeline runs." : response.status === 503 ? "The pipeline service is being connected. Please try again shortly." : "Unable to update pipeline runs. Try Refresh.");
+    if (!response.ok) throw new Error(response.status === 401 ? "Sign in through the connected gateway to view your pipeline runs." : response.status === 503 ? "The pipeline service is being connected. Please try again shortly." : "Unable to update pipeline runs. Try Refresh.");
     return response.json();
   }
   function renderSlice(slice) {
@@ -39,7 +44,7 @@
     }
     section.append(stages);
     if (slice.error) section.append(node("p", "error-message", slice.error));
-    if (slice.artifacts?.length) section.append(node("p", "job-meta", slice.artifacts.length + " results available in SILKEN Jobs and viewers"));
+    if (slice.artifacts?.length) section.append(node("p", "job-meta", slice.artifacts.length + " result artifacts available"));
     return section;
   }
   async function loadPage(job, force = false) {
@@ -119,7 +124,7 @@
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
       root.replaceChildren(...jobs.map(renderJob));
       await Promise.allSettled(jobs.filter(job => open.has(job.id)).map(job => loadPage(job)));
-      status.textContent = jobs.length ? "Updated " + new Date().toLocaleTimeString() + " · " + jobs.length + " runs" : "No pipeline runs yet. Build a pipeline in MMP, or submit AstroPhot regions and table rows from SILKEN.";
+      status.textContent = jobs.length ? "Updated " + new Date().toLocaleTimeString() + " · " + jobs.length + " runs" : "No pipeline runs yet. Submit a declared graph through a connected client.";
       status.className = "";
     } catch (error) {status.textContent = error.message; status.className = "error";}
     finally {updating = false; refresh.disabled = false;}

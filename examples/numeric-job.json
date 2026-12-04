@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Independent numeric pipeline",
+  "pipeline": {
+    "id": "scale_twice",
+    "tasks": [
+      {
+        "id": "double",
+        "adapter": "example.numeric.scale.v1",
+        "inputs": [{"name": "value", "type": "number", "required": true, "cardinality": "one"}],
+        "outputs": [{"name": "scaled", "type": "number", "required": true, "cardinality": "one"}]
+      },
+      {
+        "id": "triple",
+        "adapter": "example.numeric.scale.v1",
+        "inputs": [{"name": "value", "type": "number", "required": true, "cardinality": "one"}],
+        "outputs": [{"name": "scaled", "type": "number", "required": true, "cardinality": "one"}]
+      }
+    ],
+    "connections": [{"from": {"task": "double", "output": "scaled"}, "to": {"task": "triple", "input": "value"}}],
+    "externalInputs": [{"task": "double", "input": "value"}]
+  },
+  "slices": [
+    {"id": "first", "parameters": {"double": {"factor": 2}, "triple": {"factor": 3}}, "inputs": {"double": {"value": 3}}},
+    {"id": "second", "parameters": {"double": {"factor": 2}, "triple": {"factor": 3}}, "inputs": {"double": {"value": 4}}}
+  ]
+}

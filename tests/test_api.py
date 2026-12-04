@@ -25,6 +25,9 @@ def generic_job():
 
 class ApiTests(unittest.TestCase):
     def setUp(self):
+        environment = patch.dict(os.environ, {"TRAIL_INTEGRATIONS": "silken"})
+        environment.start()
+        self.addCleanup(environment.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.token = "test-token-" + "a" * 40
         self.headers = {"Authorization": "Bearer " + self.token, "x-candiapl-subject": "mike", "x-candiapl-issuer": "cadc"}

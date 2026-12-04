@@ -1,8 +1,9 @@
-"""Private service API, reached through authenticated MMP/SILKEN BFFs."""
+"""Owner-scoped service API with optional deployment-configured browser gateways."""
 
 from __future__ import annotations
 
 import contextlib
+import html
 import importlib.util
 import json
 import os
@@ -19,8 +20,16 @@ from .execution import get_executor
 from .jobs import IdempotencyConflict, JobStore
 from .metadata import ValidationError
 from .orchestrator import JobManager
-from .registry import catalog, public_catalog
+from .registry import catalog, integration_health, preset_catalog, public_catalog
 from .security import authenticated_owner
+
+
+def ui_path(setting: str) -> str:
+    """Only deployment-selected, same-origin routes may receive browser requests."""
+    value = os.environ.get(setting, "")
+    if value and (len(value) > 256 or not re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", value)):
+        raise RuntimeError(f"{setting} must be empty or a fixed same-origin URL path")
+    return value
 
 
 def create_app(*, root: Path | None = None, token: str | None = None, start_workers: bool = True) -> FastAPI:
@@ -28,12 +37,17 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     api_token = token if token is not None else os.environ.get("TRAIL_API_TOKEN", "")
     store = JobStore(state_root)
     manager = JobManager(store, int(os.environ.get("TRAIL_CONCURRENCY", "2")))
+    jobs_path = ui_path("TRAIL_UI_JOBS_PATH")
+    builder_path = ui_path("TRAIL_UI_BUILDER_PATH")
+    tools_path = ui_path("TRAIL_UI_TOOLS_PATH")
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if len(api_token) < 32:
             raise RuntimeError("TRAIL_API_TOKEN must contain at least 32 random characters")
         get_executor(os.environ.get("TRAIL_EXECUTOR", "pipetask"))
+        catalog()
+        preset_catalog()
         if start_workers:
             manager.start()
         yield
@@ -98,7 +112,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
             installed = importlib.util.find_spec("lsst.ctrl.mpexec") is not None
         except ModuleNotFoundError:
             installed = False
-        return {"status": "ok", "version": __version__, "build_commit": os.environ.get("TRAIL_BUILD_COMMIT", "unknown"), "executor": os.environ.get("TRAIL_EXECUTOR", "pipetask"), "pipetaskAvailable": installed, "callbacksConfigured": bool(os.environ.get("TRAIL_CALLBACK_URL") and len(os.environ.get("TRAIL_CALLBACK_TOKEN", "")) >= 32)}
+        return {"status": "ok", "version": __version__, "build_commit": os.environ.get("TRAIL_BUILD_COMMIT", "unknown"), "executor": os.environ.get("TRAIL_EXECUTOR", "pipetask"), "pipetaskAvailable": installed, **integration_health()}
 
     @app.get("/api/build-info")
     async def build_info():
@@ -109,7 +123,12 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         forwarded = request.headers.get("x-forwarded-prefix")
         direct = request.url.path.rstrip("/")
         prefix = forwarded if forwarded in launch_paths else direct if direct in launch_paths else base_path
-        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", prefix)
+        links = []
+        if tools_path:
+            links.append(f'<a class="secondary" href="{html.escape(tools_path, quote=True)}">All tools</a>')
+        if builder_path:
+            links.append(f'<a class="button" href="{html.escape(builder_path, quote=True)}">Build a pipeline <span aria-hidden="true">↗</span></a>')
+        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", prefix).replace("__NAVIGATION__", "".join(links)).replace("__JOBS_PATH__", html.escape(jobs_path, quote=True))
 
     for prefix in launch_paths:
         app.add_api_route(prefix, landing, response_class=HTMLResponse, methods=["GET"])

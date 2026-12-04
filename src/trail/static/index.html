@@ -10,19 +10,19 @@
   <link rel="stylesheet" href="__BASE__/assets/app.css">
   <script defer src="__BASE__/assets/app.js"></script>
 </head>
-<body>
+<body data-jobs-path="__JOBS_PATH__">
   <main>
     <header>
       <div><p class="eyebrow">CANDIAPL · ASTRONOMY PIPELINES</p><div class="brand-title"><h1><img class="brand-mark" src="__BASE__/assets/trail-wordmark-dark-800.png" alt="TRAIL" width="800" height="267"></h1></div><p class="intro">Task Routing, Automation, and Integration Layer</p><p class="intro">Connect astronomy tools. Generate their wrappers. Run each step when its inputs are ready.</p></div>
-      <nav aria-label="Pipeline navigation"><a class="secondary" href="/tools">All tools</a><a class="button" href="/pipeline-builder">Build a pipeline <span aria-hidden="true">↗</span></a></nav>
+      <nav aria-label="Pipeline navigation">__NAVIGATION__</nav>
     </header>
-    <section class="flow" aria-label="AstroPhot pipeline">
-      <article><span class="step-number">01</span><div><h2>Cutout</h2><p>Prepare each selected sky region as FITS images with celestial coordinates.</p></div></article>
+    <section class="flow" aria-label="Pipeline automation and execution">
+      <article><span class="step-number">01</span><div><h2>Generate wrappers</h2><p>Declare a tool's typed inputs and outputs. Produce reproducible task code and a connected graph.</p></div></article>
       <span class="connector" aria-hidden="true">→</span>
-      <article><span class="step-number">02</span><div><h2>AstroPhot</h2><p>Fit each scene when its own images are ready. Keep model, residual and parameter results.</p></div></article>
+      <article><span class="step-number">02</span><div><h2>Run pipelines</h2><p>Execute approved tools when their dependencies are ready. Track each slice and its results.</p></div></article>
     </section>
     <section class="runs" aria-labelledby="runs-heading">
-      <div class="section-heading"><div><h2 id="runs-heading">Your pipeline runs</h2><p>Run declared graphs from MMP, or submit sky regions and table rows from SILKEN.</p></div><button id="refresh" class="secondary" type="button">Refresh</button></div>
+      <div class="section-heading"><div><h2 id="runs-heading">Your pipeline runs</h2><p>Inspect submitted graphs, individual slices, and completed outputs through your connected gateway.</p></div><button id="refresh" class="secondary" type="button">Refresh</button></div>
       <p id="status" role="status" aria-live="polite">Loading your runs…</p>
       <div id="job-list"></div>
     </section>

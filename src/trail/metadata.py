@@ -1,4 +1,4 @@
-"""Bounded data-only tool declarations accepted from the MMP developer UI."""
+"""Bounded data-only tool declarations accepted from authenticated clients."""
 
 from __future__ import annotations
 

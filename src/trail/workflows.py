@@ -6,7 +6,7 @@ from typing import Any
 
 from .compiler import compile_graph
 from .metadata import ValidationError, json_data, variable
-from .registry import catalog
+from .registry import catalog, preset_catalog
 
 RESERVED_PARAMETERS = {"identity", "jobId", "sliceId", "taskId"}
 
@@ -53,9 +53,11 @@ def validate_registered_contracts(graph: dict, entries: dict) -> None:
 def validate_job(value: Any) -> dict:
     json_data(value, max_bytes=1_048_576)
     entries = catalog()
-    if isinstance(value, dict) and value.get("pipeline") == "astrophot":
-        from .presets.astrophot import expand, validate_astrophot_job
-        return expand(validate_astrophot_job(value), entries)
+    if isinstance(value, dict) and isinstance(value.get("pipeline"), str):
+        preset = preset_catalog().get(value["pipeline"])
+        if preset is None:
+            raise ValidationError("Pipeline preset is not enabled on this server")
+        return preset.prepare(request=value, entries=entries)
     if not isinstance(value, dict) or set(value) - {"schemaVersion", "pipeline", "name", "slices"} or value.get("schemaVersion") != 1:
         raise ValidationError("Expected schemaVersion 1, a declared pipeline graph and slices")
     compiled = compile_graph({"schemaVersion": 1, "pipeline": value.get("pipeline")}, set(entries))
@@ -105,7 +107,7 @@ def validate_job(value: Any) -> dict:
 
 
 def persisted_job(value: dict) -> dict:
-    """Read original AstroPhot requests written before the generic job schema."""
-    if value.get("pipeline") == "astrophot":
+    """Expand stored shorthand through its explicitly enabled integration."""
+    if isinstance(value.get("pipeline"), str):
         return validate_job(value)
     return value

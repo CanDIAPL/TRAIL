@@ -16,6 +16,9 @@ test = ["httpx>=0.27,<1"]
 [project.scripts]
 trail = "trail.cli:main"
 
+[project.entry-points."candiapl.trail.integrations"]
+silken = "trail.integrations.silken:register"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

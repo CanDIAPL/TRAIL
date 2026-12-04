@@ -46,10 +46,14 @@ jobs:
         # The lock includes httpx, the project's test extra, and the real backend.
         run: |
           python -m pip install --requirement requirements.lock
+          python -m pip install --no-deps -e . ./examples/adapters/numeric
           python -m pip check
       - name: Run contract, security, API and real pipetask tests
-        # Uses actual Butler/qgraph execution and a local HTTP science-worker double.
+        # Runs an independent numeric graph and the optional SILKEN integration
+        # through actual Butler/qgraph execution (HTTP science-worker double).
         # No external astronomy credentials or deployment secrets are required.
         run: python -m unittest discover -s tests -v
       - name: Check browser JavaScript
-        run: node --check src/trail/static/app.js
+        run: |
+          node --check src/trail/static/app.js
+          node --test tests/gateway-ui.test.mjs

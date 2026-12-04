@@ -2,7 +2,7 @@
 
 import math
 from typing import Any
-from ..metadata import ValidationError, json_data
+from ...metadata import ValidationError, json_data
 
 
 def validate_astrophot_job(value: Any) -> dict:
@@ -70,3 +70,7 @@ def expand(request, entries):
         parameters = {"target": target}
         slices.append({"id": target["id"], "target": target, "parameters": {task["id"]: parameters for task in tasks}, "inputs": {}})
     return {"schemaVersion": 1, "pipeline": graph, "name": request["name"], "slices": slices, "preset": "astrophot", "sharedParameters": {task["id"]: {"cutout": request["cutout"], "astrophot": request["astrophot"]} for task in tasks}}
+
+
+def prepare(request, entries):
+    return expand(validate_astrophot_job(request), entries)

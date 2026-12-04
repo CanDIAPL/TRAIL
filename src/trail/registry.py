@@ -1,14 +1,14 @@
-"""Server-managed adapter catalog. Browser metadata cannot register executable code."""
+"""Deployment-approved callables and optional integrations, independent of tools."""
 
 from __future__ import annotations
 
-import importlib
 import importlib.metadata
 import inspect
+import os
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from .metadata import ValidationError, identifier
+from .metadata import ADAPTER_ID, IDENTIFIER, ValidationError, identifier, task_manifest
 
 
 @dataclass(frozen=True)
@@ -18,44 +18,115 @@ class Adapter:
     description: str
     inputs: tuple[dict, ...]
     outputs: tuple[dict, ...]
+    cancel: Callable[..., str] | None = None
+
+
+@dataclass(frozen=True)
+class Preset:
+    id: str
+    prepare: Callable[[Any, dict[str, Adapter]], dict]
+
+
+@dataclass(frozen=True)
+class Integration:
+    id: str
+    adapters: tuple[Adapter, ...] = ()
+    presets: tuple[Preset, ...] = ()
+    ready: Callable[[], bool] | None = None
+    health_aliases: tuple[str, ...] = ()
 
 
 def port(name: str, *, dataset: str | None = None, description: str = "", dtype: str = "object") -> dict:
     return {"name": name, "dataset": dataset or name, "type": dtype, "required": True, "cardinality": "one", "description": description}
 
 
-def approved_callable(function: Callable[..., dict], declared_inputs: list[str]) -> None:
-    """Check a trusted installed callable against developer-declared I/O.
-
-    This accepts an already imported function from deployment code, never a module
-    path from a request. An administrator adds an adapter by deploying a reviewed
-    package and calling this function from their server-side registry extension.
-    """
+def _signature(function: Callable, expected: set[str], label: str) -> None:
+    if not callable(function):
+        raise ValidationError(f"Installed {label} must be callable")
     signature = inspect.signature(function)
-    names = set(signature.parameters)
-    expected = {"parameters", *declared_inputs}
-    if names != expected or any(p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL, p.POSITIONAL_ONLY) for p in signature.parameters.values()):
-        raise ValidationError("Installed adapter signature does not match declared inputs")
+    if set(signature.parameters) != expected or any(p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL, p.POSITIONAL_ONLY) for p in signature.parameters.values()):
+        raise ValidationError(f"Installed {label} signature does not match its contract")
+
+
+def approved_callable(function: Callable[..., dict], declared_inputs: list[str]) -> None:
+    """Validate a trusted installed function; requests never supply import paths."""
+    _signature(function, {"parameters", *declared_inputs}, "adapter")
     for name in declared_inputs:
         identifier(name, "adapter input")
 
 
+def enabled_integrations() -> tuple[Integration, ...]:
+    """Load only installed providers explicitly selected by deployment settings."""
+    names = [name.strip() for name in os.environ.get("TRAIL_INTEGRATIONS", "").split(",") if name.strip()]
+    if len(names) > 16 or len(set(names)) != len(names) or any(not ADAPTER_ID.fullmatch(name) for name in names):
+        raise RuntimeError("TRAIL_INTEGRATIONS must contain unique installed integration IDs")
+    if not names:
+        return ()
+    providers = importlib.metadata.entry_points(group="candiapl.trail.integrations")
+    result, aliases = [], {"status", "version", "build_commit", "executor", "pipetaskAvailable", "integrations"}
+    for name in names:
+        matches = [entry for entry in providers if entry.name == name]
+        if len(matches) != 1:
+            raise RuntimeError("An enabled integration must have exactly one installed provider")
+        integration = matches[0].load()()
+        if not isinstance(integration, Integration) or integration.id != name:
+            raise RuntimeError("Installed integration returned a mismatched registration")
+        if integration.ready is not None:
+            _signature(integration.ready, set(), "integration readiness")
+        for alias in integration.health_aliases:
+            if not isinstance(alias, str) or not IDENTIFIER.fullmatch(alias) or alias in aliases:
+                raise RuntimeError("Installed integration has an invalid or duplicate health field")
+            aliases.add(alias)
+        result.append(integration)
+    return tuple(result)
+
+
+def _add_adapter(adapters: dict[str, Adapter], adapter: Adapter) -> None:
+    if not isinstance(adapter, Adapter) or not isinstance(adapter.id, str) or not ADAPTER_ID.fullmatch(adapter.id) or adapter.id in adapters:
+        raise RuntimeError("Installed adapter extension has an invalid or duplicate ID")
+    task_manifest({"schemaVersion": 1, "task": {"id": "registration", "adapter": adapter.id, "description": adapter.description, "inputs": list(adapter.inputs), "outputs": list(adapter.outputs)}}, {adapter.id})
+    approved_callable(adapter.callable, [item["name"] for item in adapter.inputs])
+    if adapter.cancel is not None:
+        _signature(adapter.cancel, {"state", "identity"}, "adapter cancellation")
+    adapters[adapter.id] = adapter
+
+
 def catalog() -> dict[str, Adapter]:
-    from .adapters import run_astrophot, run_cutout
-    adapters = {
-        "candiapl.cutout.v1": Adapter("candiapl.cutout.v1", run_cutout, "Existing CanDIAPL cutout runner; one coordinate per quantum.", (), (port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),)),
-        "astrophot.joint.v1": Adapter("astrophot.joint.v1", run_astrophot, "Connor's pinned AstroPhot-tool joint image fitter.", (port("cube", dataset="cutout_cube", description="The matching cutout quantum's completed artifacts."),), (port("fit", dataset="astrophot_fit", description="Fitted parameters and WCS model/residual images."),)),
-    }
-    # Only installed, administrator-reviewed packages can extend executable code.
-    # A browser declaration cannot install a package or select an import path.
+    adapters: dict[str, Adapter] = {}
+    for integration in enabled_integrations():
+        for adapter in integration.adapters:
+            _add_adapter(adapters, adapter)
+    # Installing an extension is a deployment action, never a browser API.
     for entry_point in importlib.metadata.entry_points(group="candiapl.trail.adapters"):
-        extension = entry_point.load()()
-        for adapter in extension:
-            if not isinstance(adapter, Adapter) or adapter.id in adapters:
-                raise RuntimeError("Installed adapter extension has an invalid or duplicate ID")
-            approved_callable(adapter.callable, [item["name"] for item in adapter.inputs])
-            adapters[adapter.id] = adapter
+        for adapter in entry_point.load()():
+            _add_adapter(adapters, adapter)
     return adapters
+
+
+def preset_catalog() -> dict[str, Preset]:
+    presets: dict[str, Preset] = {}
+    for integration in enabled_integrations():
+        for preset in integration.presets:
+            if not isinstance(preset, Preset) or not isinstance(preset.id, str) or not ADAPTER_ID.fullmatch(preset.id) or preset.id in presets:
+                raise RuntimeError("Installed integration has an invalid or duplicate preset")
+            _signature(preset.prepare, {"request", "entries"}, "preset")
+            presets[preset.id] = preset
+    return presets
+
+
+def integration_health() -> dict:
+    """Report optional provider readiness without making it core availability."""
+    result: dict = {"integrations": {}}
+    for integration in enabled_integrations():
+        try:
+            ready = integration.ready() if integration.ready else True
+            ready = ready if type(ready) is bool else False
+        except Exception:
+            ready = False
+        result["integrations"][integration.id] = {"ready": ready}
+        for alias in integration.health_aliases:
+            result[alias] = ready
+    return result
 
 
 def public_catalog() -> list[dict]:

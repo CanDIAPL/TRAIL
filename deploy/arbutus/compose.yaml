@@ -9,6 +9,10 @@ services:
       TRAIL_STATE_DIR: /var/lib/trail
       TRAIL_BASE_PATH: /launch/trail
       TRAIL_CONCURRENCY: "2"
+      TRAIL_INTEGRATIONS: silken
+      TRAIL_UI_JOBS_PATH: /api/pipeline-builder/jobs
+      TRAIL_UI_BUILDER_PATH: /pipeline-builder
+      TRAIL_UI_TOOLS_PATH: /tools
       MPLCONFIGDIR: /tmp/matplotlib
       XDG_CACHE_HOME: /tmp/cache
     user: "65532:65532"

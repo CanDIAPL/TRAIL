@@ -16,6 +16,7 @@ from unittest.mock import patch
 from trail.jobs import JobStore
 from trail.orchestrator import run_slice
 from trail.security import owner_key
+from trail.registry import catalog, integration_health, preset_catalog
 from test_api import example_job, generic_job
 
 
@@ -73,7 +74,7 @@ class RealPipetaskTests(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        self.env = patch.dict(os.environ, {"TRAIL_CALLBACK_URL": f"http://127.0.0.1:{self.server.server_port}", "TRAIL_CALLBACK_TOKEN": "b" * 40, "TRAIL_POLL_SECONDS": "0.01"})
+        self.env = patch.dict(os.environ, {"TRAIL_INTEGRATIONS": "silken", "TRAIL_CALLBACK_URL": f"http://127.0.0.1:{self.server.server_port}", "TRAIL_CALLBACK_TOKEN": "b" * 40, "TRAIL_POLL_SECONDS": "0.01"})
         self.env.start()
 
     def tearDown(self):
@@ -122,6 +123,39 @@ class RealPipetaskTests(unittest.TestCase):
         self.assertEqual(self.calls[0]["inputs"]["cube"]["step_id"], self.external_step)
         self.assertIn("photometry", result["steps"])
         self.assertIn("fit", result["outputs"]["photometry"])
+
+
+class IndependentNumericPipelineTests(unittest.TestCase):
+    def test_installed_numeric_tool_runs_two_real_quanta_per_slice_without_silken(self):
+        # The example is installed as its own distribution. No registry mocking,
+        # callbacks, HTTP worker, sky coordinates or SILKEN configuration is used.
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("TRAIL_")}
+        with patch.dict(os.environ, environment, clear=True), tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(integration_health(), {"integrations": {}})
+            self.assertEqual(preset_catalog(), {})
+            self.assertEqual(set(catalog()), {"example.numeric.scale.v1"})
+            payload = json.loads((Path(__file__).parents[1] / "examples/numeric-job.json").read_text())
+            store = JobStore(Path(temp))
+            identity = {"issuer": "independent-test-gateway", "subject": "numeric-owner"}
+            owner = owner_key(identity["issuer"], identity["subject"])
+            job = store.create(owner, identity, payload)
+            row = dict(store.row(owner, job["id"]))
+            for index, expected in enumerate((18, 24)):
+                run_slice(store, row, index)
+                slice_ = store.get(owner, job["id"])["slices"][index]
+                directory = Path(temp) / job["id"] / f"slice-{index:05d}"
+                attempts = list(directory.glob("attempt-*"))
+                self.assertEqual(len(attempts), 1)
+                logs = (attempts[0] / "worker.log").read_text()
+                self.assertEqual(slice_["status"], "completed", logs)
+                self.assertEqual(slice_["outputs"]["triple"]["scaled"], expected)
+                self.assertEqual(slice_["outputs"]["double"]["scaled"], expected / 3)
+                self.assertTrue((attempts[0] / "pipeline.qgraph").is_file())
+                self.assertIn("2 quanta", logs)
+                self.assertEqual(set(slice_["steps"]), {"double", "triple"})
+                self.assertTrue(all(step["status"] == "completed" for step in slice_["steps"].values()))
+                self.assertNotIn("preset", json.loads(row["request"]))
+                self.assertFalse(any("id" in step for step in slice_["steps"].values()))
 
 
 if __name__ == "__main__":
