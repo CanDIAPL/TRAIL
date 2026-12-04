@@ -1,8 +1,12 @@
-# Pipetask Auto
+# TRAIL
+
+**Task Routing, Automation & Integration Layer**
+
+TRAIL takes its name from [Trail](https://publications.gc.ca/collections/collection_2013/aac-aafc/agrhist/A53-1672-1983-eng.pdf#page=11), an applecrab variety developed at the Central Experimental Farm in Ottawa, continuing CanDIAPL's Canadian apple naming tradition.
 
 A generic **astronomy pipeline orchestrator** with a separate deterministic **automation library** for CanDIAPL. Developers declare typed inputs, outputs and connections; the system generates tool wrappers and tracks their execution.
 
-Source repository: [CanDIAPL/pipetask](https://github.com/CanDIAPL/pipetask).
+Source repository: [CanDIAPL/TRAIL](https://github.com/CanDIAPL/TRAIL).
 
 The MMP developer builder declares a graph using ordinary values, objects, tables and files. The automation library generates readable Python and an execution manifest without running the graph. The orchestrator manages ownership, independent slices, dependencies, cancellation and published outputs through a named execution-backend interface. Neither tool declarations nor adapters require a particular survey, instrument or science dataset format.
 
@@ -121,7 +125,11 @@ CADC credentials remain in SILKEN. The pipeline process sees the server callback
 
 ## Staging deployment
 
-The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The MMP proxy mounts its non-sensitive UI at /launch/pipetask and lists it at /tools. The UI reads private job data through authenticated MMP /api/pipeline-builder/jobs routes. Compiler generation remains a separate MMP builder feature.
+The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The MMP proxy mounts its non-sensitive UI at /launch/trail and lists it at /tools/trail. The UI reads private job data through authenticated MMP /api/pipeline-builder/jobs routes. Compiler generation remains a separate MMP builder feature.
+
+The previous /launch/pipetask path remains a compatibility alias. Its API requests must be internally routed to TRAIL without an HTTP redirect because authenticated clients reject redirects. The service serves both landing/static prefixes and accepts only recognized launch prefixes from the edge's X-Forwarded-Prefix header.
+
+The preferred package and command names are candiapl-trail and trail. The pipetask-auto command remains an alias. Existing PIPETASK_* settings, the pipetask_auto Python namespace, adapter entry-point group, callback URLs, storage layout and pipetask-staging infrastructure identity are retained for compatibility. These implementation identifiers do not rename the real external pipetask execution backend.
 
 Job listing returns compact summaries. Detail and events endpoints accept offset/limit (default 100, maximum 200) and return totalSlices, sliceOffset, sliceLimit and nullable nextOffset. A page may contain fewer slices when its artifacts approach the response size bound; follow nextOffset rather than assuming a fixed page size.
 

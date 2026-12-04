@@ -23,7 +23,7 @@ fi
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   docker build --pull --build-arg "BUILD_COMMIT=$sha" \
     --label "org.opencontainers.image.revision=$sha" \
-    --label 'org.opencontainers.image.source=https://github.com/CanDIAPL/pipetask' \
+    --label 'org.opencontainers.image.source=https://github.com/CanDIAPL/TRAIL' \
     --label 'ca.candiapl.environment=staging' \
     --tag "$image" "$release"
 fi
@@ -72,5 +72,5 @@ fi
 mv "$release/health.pending.json" "$release/health.json"
 ln -sfn "$release" "$root/current.pending"
 mv -Tf "$root/current.pending" "$root/current"
-printf 'Activated staging PipeTask source %s as %s\n' "$sha" "$id"
+printf 'Activated staging TRAIL source %s as %s\n' "$sha" "$id"
 cat "$release/health.json"

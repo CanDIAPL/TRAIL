@@ -1,4 +1,4 @@
-"""CLI for offline deterministic compilation or serving the separate orchestrator."""
+"""TRAIL: deterministic task automation and a separate pipeline orchestrator."""
 
 import argparse
 import json

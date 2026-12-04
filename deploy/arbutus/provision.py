@@ -1,4 +1,4 @@
-"""Provision only the owned PipeTask staging VM; never migrate production.
+"""Provision only the owned TRAIL staging VM; never migrate production.
 
 Preflight checks all service quotas before creating anything. Every successful
 mutation is journalled so an interrupted run can resume without guessing which
@@ -255,7 +255,7 @@ class Provisioner:
         self.save(private_ipv4=ipv4, flavor_name=self.site["flavor_name"])
         self.pin_host_key(server, ipv4)
         print(json.dumps({"environment": "staging", "server_id": server, "private_ipv4": ipv4,
-                          "tool_url": self.site["public_origin"] + "/launch/pipetask/",
+                          "tool_url": self.site["public_origin"] + "/launch/trail/",
                           "ssh_config": str(self.config / "ssh-config")}, indent=2))
 
     def pin_host_key(self, server, ipv4):

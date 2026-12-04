@@ -19,6 +19,6 @@
   "network_name": "rrg-rhlozek-network",
   "expected_project_id": "f1d590d52a51420ea003228748fb0f2c",
   "install_root": "/opt/pipetask-staging",
-  "github_repository": "CanDIAPL/pipetask",
+  "github_repository": "CanDIAPL/TRAIL",
   "github_branch": "staging"
 }

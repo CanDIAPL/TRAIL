@@ -47,7 +47,10 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(health["build_commit"], "a" * 40)
             self.assertEqual(health["executor"], "pipetask")
             self.assertTrue(health["callbacksConfigured"])
-            self.assertEqual(self.client.get("/api/build-info").json()["commit"], health["build_commit"])
+            build = self.client.get("/api/build-info").json()
+            self.assertEqual(build["commit"], health["build_commit"])
+            self.assertEqual(build["name"], "TRAIL")
+            self.assertEqual(build["fullName"], "Task Routing, Automation & Integration Layer")
 
     def test_other_owner_cannot_read_cancel_or_enumerate(self):
         submitted = self.client.post("/api/jobs", headers=self.headers, json=example_job())
@@ -105,12 +108,40 @@ class ApiTests(unittest.TestCase):
 
     def test_public_homepage_has_no_outputs_and_static_assets_work(self):
         self.client.post("/api/jobs", headers=self.headers, json=example_job())
-        page = self.client.get("/launch/pipetask")
-        self.assertEqual(page.status_code, 200)
-        self.assertNotIn("M51 test", page.text)
+        for prefix in ("/launch/trail", "/launch/pipetask"):
+            for ending in ("", "/"):
+                page = self.client.get(prefix + ending, follow_redirects=False)
+                self.assertEqual(page.status_code, 200)
+                self.assertNotIn("M51 test", page.text)
+                self.assertIn("<h1>TRAIL</h1>", page.text)
+                self.assertIn(f'href="{prefix}/assets/app.css"', page.text)
+                self.assertIn("script-src 'self'", page.headers["content-security-policy"])
+            self.assertEqual(self.client.get(prefix + "/assets/app.css", follow_redirects=False).status_code, 200)
+            self.assertEqual(self.client.get(prefix + "/assets/app.js", follow_redirects=False).status_code, 200)
         self.assertEqual(self.client.get("/assets/app.js").status_code, 200)
-        self.assertEqual(self.client.get("/launch/pipetask/assets/app.css").status_code, 200)
-        self.assertIn("script-src 'self'", page.headers["content-security-policy"])
+
+    def test_proxy_prefix_selects_only_recognized_assets_and_never_authenticates(self):
+        for prefix in ("/launch/trail", "/launch/pipetask"):
+            headers = {"X-Forwarded-Prefix": prefix}
+            page = self.client.get("/", headers=headers, follow_redirects=False)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(f'src="{prefix}/assets/app.js"', page.text)
+            self.assertEqual(self.client.get("/api/jobs", headers=headers).status_code, 401)
+        for prefix in ("https://other.invalid", "//other.invalid", "/launch/trail/../other", '/launch/trail" bad="value'):
+            page = self.client.get("/", headers={"X-Forwarded-Prefix": prefix})
+            self.assertIn('href="/launch/trail/assets/app.css"', page.text)
+            self.assertNotIn(prefix, page.text)
+
+    def test_legacy_configured_prefix_keeps_new_public_route_available(self):
+        with patch.dict(os.environ, {"PIPETASK_BASE_PATH": "/launch/pipetask"}):
+            app = create_app(root=Path(self.temp.name) / "legacy-config", token=self.token, start_workers=False)
+        with TestClient(app) as client:
+            root = client.get("/", follow_redirects=False)
+            self.assertIn('href="/launch/pipetask/assets/app.css"', root.text)
+            canonical = client.get("/", headers={"X-Forwarded-Prefix": "/launch/trail"}, follow_redirects=False)
+            self.assertIn('href="/launch/trail/assets/app.css"', canonical.text)
+            self.assertEqual(client.get("/launch/trail/", follow_redirects=False).status_code, 200)
+            self.assertEqual(client.get("/launch/pipetask/", follow_redirects=False).status_code, 200)
 
     def test_summary_and_detail_pagination_keep_all_counts(self):
         payload = example_job()

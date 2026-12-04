@@ -58,8 +58,8 @@ def main():
  if set(tokens)!={'PIPETASK_API_TOKEN','PIPETASK_CALLBACK_TOKEN'} or any(len(v)<43 for v in tokens.values()):
   raise SystemExit('Invalid dedicated runtime token file')
  service={**tokens,'PIPETASK_CALLBACK_URL':'https://staging.portal.candiapl.ca/workspace','PIPETASK_STEP_TIMEOUT_SECONDS':'21600'}
- stage={'/opt/mmp-staging/secrets/mmp.env':{'PIPETASK_UPSTREAM':'https://staging.portal.candiapl.ca/launch/pipetask/','PIPETASK_API_TOKEN':tokens['PIPETASK_API_TOKEN']},
-        '/opt/mmp-staging/secrets/silken.env':{'PIPETASK_BASE_URL':'https://staging.portal.candiapl.ca/launch/pipetask/',**tokens}}
+ stage={'/opt/mmp-staging/secrets/mmp.env':{'PIPETASK_UPSTREAM':'https://staging.portal.candiapl.ca/launch/trail/','PIPETASK_API_TOKEN':tokens['PIPETASK_API_TOKEN']},
+        '/opt/mmp-staging/secrets/silken.env':{'PIPETASK_BASE_URL':'https://staging.portal.candiapl.ca/launch/trail/',**tokens}}
  encoded=base64.b64encode(REMOTE.encode()).decode()
  command="sudo -n python3 -c \"import base64;exec(base64.b64decode('"+encoded+"'))\""
  for ssh_config,host,updates in [(config/'ssh-config','pipetask-staging',{'/opt/pipetask-staging/secrets/pipetask.env':service}),(args.mmp_ssh_config,'mmp-staging',stage)]:

@@ -7,7 +7,7 @@ services:
       - /opt/pipetask-staging/secrets/pipetask.env
     environment:
       PIPETASK_STATE_DIR: /var/lib/pipetask-auto
-      PIPETASK_BASE_PATH: /launch/pipetask
+      PIPETASK_BASE_PATH: /launch/trail
       PIPETASK_CONCURRENCY: "2"
       MPLCONFIGDIR: /tmp/matplotlib
       XDG_CACHE_HOME: /tmp/cache

@@ -33,7 +33,7 @@ def unwrap_value(value: dict | None, default: Any = None) -> Any:
     if value is None:
         return default
     if not isinstance(value, dict) or set(value) != {"schemaVersion", "value"} or value.get("schemaVersion") != 1:
-        raise ValidationError("Butler input must use a Pipetask Auto value envelope")
+        raise ValidationError("Butler input must use a TRAIL value envelope")
     return value["value"]
 
 

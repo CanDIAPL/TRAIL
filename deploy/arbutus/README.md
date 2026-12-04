@@ -1,8 +1,13 @@
-# Dedicated PipeTask staging service
+# Dedicated TRAIL staging service
 
 This directory provisions and deploys the generic pipeline service on its own
 Arbutus instance. It is separate from SILKEN's science workers and MMP's web
-application. The public route is `/launch/pipetask/` on the staging portal.
+application. The canonical public route is `/launch/trail/` on the staging portal.
+
+The existing VM, SSH alias, configuration directory, state mount and Compose
+project keep their `pipetask-staging` identifiers. The project rename does not
+move private state, rotate credentials, recreate resources or weaken ownership
+checks. GitHub source now lives at `CanDIAPL/TRAIL`.
 
 ## Infrastructure
 
@@ -49,13 +54,20 @@ Use the existing authenticated MMP `register-vm` and `register-launch` helpers t
 register the owned instance and staging route. The launch payload is:
 
 ```json
-{"environment":"staging","slug":"pipetask","upstream":"<private-ip>:8000"}
+{"environment":"staging","slug":"trail","upstream":"<private-ip>:8000"}
 ```
 
 MMP and SILKEN call the fixed HTTPS launch prefix through the shared edge.
 Authorization and verified owner headers are preserved; redirects are forbidden.
 No extra security group or broad inbound rule is needed. The MMP staging catalog
 seed is maintained in the MMP repository and runs after this service is healthy.
+
+During the coordinated rename, MMP retains `/launch/pipetask/...` as an internal
+compatibility route to `/launch/trail/...`. It must preserve methods, bodies,
+query strings and owner/authentication headers without an HTTP redirect. Do not
+register the same upstream twice; use the managed migration/compatibility route.
+Install the edge alias before switching canonical upstream defaults. The service
+accepts both recognized launch prefixes for its landing page and static assets.
 
 MMP receives `PIPETASK_UPSTREAM` and the API token. SILKEN receives
 `PIPETASK_BASE_URL`, the API token and the separate callback token. The service's

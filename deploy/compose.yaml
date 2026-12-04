@@ -4,13 +4,13 @@ services:
       context: ..
       args:
         BUILD_COMMIT: ${PIPETASK_BUILD_COMMIT:-unknown}
-    image: candiapl/pipetask-auto:staging
+    image: candiapl/trail:staging
     restart: unless-stopped
     network_mode: host
     env_file: .env
     environment:
       PIPETASK_STATE_DIR: /var/lib/pipetask-auto
-      PIPETASK_BASE_PATH: /launch/pipetask
+      PIPETASK_BASE_PATH: /launch/trail
       PIPETASK_CONCURRENCY: "2"
     volumes:
       - pipetask-state:/var/lib/pipetask-auto

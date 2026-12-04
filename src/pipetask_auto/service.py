@@ -40,14 +40,16 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         if start_workers:
             manager.stop()
 
-    app = FastAPI(title="Pipetask Auto", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app = FastAPI(title="TRAIL", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store = store
     static_root = Path(__file__).parent / "static"
-    base_path = os.environ.get("PIPETASK_BASE_PATH", "/launch/pipetask").rstrip("/")
-    if not re.fullmatch(r"/[A-Za-z0-9/_-]+", base_path):
+    base_path = os.environ.get("PIPETASK_BASE_PATH", "/launch/trail").rstrip("/")
+    if not re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", base_path):
         raise RuntimeError("PIPETASK_BASE_PATH must be a fixed URL path")
+    launch_paths = tuple(dict.fromkeys(("/launch/trail", "/launch/pipetask", base_path)))
     app.mount("/assets", StaticFiles(directory=static_root), name="assets")
-    app.mount(base_path + "/assets", StaticFiles(directory=static_root), name="prefixed-assets")
+    for index, prefix in enumerate(launch_paths):
+        app.mount(prefix + "/assets", StaticFiles(directory=static_root), name=f"prefixed-assets-{index}")
 
     @app.middleware("http")
     async def headers_and_limits(request: Request, call_next):
@@ -100,13 +102,18 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
 
     @app.get("/api/build-info")
     async def build_info():
-        return {"name": "Pipetask Auto", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "compilerSchemaVersion": 1}
+        return {"name": "TRAIL", "fullName": "Task Routing, Automation & Integration Layer", "version": __version__, "commit": os.environ.get("PIPETASK_BUILD_COMMIT", "unknown"), "executor": os.environ.get("PIPETASK_EXECUTOR", "pipetask"), "compilerSchemaVersion": 1}
 
     @app.get("/", response_class=HTMLResponse)
-    @app.get(base_path, response_class=HTMLResponse)
-    @app.get(base_path + "/", response_class=HTMLResponse)
-    async def landing():
-        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", base_path)
+    async def landing(request: Request):
+        forwarded = request.headers.get("x-forwarded-prefix")
+        direct = request.url.path.rstrip("/")
+        prefix = forwarded if forwarded in launch_paths else direct if direct in launch_paths else base_path
+        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", prefix)
+
+    for prefix in launch_paths:
+        app.add_api_route(prefix, landing, response_class=HTMLResponse, methods=["GET"])
+        app.add_api_route(prefix + "/", landing, response_class=HTMLResponse, methods=["GET"])
 
     @app.get("/api/adapters")
     async def adapters(request: Request):
