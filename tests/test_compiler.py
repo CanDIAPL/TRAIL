@@ -70,7 +70,7 @@ class CompilerTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 json_data({"value": value})
         value = {}
-        for _ in range(20):
+        for _ in range(321):
             value = {"nested": value}
         with self.assertRaises(ValidationError):
             json_data(value)

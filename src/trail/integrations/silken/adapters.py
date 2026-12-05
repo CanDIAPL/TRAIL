@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import copy
 import json
 import os
 import time
@@ -14,6 +15,35 @@ from ...adapters import StepCancelled
 from ...cleanup import cancel_remote_step
 from ...metadata import ValidationError, identifier, json_data
 from ...security import private_json, upstream_json
+
+def _fit_artifacts(artifacts: object) -> dict:
+    """Reuse the authenticated response's paths; never fetch or open artifacts."""
+    if type(artifacts) is not list:
+        raise ValidationError("Completed AstroPhot artifacts must be an array")
+    groups = {"images": [], "tables": []}
+    for item in artifacts:
+        if type(item) is not dict:
+            raise ValidationError("Completed AstroPhot artifact must be an object")
+        kind = item.get("kind")
+        if kind not in {"image", "table"}:
+            raise ValidationError("Completed AstroPhot artifact has an unsupported kind")
+        for key in ("id", "name", "path"):
+            if type(item.get(key)) is not str or not item[key] or any(ord(c) < 32 for c in item[key]):
+                raise ValidationError(f"Completed AstroPhot artifact is missing a valid {key}")
+        path = item["path"]
+        if not path.startswith("/arc/") or "\\" in path or any(part in {".", "..", ""} for part in path[1:].split("/")):
+            raise ValidationError("Completed AstroPhot artifact path must be an absolute ARC file path")
+        if kind == "image":
+            if item.get("mime_type") != "application/fits" or not path.lower().endswith(".fits"):
+                raise ValidationError("Completed AstroPhot image artifact must declare its FITS path and MIME type")
+            groups["images"].append(copy.deepcopy(item))
+        else:
+            if not path.lower().endswith(".csv") or item.get("mime_type", "text/csv") != "text/csv":
+                raise ValidationError("Completed AstroPhot table artifact must declare its CSV path")
+            groups["tables"].append(copy.deepcopy(item))
+    json_data(groups, max_bytes=4_194_304)
+    return groups
+
 
 def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
     workdir = Path(os.environ["TRAIL_SLICE_DIR"]).resolve()
@@ -79,6 +109,9 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
             output.setdefault("target", parameters["target"])
             if output.get("target") != parameters["target"]:
                 raise ValidationError("Worker output belongs to a different target")
+            if output_name == "fit" and "artifacts" not in output:
+                output["artifacts"] = _fit_artifacts(status.get("artifacts"))
+            json_data(outputs, max_bytes=4_194_304)
             private_json(completed, outputs)
             return outputs
         if phase in {"failed", "cancelled"}:

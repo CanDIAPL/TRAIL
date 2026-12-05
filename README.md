@@ -60,7 +60,7 @@ Prefixes are case-insensitive and may include a scope. After the commit, Husky u
 
 An ordinary amend or reused commit message does not increment again. Set `CC_FORCE_VERSION_BUMP=1` to request an increment during an amend, `SKIP_VERSION_BUMP=1` to preserve an explicit release version, or `HUSKY=0` to disable hooks for an automated operation. `git commit --no-verify` alone does not disable Git's post-commit hook. If version files have pending edits, the hook reports the skipped bump and leaves those edits intact.
 
-The first finished TRAIL release starts at **0.0.1**. Creating a commit does not create a release tag or deploy the service; staging activation remains a separate action.
+The initial release was **0.0.1**. The current **0.0.2** source adds nested output selection and typed AstroPhot artifact paths. Creating a commit does not create a release tag or deploy the service; staging activation remains a separate action.
 
 ## Compiler API
 
@@ -87,7 +87,25 @@ All private API routes require a server credential in Authorization: Bearer … 
 
 `examples/numeric-job.json` contains an independent numeric graph. Its `pipeline` object can also be sent to the graph compiler. The optional SILKEN example is in `examples/astrophot-pipeline.json`, with generated source and YAML in `examples/compiled-astrophot.json`. The externalInputs list explicitly names every required input that must be ingested into Butler before a general graph executes. Unwired required inputs, cycles, incompatible types/units/cardinalities and multiply bound inputs are rejected.
 
-The generic compiler accepts at most 16 tasks and 64 edges. The pipetask backend maps those ordinary typed ports to StructuredDataDict envelopes {"schemaVersion":1,"value":…} so primitive, array and object values retain their type when crossing Butler. The generated wrapper unwraps values before calling the installed function. Collections and file artifacts remain server-managed.
+The generic compiler accepts at most 16 tasks and 64 edges. The pipetask backend maps those ordinary typed ports to StructuredDataDict envelopes {"schemaVersion":1,"value":…} so primitive, array and object values retain their type when crossing Butler. The generated wrapper reads and unwraps each distinct source dataset once per consuming task, then extracts and validates the selected values before calling the installed function. Collections and file artifacts remain server-managed.
+
+### Nested output connections
+
+Keep the output's main dot to connect its entire value, or expand its fields and connect any nested object, array, element or leaf. Several outgoing wires may select the whole output and different descendants simultaneously, including several inputs on one destination task. The wrapper selects each value automatically; adapters receive their declared arguments, without having to parse the root manifest.
+
+~~~json
+{"from":{"task":"astrophot","output":"fit","path":["artifacts","images",0,"path"]},"to":{"task":"imageTool","input":"image"}}
+~~~
+
+`from.path` is a literal JSON token array relative to the named output. A string is an own object key, and an integer is an array index. For example `["a.b","a/b","~","","0",0]` preserves every key exactly; it is neither a dotted expression nor executable code. Omit `path`, or use `[]`, to retain the old whole-output connection. An input still accepts one connection, while a source accepts independent outgoing connections up to the graph's existing edge limit.
+
+Known fields use their declared `nestedSchema`. An unknown or dynamic path requires an explicit `from.projection` declaration, for example `{"type":"number"}`. The supported constraints are `type`, `cardinality`, `required`, `nullable`, `units`, `semanticType`, `mediaType` and `nestedSchema`; a declaration cannot contradict a known field. The wrapper checks the selected value and destination type before invoking the installed adapter. Selecting a missing property or array element fails with the source and path, even for an optional destination. Present `false`, `0`, `null`, `[]` and `{}` are preserved. JSON null requires a `json`/`any` destination or `nullable:true`; it is distinct from absence and optionality.
+
+Paths support up to 128 tokens and 32 KiB of serialized selector data. JSON values and nested schemas permit structural depth 320 within existing request/port byte limits. Schema traversal supports `properties`, `items`, `prefixItems` and a single type plus `null`; unresolved references, complex unions and unspecified additional properties remain unknown and require a declaration. No external schema is fetched. A schema node can annotate a physical string/object with `"x-trail":{"type":"file","semanticType":"image","mediaType":"application/fits"}` so a file path or descriptor connects to the appropriate file port without pretending its JSON representation is another primitive. Only the selected node's annotations apply; parent units and astronomy labels do not leak into descendants.
+
+The SILKEN integration retains the original fit summary (`step_id`, `stepId`, `target`, `converged`, `message`, `chi2_ndf`, `provenance`) and adds `fit.artifacts.images` and `fit.artifacts.tables` from the same authenticated completed-step response. Each entry preserves the actual descriptor and ARC path. Image paths are FITS files; table paths are CSV catalogues. These groups do not run science, read files or invent model parameters. Fitted parameter rows remain in the real CSV and any existing table descriptor. Historical stored fits can lack these additive groups; selecting a missing historical path reports that absence. Existing whole-fit graphs remain valid when they omit the newly documented output schema, and run validation fills that schema only from the installed adapter's explicitly compatible declaration.
+
+See [nested output wiring](docs/nested-output-wiring.md) for the serialized contract, runtime guarantees and examples.
 
 The `/launch/trail` single-page workspace contains wrapper, pipeline and run tabs. Its graph editor keeps incompatible wires visible for correction, while the authoritative compiler and run endpoint reject invalid graphs. Registered metadata remains distinct from an installed execution adapter; a descriptive tool card does not grant permission to execute repository code. See [the editor, autofill and handoff contract](docs/editor-autofill.md) for port rules, gateway authentication, source-reading limits and the completed-output flow.
 

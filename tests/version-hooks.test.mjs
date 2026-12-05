@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { VERSION_FILES, readVersionFiles } from "../scripts/version/version-files.mjs";
+import { VERSION_FILES, readVersionFiles, writeVersionFiles } from "../scripts/version/version-files.mjs";
 
 const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HUSKY = path.join(SOURCE, "node_modules/husky/bin.js");
@@ -41,6 +41,9 @@ function fixture() {
     mkdirSync(path.dirname(destination), { recursive: true });
     cpSync(path.join(SOURCE, name), destination);
   }
+  // Hook transitions use an explicit fixture baseline, independent of the
+  // release version of the repository running this test.
+  writeVersionFiles(root, readVersionFiles(root), "0.0.1");
   writeFileSync(path.join(root, "change.txt"), "initial\n");
   invoke(process.execPath, [HUSKY]);
   assert.equal(git(["config", "core.hooksPath"]).stdout.trim(), ".husky/_");

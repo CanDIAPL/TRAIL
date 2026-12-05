@@ -70,7 +70,7 @@ def public_types() -> dict:
         "baseTypes": [{"id": name, **value} for name, value in BASE_TYPES.items()],
         "semanticTypes": [{"id": name, "label": label} for name, label in SEMANTIC_TYPES.items()],
         "cardinalities": ["one", "optional", "many", "unknown"],
-        "rules": {"direction": "output-to-input", "constraints": ["semanticType", "mediaType", "units", "nestedSchema"], "implicitConversions": False},
+        "rules": {"direction": "output-to-input", "constraints": ["semanticType", "mediaType", "units", "nestedSchema", "nullable"], "implicitConversions": False},
     })
 
 
@@ -81,6 +81,8 @@ def compatibility_errors(output: dict, input_: dict) -> list[dict]:
         errors.append({"code": code, "message": message})
     if output["type"] not in BASE_TYPES[input_["type"]]["accepts"]:
         issue("type_mismatch", "Connected ports must have compatible types")
+    if output.get("nullable") and not input_.get("nullable") and input_["type"] not in {"json", "any"}:
+        issue("nullable_mismatch", "Nullable outputs need a nullable or JSON input")
     source_count, target_count = output["cardinality"], input_["cardinality"]
     if "unknown" in (source_count, target_count):
         issue("cardinality_unknown", "Choose a known cardinality before running")

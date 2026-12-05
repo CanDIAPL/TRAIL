@@ -84,7 +84,10 @@ export function createPortEditor(root, {getTypes, onChange, document: doc = docu
     const required = el("input"); required.type = "checkbox"; required.checked = port.required !== false;
     required.addEventListener("change", () => {port.required = required.checked; changed();});
     const requiredField = el("label", "check-label"); requiredField.append(required, el("span", "", "Required"));
-    advanced.append(field("Count", count), requiredField);
+    const nullable = el("input"); nullable.type = "checkbox"; nullable.checked = port.nullable === true; nullable.setAttribute("aria-label", `${kind} ${index + 1} allow null`);
+    nullable.addEventListener("change", () => {port.nullable = nullable.checked; changed();});
+    const nullableField = el("label", "check-label"); nullableField.append(nullable, el("span", "", "Allow null"));
+    advanced.append(field("Count", count), requiredField, nullableField);
     for (const [key, label, maximum, wide] of [["description", "Description", 2048, true], ["units", "Units", 128, false], ["mediaType", "File format (MIME)", 128, false]]) {
       const input = el("input"); input.value = port[key] || ""; input.maxLength = maximum;
       input.addEventListener("input", () => {if (input.value) port[key] = input.value; else delete port[key]; changed();});
@@ -114,6 +117,7 @@ export function createPortEditor(root, {getTypes, onChange, document: doc = docu
   }
   return {
     render,
+    createTypePicker(port, setPort, accessibleLabel) {closePicker(); return typePicker(port, setPort, accessibleLabel);},
     validate() {
       if (!task) throw new Error("Choose a tool first.");
       if (!validIdentifier(task.id)) throw new Error("Choose a valid tool name.");

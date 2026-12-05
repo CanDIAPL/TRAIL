@@ -1,4 +1,4 @@
-import {clone, connect, edgeKey, emptyGraph, externalInput, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
+import {clone, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
@@ -14,7 +14,7 @@ export function createTrailApp(doc = document, browser = window) {
   const sessionPath = fixedPath(doc.body.dataset.sessionPath);
   const outputPath = fixedPath(doc.body.dataset.outputPath);
   const state = {
-    graph: emptyGraph(), positions: {}, selected: null, tools: [], adapters: [], types: [], baseTypes: [], view: "canvas",
+    graph: emptyGraph(), positions: {}, outputPaths: [], selected: null, tools: [], adapters: [], types: [], baseTypes: [], view: "canvas",
     revision: 0, ownerEpoch: 0, account: "", authenticated: !sessionPath, validation: null, local: null, validating: false,
     compiling: false, definition: null, definitionId: "", definitionDirty: false, files: [], runAttempt: null, submitting: false,
   };
@@ -47,7 +47,7 @@ export function createTrailApp(doc = document, browser = window) {
       try {commit(connect(state.graph, from, to)); select({edge: edgeKey({from, to})}); status("");}
       catch (error) {status(error.message, true);}
     },
-    onAdd: addTool, onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
+    onAdd: addTool, onAddPath: (reference, adding) => select({...reference, addingPath: adding}), onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
     onNotice: message => {canvasNotice.textContent = message; canvasNotice.hidden = !message;}, typeLabel: displayType,
   });
   const portEditor = createPortEditor($("port-editors"), {document: doc, getTypes: () => state.types, onChange: () => {state.definitionDirty = true; inline("definition-status", "Unapplied changes");}});
@@ -57,16 +57,16 @@ export function createTrailApp(doc = document, browser = window) {
     ...(outputPath ? {onOutput: viewOutput} : {}),
   });
 
-  function snapshot() {return {graph: clone(state.graph), positions: clone(state.positions)};}
+  function snapshot() {return {graph: clone(state.graph), positions: clone(state.positions), outputPaths: clone(state.outputPaths)};}
   function remember(value = snapshot()) {history.push(value); if (history.length > 40) history.shift(); future.length = 0;}
   function clearGenerated() {
     state.files = [];
     $("generated-result").hidden = true; $("generated-empty").hidden = false;
     $("generated-code").textContent = ""; $("generated-hash").textContent = "";
   }
-  function commit(next, {positions = state.positions, record = true} = {}) {
+  function commit(next, {positions = state.positions, outputPaths = state.outputPaths, record = true} = {}) {
     if (record) remember();
-    state.graph = next; state.positions = positions; state.revision++;
+    state.graph = next; state.positions = positions; state.outputPaths = outputPaths.filter(from => next.tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output))); state.revision++;
     state.validation = null; state.compiling = false;
     validationRequest.invalidate(); compilationRequest.invalidate(); clearGenerated();
     state.runAttempt = null;
@@ -75,7 +75,7 @@ export function createTrailApp(doc = document, browser = window) {
     if (state.selected?.edge && !state.graph.connections.some(edge => edgeKey(edge) === state.selected.edge)) state.selected = null;
     state.local = localValidation(state.graph, state.baseTypes);
     $("pipeline-id").value = state.graph.id;
-    canvas.render(state.graph, state.positions, state.local); canvas.select(state.selected);
+    canvas.render(state.graph, state.positions, state.local, state.outputPaths); canvas.select(state.selected);
     renderInspector(); renderWrapperOptions(); updateControls(); scheduleValidation();
   }
   function move(id, point, record) {
@@ -88,7 +88,7 @@ export function createTrailApp(doc = document, browser = window) {
     const tool = state.tools.find(tool => tool.id === id);
     if (!tool) return;
     try {
-      const task = taskFromTool(state.graph, {...tool, adapter: tool.adapter || (tool.runnable === false ? "unbound" : tool.id)});
+      const task = taskFromTool(state.graph, {...tool, adapter: tool.adapter || (tool.runnable === false ? "unbound" : tool.id)}, state.adapters);
       const index = state.graph.tasks.length;
       const locations = {...state.positions, [task.id]: position || {x: 48 + (index % 3) * 310, y: 65 + Math.floor(index / 3) * 230}};
       commit({...state.graph, tasks: [...state.graph.tasks, task]}, {positions: locations}); select({task: task.id});
@@ -130,7 +130,7 @@ export function createTrailApp(doc = document, browser = window) {
       const result = await request(apiPath + "/validate-pipeline", {method: "POST", body: graphRequest(state.graph), signal: operation.signal});
       if (!operation.current() || revision !== state.revision || owner !== state.ownerEpoch) return;
       if (typeof result.valid !== "boolean" || !Array.isArray(result.connections)) throw new Error("TRAIL returned an incomplete graph check.");
-      state.validation = result; canvas.validate(result); renderInspector();
+      state.validation = result; canvas.validate(result); refreshInspectorValidation();
     } catch (error) {
       if (operation.current() && error.name !== "AbortError") {state.validation = null; status(error.message, true);}
     } finally {if (operation.current() && owner === state.ownerEpoch) {state.validating = false; updateControls();}}
@@ -157,17 +157,110 @@ export function createTrailApp(doc = document, browser = window) {
     const label = el("label");
     const heading = el("span", "binding-label"); heading.append(el("span", "", port.name), el("small", "", displayType(port))); label.append(heading);
     const select = el("select", "binding-select"); select.setAttribute("aria-label", `${task.id}.${port.name} source`);
-    const options = [["", "Unconnected"], ["external", "Supply at run time"]];
-    for (const source of state.graph.tasks) for (const output of source.outputs) options.push([`${source.id}:${output.name}`, `${source.id}.${output.name}`]);
+    const options = [["", "Unconnected"], ["external", "Supply at run time"]], choices = new Map();
+    for (const source of state.graph.tasks) for (const output of source.outputs) {const from = {task: source.id, output: output.name}; choices.set(outputKey(from), from);}
+    for (const from of [...state.outputPaths, ...state.graph.connections.map(edge => edge.from)]) choices.set(outputKey(from), from);
+    for (const [value, from] of choices) options.push([value, outputLabel(from)]);
     for (const [value, text] of options) {const option = el("option", "", text); option.value = value; select.append(option);}
     const binding = state.graph.connections.find(edge => edge.to.task === task.id && edge.to.input === port.name);
-    select.value = binding ? `${binding.from.task}:${binding.from.output}` : state.graph.externalInputs.some(input => input.task === task.id && input.input === port.name) ? "external" : "";
+    select.value = binding ? outputKey(binding.from) : state.graph.externalInputs.some(input => input.task === task.id && input.input === port.name) ? "external" : "";
     select.addEventListener("change", () => {
       if (select.value === "external") commit(externalInput(state.graph, task.id, port.name, true));
-      else if (select.value) {const [from, output] = select.value.split(":"); commit(connect(state.graph, {task: from, output}, {task: task.id, input: port.name}));}
+      else if (select.value) {const from = choices.get(select.value); if (from) commit(connect(state.graph, from, {task: task.id, input: port.name}));}
       else commit({...externalInput(state.graph, task.id, port.name, false), connections: state.graph.connections.filter(edge => edge.to.task !== task.id || edge.to.input !== port.name)});
     });
     label.append(select); return label;
+  }
+  function pathEditor(reference, {adding = false, edgeIndex = null} = {}) {
+    const root = el("div", "output-path-editor"), source = state.graph.tasks.find(task => task.id === reference.task)?.outputs.find(port => port.name === reference.output);
+    const selected = resolveOutput(source, reference), initial = outputReference(reference);
+    const field = (text, input) => {const label = el("label", "", text); label.append(input); return label;};
+    const path = el("textarea", "output-path-tokens"); path.rows = 2; path.spellcheck = false; path.maxLength = 65536; path.value = JSON.stringify(reference.path || []); path.setAttribute("aria-label", "Output path tokens");
+    let indexInput, indexParent, parentPath;
+    if (reference.path?.length && typeof reference.path.at(-1) === "number") {
+      parentPath = reference.path.slice(0, -1); indexParent = el("p", "item-index-parent", outputLabel({...reference, path: parentPath}));
+      indexInput = el("input", "output-item-index"); indexInput.type = "number"; indexInput.min = "0"; indexInput.max = String(Number.MAX_SAFE_INTEGER); indexInput.step = "1"; indexInput.value = String(reference.path.at(-1)); indexInput.setAttribute("aria-label", "Item index");
+      const exact = el("details", "path-tokens-details"); exact.append(el("summary", "", "Exact path (JSON)"), field("Field path", path));
+      root.append(indexParent, field("Item index · first item is 0", indexInput), exact);
+      indexInput.addEventListener("input", () => {const value = indexInput.value.trim() ? Number(indexInput.value) : null; path.value = JSON.stringify([...parentPath, value]); updateHint(true, false);});
+    } else root.append(field("Field path", path));
+    root.append(el("p", "path-help", 'Text selects an object key; numbers select array items, starting at 0. Example: ["items", 0, "flux"]. [] selects the whole output. The selected path must exist; Allow null accepts a present null value.'));
+    const hint = el("p", "path-schema-hint");
+    const declare = el("input"); declare.type = "checkbox"; declare.checked = !!reference.projection || !selected.known; declare.setAttribute("aria-label", "Declare projected type");
+    const check = el("label", "check-label"); check.append(declare, el("span", "", "Declare type for an unknown path")); root.append(hint, check);
+    const declaration = el("div", "path-declaration"), controls = {};
+    const current = reference.projection || selected.port || {};
+    let declarationType = Object.fromEntries(["type", "semanticType", "mediaType"].filter(key => current[key]).map(key => [key, current[key]]));
+    const type = portEditor.createTypePicker(declarationType, next => {declarationType = next; for (const key of ["semanticType", "mediaType"]) controls[key].value = next[key] || "";}, "Projected data type");
+    declaration.append(field("Data type", type));
+    const options = el("details", "path-options"); options.append(el("summary", "", "Field options"));
+    const count = el("select"); count.setAttribute("aria-label", "Projected count");
+    for (const [value, label] of [["one", "One"], ["optional", "Optional"], ["many", "Many"], ["unknown", "Unspecified"]]) {const option = el("option", "", label); option.value = value; count.append(option);}
+    count.value = current.cardinality || "one"; options.append(field("Count", count));
+    for (const [key, label, initialValue] of [["required", "Required value", current.required !== false], ["nullable", "Allow null", current.nullable === true]]) {
+      const input = el("input"); input.type = "checkbox"; input.checked = initialValue; input.setAttribute("aria-label", label); const wrapper = el("label", "check-label"); wrapper.append(input, el("span", "", label)); options.append(wrapper); controls[key] = input;
+    }
+    for (const [key, label] of [["units", "Units"], ["semanticType", "Data kind"], ["mediaType", "File format (MIME)"]]) {
+      const input = el("input"); input.value = current[key] || ""; input.maxLength = key === "units" ? 64 : 128; input.setAttribute("aria-label", "Projected " + label); options.append(field(label, input)); controls[key] = input;
+    }
+    const schema = el("textarea"); schema.rows = 2; schema.spellcheck = false; schema.maxLength = 65536; schema.value = current.nestedSchema ? JSON.stringify(current.nestedSchema) : ""; schema.setAttribute("aria-label", "Projected nested schema"); options.append(field("Nested schema (JSON, optional)", schema));
+    declaration.append(options); root.append(declaration);
+    function updateHint(pathChanged = false, synchronizeIndex = true) {
+      try {
+        const tokens = validateOutputPath(JSON.parse(path.value)), result = resolveOutput(source, {task: reference.task, output: reference.output, path: tokens});
+        if (indexInput && synchronizeIndex) {
+          const isIndex = typeof tokens.at(-1) === "number"; indexInput.disabled = !isIndex;
+          if (isIndex) {parentPath = tokens.slice(0, -1); indexInput.value = String(tokens.at(-1));}
+          indexParent.textContent = outputLabel({...reference, path: isIndex ? parentPath : tokens});
+        }
+        if (pathChanged && !reference.projection) declare.checked = !result.known;
+        hint.textContent = result.known && result.port ? "Schema type: " + displayType(result.port) + (result.port.nullable ? " · nullable" : "") : result.errors[0]?.code === "projection_required" ? "This path needs an explicit type declaration." : result.errors[0]?.message || "This path needs an explicit type declaration.";
+      }
+      catch {hint.textContent = "Use a JSON array of exact keys and indexes.";}
+      declaration.hidden = !declare.checked;
+    }
+    declare.addEventListener("change", () => updateHint()); path.addEventListener("input", () => updateHint(true)); updateHint();
+    const status = el("p", "inline-status path-editor-status"); status.setAttribute("role", "status");
+    const apply = btn(adding ? "Add path" : "Apply path", "check", "apply-output-path");
+    apply.addEventListener("click", () => {
+      try {
+        const next = {task: reference.task, output: reference.output, path: validateOutputPath(JSON.parse(path.value))};
+        if (adding && !next.path.length) throw new Error("The whole output already has its own dot. Add at least one key or index.");
+        if (declare.checked) {
+          if (!declarationType.type) throw new Error("Choose the projected data type.");
+          next.projection = {...clone(declarationType), cardinality: count.value, required: controls.required.checked, nullable: controls.nullable.checked};
+          for (const key of ["units", "semanticType", "mediaType"]) {if (controls[key].value) next.projection[key] = controls[key].value; else delete next.projection[key];}
+          if (schema.value.trim()) next.projection.nestedSchema = JSON.parse(schema.value);
+        }
+        const normalized = outputReference(next), key = outputKey(normalized), previousKey = outputKey(initial);
+        const outputPaths = state.outputPaths.filter(from => outputKey(from) !== key && (adding || outputKey(from) !== previousKey));
+        if (normalized.path?.length) outputPaths.push(normalized);
+        if (outputPaths.length > 256) throw new Error("A draft supports up to 256 explored output paths.");
+        const connections = state.graph.connections.map((edge, index) => edgeIndex !== null ? index === edgeIndex ? {...edge, from: normalized} : edge : !adding && outputKey(edge.from) === previousKey ? {...edge, from: normalized} : edge);
+        state.selected = edgeIndex !== null ? {edge: edgeKey(connections[edgeIndex])} : {...normalized};
+        commit({...state.graph, connections}, {outputPaths}); canvas.revealOutput(normalized);
+      } catch (error) {status.textContent = error instanceof SyntaxError ? "Enter a JSON array of exact path keys or indexes, and valid JSON schema." : error.message; status.className = "inline-status error path-editor-status";}
+    }); root.append(apply, status); return root;
+  }
+
+  function connectionFeedback(result) {
+    const panel = el("div", "connection-feedback");
+    if (result?.compatible) panel.append(el("p", "connection-valid", "Compatible"));
+    else for (const error of result?.errors || []) panel.append(el("p", "connection-error", shortError(error)));
+    return panel;
+  }
+  function refreshInspectorValidation() {
+    const inspector = $("inspector");
+    // Only the diagnostics changed. Keep the user's uncommitted path/type
+    // controls mounted, including focus, while this graph revision is checked.
+    if (inspector.querySelector(".output-path-editor")) {
+      if (state.selected?.edge) {
+        const index = state.graph.connections.findIndex(edge => edgeKey(edge) === state.selected.edge);
+        inspector.querySelector(".connection-feedback")?.replaceWith(connectionFeedback(currentValidation().connections?.find(item => item.index === index)));
+      }
+      return;
+    }
+    renderInspector();
   }
   function renderInspector() {
     const root = $("inspector"); root.replaceChildren();
@@ -175,10 +268,10 @@ export function createTrailApp(doc = document, browser = window) {
       const index = state.graph.connections.findIndex(edge => edgeKey(edge) === state.selected.edge), edge = state.graph.connections[index];
       if (!edge) return;
       root.append(el("h2", "", "Connection"));
-      const details = el("div", "connection-details"); details.append(el("span", "", `${edge.from.task}.${edge.from.output}`), icon("arrow-right", doc), el("span", "", `${edge.to.task}.${edge.to.input}`)); root.append(details);
+      const details = el("div", "connection-details"); details.append(el("span", "", outputLabel(edge.from)), icon("arrow-right", doc), el("span", "", `${edge.to.task}.${edge.to.input}`)); root.append(details);
       const result = currentValidation().connections?.find(item => item.index === index);
-      if (result?.compatible) root.append(el("p", "connection-valid", "Compatible"));
-      else for (const error of result?.errors || []) root.append(el("p", "connection-error", shortError(error)));
+      root.append(connectionFeedback(result));
+      root.append(pathEditor(edge.from, {edgeIndex: index}));
       const disconnect = btn("Disconnect", "trash", "danger"); disconnect.addEventListener("click", () => commit({...state.graph, connections: state.graph.connections.filter((edge, position) => position !== index)})); root.append(disconnect);
       return;
     }
@@ -186,13 +279,20 @@ export function createTrailApp(doc = document, browser = window) {
     if (!task) {
       const empty = el("div", "inspector-empty"); empty.append(icon("sliders", doc), el("p", "", "Select a tool or connection.")); root.append(empty); return;
     }
+    if (state.selected.output) {
+      root.append(el("h2", "", state.selected.addingPath ? "Add output path" : "Output field"));
+      const reference = {task: task.id, output: state.selected.output, path: state.selected.path || []};
+      if (state.selected.projection) reference.projection = state.selected.projection;
+      root.append(el("p", "output-path-title", outputLabel(reference)), pathEditor(reference, {adding: !!state.selected.addingPath}));
+      const back = btn("Tool details", "box", "ghost"); back.addEventListener("click", () => select({task: task.id})); root.append(back); return;
+    }
     const heading = el("div", "panel-heading"); heading.append(el("h2", "", "Tool"));
     const remove = btn("", "trash", "icon-button ghost"); remove.setAttribute("aria-label", `Remove ${task.id}`); remove.addEventListener("click", () => {drafts.delete(task.id); commit(removeTask(state.graph, task.id));}); heading.append(remove); root.append(heading);
     const nameLabel = el("label", "", "Name"), name = el("input"); name.value = task.id; name.maxLength = 64; name.spellcheck = false;
     name.addEventListener("change", () => {
       try {
         const next = renameTask(state.graph, task.id, name.value.trim()), positions = {...state.positions, [name.value.trim()]: state.positions[task.id]};
-        delete positions[task.id]; state.selected = {task: name.value.trim()}; drafts.delete(task.id); commit(next, {positions}); status("");
+        delete positions[task.id]; state.selected = {task: name.value.trim()}; drafts.delete(task.id); const outputPaths = state.outputPaths.map(from => from.task === task.id ? {...from, task: name.value.trim()} : from); commit(next, {positions, outputPaths}); status("");
       } catch (error) {name.value = task.id; status(error.message, true);}
     });
     nameLabel.append(name); root.append(nameLabel, el("p", "inspector-adapter", task.adapter === "unbound" ? "Runtime adapter not installed" : task.adapter));
@@ -201,7 +301,10 @@ export function createTrailApp(doc = document, browser = window) {
     else root.append(el("p", "inspector-description", "Source tool · no upstream inputs"));
     if (task.outputs.length) {
       root.append(el("h3", "", "Outputs"));
-      for (const port of task.outputs) {const row = el("div", "binding-label"); row.append(el("span", "muted", port.name), el("small", "", displayType(port))); root.append(row);}
+      for (const port of task.outputs) {
+        const row = el("div", "binding-label"); row.append(el("span", "muted", port.name), el("small", "", displayType(port)));
+        const explore = btn("Fields", "chevron", "ghost"); explore.setAttribute("aria-label", `Explore fields of ${task.id}.${port.name}`); explore.addEventListener("click", () => canvas.revealOutput({task: task.id, output: port.name})); row.append(explore); root.append(row);
+      }
     }
     const issues = (currentValidation().errors || []).filter(issue => issue.task === task.id);
     if (issues.length) {const list = el("ul", "issue-list"); for (const issue of issues) list.append(el("li", "", issue.message)); root.append(list);}
@@ -251,7 +354,8 @@ export function createTrailApp(doc = document, browser = window) {
       const next = {...renamed, tasks: renamed.tasks.map(value => value.id === task.id ? task : value)};
       const positions = {...state.positions}; if (previous !== task.id) {positions[task.id] = positions[previous]; delete positions[previous];}
       drafts.delete(previous); drafts.delete(task.id); state.definitionId = task.id; state.selected = {task: task.id};
-      commit(next, {positions}); loadDefinition(task.id); inline("definition-status", "Applied to canvas."); return true;
+      const outputPaths = state.outputPaths.map(from => from.task === previous ? {...from, task: task.id} : from);
+      commit(next, {positions, outputPaths}); loadDefinition(task.id); inline("definition-status", "Applied to canvas."); return true;
     } catch (error) {inline("definition-status", error.message, true); return false;}
   }
   function setGenerated(result) {
@@ -387,7 +491,7 @@ export function createTrailApp(doc = document, browser = window) {
   function resetAccount(account) {
     state.ownerEpoch++; state.account = account; state.authenticated = !!account;
     validationRequest.invalidate(); compilationRequest.invalidate(); catalogueRequest.invalidate(); clearTimeout(validationTimer);
-    history.length = 0; future.length = 0; drafts.clear(); state.graph = emptyGraph(); state.positions = {}; state.tools = []; state.adapters = []; state.selected = null;
+    history.length = 0; future.length = 0; drafts.clear(); state.graph = emptyGraph(); state.positions = {}; state.outputPaths = []; state.tools = []; state.adapters = []; state.selected = null;
     state.definition = null; state.definitionId = ""; state.validation = null; state.compiling = false; state.submitting = false; state.runAttempt = null;
     monitor.reset(); if ($("run-dialog").open) $("run-dialog").close(); commit(state.graph, {record: false}); renderPalette();
   }
@@ -424,7 +528,7 @@ export function createTrailApp(doc = document, browser = window) {
       state.adapters = Array.isArray(catalogue.adapters) ? catalogue.adapters : [];
       state.tools = Array.isArray(catalogue.tools) ? catalogue.tools : state.adapters.map(adapter => ({...adapter, adapter: adapter.id, runnable: true}));
       state.types = Array.isArray(types.types) ? types.types : []; state.baseTypes = Array.isArray(types.baseTypes) ? types.baseTypes : [];
-      renderPalette(); state.local = localValidation(state.graph, state.baseTypes); canvas.render(state.graph, state.positions, currentValidation());
+      renderPalette(); state.local = localValidation(state.graph, state.baseTypes); canvas.render(state.graph, state.positions, currentValidation(), state.outputPaths);
       if (state.definition) loadDefinition(state.definitionId);
       if (statusOwner === "catalogue") status("");
       scheduleValidation();
@@ -445,24 +549,24 @@ export function createTrailApp(doc = document, browser = window) {
   }
   $("tool-search").addEventListener("input", renderPalette);
   $("pipeline-id").addEventListener("change", () => commit({...state.graph, id: $("pipeline-id").value.trim()}));
-  $("undo").addEventListener("click", () => {if (!history.length) return; future.push(snapshot()); const previous = history.pop(); commit(previous.graph, {positions: previous.positions, record: false});});
-  $("redo").addEventListener("click", () => {if (!future.length) return; history.push(snapshot()); const next = future.pop(); commit(next.graph, {positions: next.positions, record: false});});
+  $("undo").addEventListener("click", () => {if (!history.length) return; future.push(snapshot()); const previous = history.pop(); commit(previous.graph, {positions: previous.positions, outputPaths: previous.outputPaths, record: false});});
+  $("redo").addEventListener("click", () => {if (!future.length) return; history.push(snapshot()); const next = future.pop(); commit(next.graph, {positions: next.positions, outputPaths: next.outputPaths, record: false});});
   $("arrange").addEventListener("click", () => {
     const levels = new Map(state.graph.tasks.map(task => [task.id, 0]));
     for (let pass = 0; pass < state.graph.tasks.length; pass++) for (const edge of state.graph.connections) levels.set(edge.to.task, Math.min(state.graph.tasks.length - 1, Math.max(levels.get(edge.to.task) || 0, (levels.get(edge.from.task) || 0) + 1)));
     const rows = new Map(), positions = {};
-    for (const task of state.graph.tasks) {const level = levels.get(task.id), row = rows.get(level) || 0; rows.set(level, row + 1); positions[task.id] = {x: 48 + level * 345, y: 55 + row * 240};}
+    for (const task of state.graph.tasks) {const level = levels.get(task.id), y = rows.get(level) || 55; rows.set(level, y + Math.max(190, canvas.dimensions(task.id).height) + 50); positions[task.id] = {x: 48 + level * 345, y};}
     commit(state.graph, {positions});
   });
   $("import-draft").addEventListener("click", () => $("draft-file").click());
-  $("new-draft").addEventListener("click", () => {drafts.clear(); commit(emptyGraph(), {positions: {}}); status("New pipeline. Undo restores the previous draft.");});
+  $("new-draft").addEventListener("click", () => {drafts.clear(); commit(emptyGraph(), {positions: {}, outputPaths: []}); status("New pipeline. Undo restores the previous draft.");});
   $("draft-file").addEventListener("change", async () => {
     const file = $("draft-file").files?.[0], owner = state.ownerEpoch; if (!file) return;
-    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const imported = importDraft(JSON.parse(await file.text())); if (owner !== state.ownerEpoch) return; drafts.clear(); commit(imported.graph, {positions: imported.positions}); status("Pipeline draft opened.");}
+    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const imported = importDraft(JSON.parse(await file.text())); if (owner !== state.ownerEpoch) return; drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths}); status("Pipeline draft opened.");}
     catch (error) {if (owner === state.ownerEpoch) status(error instanceof SyntaxError ? "Choose a valid pipeline JSON file." : error.message, true);}
     finally {$("draft-file").value = "";}
   });
-  $("export-draft").addEventListener("click", () => download((state.graph.id || "pipeline") + ".json", JSON.stringify({...graphRequest(state.graph), layout: {nodes: state.positions}}, null, 2) + "\n", "application/json"));
+  $("export-draft").addEventListener("click", () => download((state.graph.id || "pipeline") + ".json", JSON.stringify({...graphRequest(state.graph), layout: {nodes: state.positions, outputPaths: state.outputPaths}}, null, 2) + "\n", "application/json"));
   $("generate").addEventListener("click", () => generate()); $("generate-from-wrappers").addEventListener("click", () => generate()); $("generate-task").addEventListener("click", () => generate(true));
   $("back-to-canvas").addEventListener("click", () => switchView("canvas")); $("wrapper-tool").addEventListener("change", () => loadDefinition($("wrapper-tool").value));
   $("apply-definition").addEventListener("click", applyDefinition); $("definition-form").addEventListener("submit", event => {event.preventDefault(); applyDefinition();});

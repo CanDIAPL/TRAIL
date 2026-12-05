@@ -14,14 +14,14 @@ IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 ADAPTER_ID = re.compile(r"^[a-z][a-z0-9_.-]{0,95}$")
 TYPES = set(BASE_TYPES)
 CARDINALITIES = {"one", "optional", "many", "unknown"}
-RESERVED = {"self", "config", "config_json", "log", "metadata", "connections", "run", "runQuantum", "ConfigClass", "_DefaultName", "init", "inputs", "outputs", "json", "pexConfig", "pipeBase", "cT", "dispatch", "parameters", "values", "unwrap_value", "wrap_value"}
+RESERVED = {"self", "config", "config_json", "log", "metadata", "connections", "run", "runQuantum", "ConfigClass", "_DefaultName", "init", "inputs", "outputs", "json", "pexConfig", "pipeBase", "cT", "dispatch", "parameters", "values", "unwrap_value", "wrap_value", "prepare_inputs", "dispatch_bound"}
 
 
 class ValidationError(ValueError):
     """The submitted metadata cannot be compiled safely or meaningfully."""
 
 
-def json_data(value: Any, *, max_bytes: int = 1_048_576, max_depth: int = 16) -> Any:
+def json_data(value: Any, *, max_bytes: int = 1_048_576, max_depth: int = 320) -> Any:
     """Reject exotic objects, huge payloads, nonfinite values and excessive nesting."""
     def visit(item: Any, depth: int) -> None:
         if depth > max_depth:
@@ -62,7 +62,7 @@ def identifier(value: Any, label: str) -> str:
 def variable(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValidationError(f"{label} must be an object")
-    allowed = {"name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema", "semanticType", "mediaType"}
+    allowed = {"name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema", "semanticType", "mediaType", "nullable"}
     if set(value) - allowed:
         raise ValidationError(f"Unknown {label} field: {sorted(set(value) - allowed)[0]}")
     name = identifier(value.get("name"), f"{label}.name")
@@ -74,6 +74,8 @@ def variable(value: Any, label: str) -> dict[str, Any]:
     required = value.get("required", True)
     if type(required) is not bool:
         raise ValidationError("required must be boolean")
+    if "nullable" in value and type(value["nullable"]) is not bool:
+        raise ValidationError("nullable must be boolean")
     description = value.get("description", "")
     if not isinstance(description, str) or len(description) > 2048:
         raise ValidationError("Description must contain at most 2048 characters")

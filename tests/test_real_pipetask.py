@@ -69,6 +69,7 @@ class RealPipetaskTests(unittest.TestCase):
                     assert body["inputs"]["cube"]["target"] == body["target"]
                     assert body["inputs"]["cube"]["step_id"] == (outer.external_step or "step-1")
                     output["parameters"] = {"chi2_ndf": 1.0}
+                    output["diagnostics"] = {"counts": [0]}
                 self.response({"id": step_id, "status": "completed", "outputs": {"cube" if cutout else "fit": output}, "artifacts": []})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -123,6 +124,42 @@ class RealPipetaskTests(unittest.TestCase):
         self.assertEqual(self.calls[0]["inputs"]["cube"]["step_id"], self.external_step)
         self.assertIn("photometry", result["steps"])
         self.assertIn("fit", result["outputs"]["photometry"])
+
+
+    def nested_payload(self):
+        from trail.integrations.silken.preset import prepare
+        entries = catalog()
+        expanded = prepare(example_job(), entries)
+        graph = expanded["pipeline"]
+        numeric = entries["example.numeric.scale.v1"]
+        for task_id, path, dtype in (("metric", ["parameters", "chi2_ndf"], "number"), ("count", ["diagnostics", "counts", 0], "integer")):
+            graph["tasks"].append({"id": task_id, "adapter": numeric.id, "inputs": list(numeric.inputs), "outputs": list(numeric.outputs)})
+            graph["connections"].append({"from": {"task": "astrophot", "output": "fit", "path": path, "projection": {"type": dtype}}, "to": {"task": task_id, "input": "value"}})
+        source_slice = expanded["slices"][0]
+        parameters = {task_id: {**expanded["sharedParameters"].get(task_id, {}), **source_slice["parameters"].get(task_id, {}), "factor": 3} for task_id in ("cutout", "astrophot", "metric", "count")}
+        return {"schemaVersion": 1, "pipeline": graph, "slices": [{"id": "nested-worker", "parameters": parameters}]}
+
+    def test_persisted_nested_graph_recompiles_and_executes_in_real_worker(self):
+        result = self.execute(self.nested_payload())
+        logs = "\n".join(path.read_text() for path in self.logs)
+        self.assertEqual(result["status"], "completed", logs)
+        self.assertEqual(result["outputs"]["metric"]["scaled"], 3.0)
+        self.assertEqual(result["outputs"]["count"]["scaled"], 0)
+        self.assertIn("4 quanta", logs)
+        generated = next(self.root.glob("*/slice-*/attempt-*/generated_tasks.py")).read_text()
+        self.assertIn("dispatch_bound", generated)
+        self.assertIn("diagnostics", generated)
+        self.assertEqual([call["adapter"] for call in self.calls], ["candiapl.cutout.v1", "astrophot.joint.v1"])
+
+
+    def test_missing_projection_records_visible_task_error_without_calling_adapter(self):
+        payload = self.nested_payload()
+        payload["pipeline"]["connections"][1]["from"]["path"] = ["missing", "metric"]
+        result = self.execute(payload)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["steps"]["metric"]["status"], "failed")
+        self.assertIn('astrophot.fit at ["missing"] is missing', result["steps"]["metric"]["error"])
+        self.assertEqual([call["adapter"] for call in self.calls], ["candiapl.cutout.v1", "astrophot.joint.v1"])
 
 
 class IndependentNumericPipelineTests(unittest.TestCase):

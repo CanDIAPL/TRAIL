@@ -14,6 +14,7 @@ from typing import Any
 
 from ..metadata import ValidationError, identifier, json_data, task_manifest
 from ..type_catalog import compatibility_errors
+from ..projections import projection_contract
 
 
 def _literal(value: Any) -> str:
@@ -23,6 +24,10 @@ def _literal(value: Any) -> str:
 
 def compile_task(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     manifest = task_manifest(request, allowed_adapters)
+    return _generate_task(manifest, {})
+
+
+def _generate_task(manifest: dict, input_bindings: dict) -> dict[str, Any]:
     task_id = manifest["id"]
     class_name = task_id[0].upper() + task_id[1:] + "Task"
     stem = class_name.removesuffix("Task")
@@ -32,20 +37,29 @@ def compile_task(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
         "import lsst.pex.config as pexConfig",
         "import lsst.pipe.base as pipeBase",
         "import lsst.pipe.base.connectionTypes as cT",
-        "from trail.adapters import dispatch, unwrap_value, wrap_value",
+        "from trail.adapters import dispatch_bound, wrap_value",
         "",
         f"class {stem}Connections(pipeBase.PipelineTaskConnections, dimensions=()):",
     ]
-    for kind in ("inputs", "outputs"):
-        for field in manifest[kind]:
-            # All payloads are JSON-compatible manifests. Files remain immutable artifacts.
-            # Cardinality 'many' is represented by an array inside one manifest, not
-            # unrelated Butler datasets: each sky slice is a separate repository.
-            optional = ", minimum=0" if kind == "inputs" and (not field["required"] or field["cardinality"] == "optional") else ""
-            source.append(f"    {field['name']} = cT.{('Input' if kind == 'inputs' else 'Output')}(doc={_literal(field['description'])}, name={_literal(field['dataset'])}, storageClass='StructuredDataDict', dimensions=(){optional})")
-    required = [x for x in manifest["inputs"] if x["required"] and x["cardinality"] != "optional"]
-    optional = [x for x in manifest["inputs"] if x not in required]
-    inputs = ", ".join(_literal(x["name"]) + ": unwrap_value(" + x["name"] + ", json.loads(" + _literal(json.dumps(x.get("defaultValue"), allow_nan=False)) + "))" for x in manifest["inputs"])
+    # One Butler input per stored root dataset, even if several adapter ports
+    # consume different paths from it. Every root is still one JSON envelope.
+    groups = {}
+    bindings = []
+    for field in manifest["inputs"]:
+        group = groups.setdefault(field["dataset"], {"field": field, "required": False})
+        group["required"] |= field["required"] and field["cardinality"] != "optional"
+        binding = {"port": field, "connection": group["field"]["name"], **input_bindings.get(field["name"], {})}
+        bindings.append(binding)
+    for group in groups.values():
+        field = group["field"]
+        optional = "" if group["required"] else ", minimum=0"
+        source.append(f"    {field['name']} = cT.Input(doc={_literal(field['description'])}, name={_literal(field['dataset'])}, storageClass='StructuredDataDict', dimensions=(){optional})")
+    for field in manifest["outputs"]:
+        source.append(f"    {field['name']} = cT.Output(doc={_literal(field['description'])}, name={_literal(field['dataset'])}, storageClass='StructuredDataDict', dimensions=())")
+    required = [group["field"] for group in groups.values() if group["required"]]
+    optional = [group["field"] for group in groups.values() if not group["required"]]
+    envelopes = ", ".join(_literal(group["field"]["name"]) + ": " + group["field"]["name"] for group in groups.values())
+    bindings_json = json.dumps(bindings, allow_nan=False, sort_keys=True)
     source.extend([
         "",
         f"class {stem}Config(pipeBase.PipelineTaskConfig, pipelineConnections={stem}Connections):",
@@ -56,7 +70,7 @@ def compile_task(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
         f"    _DefaultName = {_literal(task_id)}",
         f"    def run(self{''.join(', ' + x['name'] for x in required)}{''.join(', ' + x['name'] + '=None' for x in optional)}):",
         "        parameters = json.loads(self.config.config_json)",
-        f"        values = dispatch({_literal(manifest['adapter'])}, parameters, {{{inputs}}})",
+        f"        values = dispatch_bound({_literal(manifest['adapter'])}, parameters, {{{envelopes}}}, json.loads({_literal(bindings_json)}))",
         f"        return pipeBase.Struct(**{{name: wrap_value(values[name]) for name in {tuple(x['name'] for x in manifest['outputs'])!r}}})",
         "",
     ])
@@ -69,8 +83,8 @@ def compile_task(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     return {"source": text, "sha256": hashlib.sha256(text.encode()).hexdigest(), "module": "generated_tasks", "className": class_name, "manifest": manifest}
 
 
-def compile_pipeline(tasks: list[dict], allowed_adapters: set[str]) -> tuple[str, dict[str, Any]]:
-    compiled = [compile_task({"schemaVersion": 1, "task": task}, allowed_adapters) for task in tasks]
+def compile_pipeline(tasks: list[dict], allowed_adapters: set[str], *, input_bindings: dict | None = None) -> tuple[str, dict[str, Any]]:
+    compiled = [_generate_task(task_manifest({"schemaVersion": 1, "task": task}, allowed_adapters), (input_bindings or {}).get(task["id"], {})) for task in tasks]
     if len({entry["className"] for entry in compiled}) != len(compiled):
         raise ValueError("Task class names must be distinct")
     return "\n".join(entry["source"] for entry in compiled), {
@@ -111,8 +125,9 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     producers: dict[tuple[str, str], tuple[str, str]] = {}
     graph = {task_id: set() for task_id in by_id}
     normalized_edges = []
+    input_bindings = {task_id: {} for task_id in by_id}
     for edge in edges:
-        if not isinstance(edge, dict) or set(edge) != {"from", "to"} or not isinstance(edge["from"], dict) or set(edge["from"]) != {"task", "output"} or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+        if not isinstance(edge, dict) or set(edge) != {"from", "to"} or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
             raise ValidationError("Each connection must name one source output and destination input")
         source = (identifier(edge["from"]["task"], "Source task"), identifier(edge["from"]["output"], "Source output"))
         destination = (identifier(edge["to"]["task"], "Destination task"), identifier(edge["to"]["input"], "Destination input"))
@@ -123,11 +138,13 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
             raise ValidationError("Connection references a missing task or port")
         if destination in producers:
             raise ValidationError("An input can receive only one connection")
-        errors = compatibility_errors(output, input_)
+        path, selected = projection_contract(output, edge["from"])
+        errors = compatibility_errors(selected, input_)
         if errors:
             raise ValidationError(errors[0]["message"])
         producers[destination] = source
         input_["dataset"] = output["dataset"]
+        input_bindings[destination[0]][destination[1]] = {"path": path, "projection": selected, "source": ".".join(source)}
         graph[source[0]].add(destination[0])
         normalized_edges.append(copy.deepcopy(edge))
     declared_external = set()
@@ -163,7 +180,7 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     for task_id in graph:
         visit(task_id)
     try:
-        source, yaml_document = compile_pipeline(tasks, allowed_adapters)
+        source, yaml_document = compile_pipeline(tasks, allowed_adapters, input_bindings=input_bindings)
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
     yaml_document["description"] = description or pipeline_id

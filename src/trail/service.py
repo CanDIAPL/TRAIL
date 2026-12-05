@@ -28,6 +28,7 @@ from .registry import catalog, integration_health, preset_catalog, public_catalo
 from .security import authenticated_owner
 from .type_catalog import public_types
 from .validation import validate_pipeline
+from .workflows import enrich_registered_output_schemas
 
 
 def ui_path(setting: str) -> str:
@@ -186,7 +187,10 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     @app.post("/api/compile-pipeline")
     async def compile_pipeline_(request: Request):
         identity(request)
-        return compile_graph(await body(request), set(catalog()))
+        payload, entries = await body(request), catalog()
+        if isinstance(payload, dict) and "pipeline" in payload:
+            payload = {**payload, "pipeline": enrich_registered_output_schemas(payload["pipeline"], entries)}
+        return compile_graph(payload, set(entries))
 
     @app.get("/api/jobs")
     async def jobs(request: Request, limit: int = 50):

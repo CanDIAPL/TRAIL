@@ -1,0 +1,1041 @@
+{
+  "schemaVersion": 1,
+  "ports": {
+    "fit": {
+      "name": "fit",
+      "type": "object",
+      "required": true,
+      "cardinality": "one",
+      "semanticType": "fit_result",
+      "nestedSchemaFixture": "trail-fit-schema.json"
+    },
+    "closed": {
+      "name": "data",
+      "type": "object",
+      "required": true,
+      "cardinality": "one",
+      "nestedSchema": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "many": {
+      "name": "data",
+      "type": "object",
+      "required": false,
+      "cardinality": "many",
+      "nestedSchema": {
+        "type": "object",
+        "properties": {
+          "flux": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "keys": {
+      "name": "data",
+      "type": "object",
+      "required": true,
+      "cardinality": "one",
+      "nestedSchema": {
+        "type": "object",
+        "properties": {
+          "": {
+            "type": "integer"
+          },
+          ".": {
+            "type": "integer"
+          },
+          "/": {
+            "type": "integer"
+          },
+          "~": {
+            "type": "integer"
+          },
+          "0": {
+            "type": "integer"
+          },
+          "quoted\"key": {
+            "type": "integer"
+          },
+          "光": {
+            "type": "integer"
+          },
+          "__proto__": {
+            "type": "integer"
+          },
+          "constructor": {
+            "type": "integer"
+          },
+          "prototype": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "tuple": {
+      "name": "data",
+      "type": "array",
+      "required": true,
+      "cardinality": "one",
+      "nestedSchema": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "items": false
+      }
+    },
+    "ref": {
+      "name": "data",
+      "type": "object",
+      "required": true,
+      "cardinality": "one",
+      "nestedSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/types/value"
+          }
+        }
+      }
+    },
+    "annotation": {
+      "name": "data",
+      "type": "object",
+      "required": true,
+      "cardinality": "one",
+      "nestedSchema": {
+        "type": "object",
+        "properties": {
+          "bad": {
+            "type": "number",
+            "x-trail": {
+              "type": "file"
+            }
+          },
+          "extra": {
+            "type": "string",
+            "x-trail": {
+              "cardinality": "many"
+            }
+          },
+          "nullable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-trail": {
+              "nullable": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "label": "whole output without selector",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit"
+      },
+      "valid": true,
+      "expected": {
+        "type": "object",
+        "semanticType": "fit_result"
+      }
+    },
+    {
+      "label": "whole output with empty selector",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": []
+      },
+      "valid": true,
+      "expected": {
+        "type": "object",
+        "semanticType": "fit_result"
+      }
+    },
+    {
+      "label": "root projection forbidden",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [],
+        "projection": {
+          "type": "object"
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "target subtree",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "target"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "object",
+        "cardinality": "one",
+        "required": true,
+        "nullable": false
+      },
+      "absent": [
+        "semanticType",
+        "mediaType",
+        "units"
+      ]
+    },
+    {
+      "label": "target right ascension",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "target",
+          "ra"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "number",
+        "units": "deg",
+        "nullable": false
+      },
+      "absent": [
+        "semanticType",
+        "mediaType"
+      ]
+    },
+    {
+      "label": "nullable measured metric",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "chi2_ndf"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "number",
+        "nullable": true
+      }
+    },
+    {
+      "label": "image array",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "images"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "array"
+      }
+    },
+    {
+      "label": "whole image descriptor",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "images",
+          0
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "file",
+        "semanticType": "image",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "label": "image path",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "images",
+          0,
+          "path"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "file",
+        "semanticType": "image",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "label": "catalogue path",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "tables",
+          0,
+          "path"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "file",
+        "semanticType": "catalogue",
+        "mediaType": "text/csv"
+      }
+    },
+    {
+      "label": "dynamic catalogue cell needs declaration",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "tables",
+          0,
+          "table",
+          "rows",
+          0,
+          "flux"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "dynamic catalogue cell declaration",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "tables",
+          0,
+          "table",
+          "rows",
+          0,
+          "flux"
+        ],
+        "projection": {
+          "type": "number"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "type": "number",
+        "required": true,
+        "cardinality": "one"
+      },
+      "absent": [
+        "semanticType",
+        "mediaType",
+        "units"
+      ]
+    },
+    {
+      "label": "open provenance needs declaration",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "provenance",
+          "seed"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "open provenance declaration",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "provenance",
+          "seed"
+        ],
+        "projection": {
+          "type": "integer"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "known partial declaration retains units",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "target",
+          "ra"
+        ],
+        "projection": {
+          "type": "number"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "type": "number",
+        "units": "deg"
+      }
+    },
+    {
+      "label": "known partial file declaration retains format",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "images",
+          0,
+          "path"
+        ],
+        "projection": {
+          "type": "file"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "type": "file",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "label": "known type cannot change",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "target",
+          "ra"
+        ],
+        "projection": {
+          "type": "string"
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "known nullable cannot narrow",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "chi2_ndf"
+        ],
+        "projection": {
+          "type": "number",
+          "nullable": false
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "known media cannot change",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "artifacts",
+          "images",
+          0,
+          "path"
+        ],
+        "projection": {
+          "type": "file",
+          "mediaType": "text/csv"
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "known schema cannot be discarded",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "target",
+          "ra"
+        ],
+        "projection": {
+          "type": "number",
+          "nestedSchema": {}
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "closed missing key",
+      "port": "closed",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "missing"
+        ],
+        "projection": {
+          "type": "number"
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "integer is not an object key",
+      "port": "closed",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          0
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "literal numeric string is an object key",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "0"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key ''",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          ""
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key '.'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "."
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key '/'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "/"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key '~'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "~"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key 'quoted\"key'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "quoted\"key"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key '光'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "光"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key '__proto__'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "__proto__"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key 'constructor'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "constructor"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "literal key 'prototype'",
+      "port": "keys",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "prototype"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "integer"
+      }
+    },
+    {
+      "label": "inherited object member is unavailable",
+      "port": "closed",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "constructor"
+        ],
+        "projection": {
+          "type": "object"
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "many envelope first index",
+      "port": "many",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          0,
+          "flux"
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "number",
+        "required": true,
+        "cardinality": "one"
+      }
+    },
+    {
+      "label": "many envelope needs integer",
+      "port": "many",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "0",
+          "flux"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "tuple first item",
+      "port": "tuple",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          0
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "boolean",
+        "nullable": false
+      }
+    },
+    {
+      "label": "tuple null item",
+      "port": "tuple",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          1
+        ]
+      },
+      "valid": true,
+      "expected": {
+        "type": "json",
+        "nullable": true
+      }
+    },
+    {
+      "label": "closed tuple missing index",
+      "port": "tuple",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          2
+        ],
+        "projection": {
+          "type": "number"
+        }
+      },
+      "valid": false
+    },
+    {
+      "label": "ref schema declaration required",
+      "port": "ref",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "value"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "ref schema declared",
+      "port": "ref",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "value"
+        ],
+        "projection": {
+          "type": "array"
+        }
+      },
+      "valid": true,
+      "expected": {
+        "type": "array"
+      }
+    },
+    {
+      "label": "physical annotation mismatch",
+      "port": "annotation",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "bad"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "unsupported annotation option",
+      "port": "annotation",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "extra"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "annotation cannot narrow nullable",
+      "port": "annotation",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "nullable"
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "reject boolean token",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          true
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "reject negative token",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          -1
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "reject fraction token",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          0.5
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "reject unsafe integer token",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          9007199254740992
+        ]
+      },
+      "valid": false
+    },
+    {
+      "label": "reject too deep token",
+      "port": "fit",
+      "source": {
+        "task": "source",
+        "output": "fit",
+        "path": [
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x",
+          "x"
+        ]
+      },
+      "valid": false
+    }
+  ]
+}

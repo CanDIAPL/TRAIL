@@ -8,7 +8,8 @@ from typing import Any
 from .compiler import compile_graph
 from .metadata import ADAPTER_ID, ValidationError, identifier, json_data, task_manifest
 from .type_catalog import compatibility_errors
-from .workflows import validate_registered_contracts
+from .projections import projection_contract
+from .workflows import enrich_registered_output_schemas, validate_registered_contracts
 
 
 def validate_pipeline(request: Any, entries: dict) -> dict:
@@ -16,7 +17,7 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
     json_data(request)
     if not isinstance(request, dict) or request.get("schemaVersion") != 1 or set(request) - {"schemaVersion", "pipeline"}:
         raise ValidationError("Expected schemaVersion 1 and pipeline")
-    pipeline = request.get("pipeline")
+    pipeline = enrich_registered_output_schemas(request.get("pipeline"), entries)
     if not isinstance(pipeline, dict):
         raise ValidationError("pipeline must be an object")
     raw_tasks, edges = pipeline.get("tasks", []), pipeline.get("connections", [])
@@ -54,17 +55,18 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
     graph = {task: set() for task in tasks}
     for index, edge in enumerate(edges):
         try:
-            if not isinstance(edge, dict) or set(edge) != {"from", "to"} or not isinstance(edge["from"], dict) or set(edge["from"]) != {"task", "output"} or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+            if not isinstance(edge, dict) or set(edge) != {"from", "to"} or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
                 raise ValidationError("Each connection must name one source output and destination input")
             source = (identifier(edge["from"]["task"], "Source task"), identifier(edge["from"]["output"], "Source output"))
             target = (identifier(edge["to"]["task"], "Destination task"), identifier(edge["to"]["input"], "Destination input"))
             output, input_ = ports.get((source[0], "outputs", source[1])), ports.get((target[0], "inputs", target[1]))
             if output is None or input_ is None:
                 raise ValidationError("Connection references a missing task or port")
+            _path, selected = projection_contract(output, edge["from"])
         except ValidationError as exc:
             issue("connection_invalid", str(exc), connection=index)
             continue
-        for error in compatibility_errors(output, input_):
+        for error in compatibility_errors(selected, input_):
             issue(error["code"], error["message"], connection=index)
         producers[target].append(index)
         links[index] = (source[0], target[0])
@@ -90,7 +92,7 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
             issue("cycle", "Pipeline connections must not contain cycles", connection=index)
     compiled = None
     try:
-        compiled = compile_graph(request, set(entries))
+        compiled = compile_graph({**request, "pipeline": pipeline}, set(entries))
     except ValidationError as exc:
         if not any(item["message"] == str(exc) for item in issues):
             issue("pipeline_invalid", str(exc))

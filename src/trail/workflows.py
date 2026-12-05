@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import copy
 
 from .compiler import compile_graph
 from .metadata import ValidationError, json_data, variable
@@ -13,7 +14,7 @@ RESERVED_PARAMETERS = {"identity", "jobId", "sliceId", "taskId"}
 
 def validate_value(value: Any, port: dict) -> None:
     """Validate the declared JSON base type and multiplicity before Butler ingest."""
-    if value is None and (port["cardinality"] == "optional" or not port["required"]):
+    if value is None and (port.get("nullable") is True or port["cardinality"] == "optional" or not port["required"]):
         return
     dtype = port["type"]
     validators = {
@@ -33,8 +34,37 @@ def validate_value(value: Any, port: dict) -> None:
     values = value if port["cardinality"] == "many" and type(value) is list else [value]
     if port["cardinality"] == "many" and type(value) is not list:
         raise ValidationError(f"External input {port['name']} requires an array of values")
-    if not all(validators[dtype](item) for item in values):
+    if not all((item is None and port.get("nullable") is True) or validators[dtype](item) for item in values):
         raise ValidationError(f"External input {port['name']} does not match its declared {dtype} type")
+
+
+def enrich_registered_output_schemas(pipeline: Any, entries: dict) -> Any:
+    """Fill only explicitly opted-in additive schema omissions from server truth.
+
+    Existing saved graphs can omit newly documented output structure. They may
+    not replace that structure or change any installed port's base contract.
+    """
+    result = copy.deepcopy(pipeline)
+    if not isinstance(result, dict) or not isinstance(result.get("tasks"), list):
+        return result
+    for task in result["tasks"]:
+        if not isinstance(task, dict):
+            continue
+        adapter = entries.get(task.get("adapter")) if isinstance(task.get("adapter"), str) else None
+        if adapter is None or not isinstance(task.get("outputs", []), list):
+            continue
+        compatible = getattr(adapter, "allow_omitted_output_schema", frozenset())
+        installed = {item["name"]: item for item in adapter.outputs}
+        for raw in task.get("outputs", []):
+            if not isinstance(raw, dict) or "nestedSchema" in raw or type(raw.get("name")) is not str or raw["name"] not in compatible:
+                continue
+            name = raw["name"]
+            declared, current = variable(raw, "Declared output"), variable(installed[name], "Installed output")
+            fields = ("type", "cardinality", "required", "units", "semanticType", "mediaType")
+            if (all(declared.get(key) == current.get(key) for key in fields)
+                    and bool(declared.get("nullable")) == bool(current.get("nullable"))):
+                raw["nestedSchema"] = copy.deepcopy(current["nestedSchema"])
+    return result
 
 
 def validate_registered_contracts(graph: dict, entries: dict) -> None:
@@ -51,7 +81,15 @@ def validate_registered_contracts(graph: dict, entries: dict) -> None:
                     raise ValidationError(f"Task {task['id']}.{name} needs a known cardinality")
                 if any(port[field] != installed[name][field] for field in ("type", "cardinality", "required")):
                     raise ValidationError(f"Task {task['id']}.{name} changes a registered port type or cardinality")
+                if bool(port.get("nullable")) != bool(installed[name].get("nullable")):
+                    raise ValidationError(f"Task {task['id']}.{name} changes registered nullable")
                 for field in ("units", "semanticType", "mediaType", "nestedSchema"):
+                    # Only installed adapters can opt an additive output schema
+                    # into legacy omission compatibility. Types, inputs, explicit
+                    # schemas and every other constraint stay exact.
+                    if (field == "nestedSchema" and kind == "outputs" and field not in port
+                            and name in getattr(adapter, "allow_omitted_output_schema", frozenset())):
+                        continue
                     if port.get(field) != installed[name].get(field):
                         raise ValidationError(f"Task {task['id']}.{name} changes registered {field}")
 
@@ -66,7 +104,7 @@ def validate_job(value: Any) -> dict:
         return preset.prepare(request=value, entries=entries)
     if not isinstance(value, dict) or set(value) - {"schemaVersion", "pipeline", "name", "slices"} or value.get("schemaVersion") != 1:
         raise ValidationError("Expected schemaVersion 1, a declared pipeline graph and slices")
-    compiled = compile_graph({"schemaVersion": 1, "pipeline": value.get("pipeline")}, set(entries))
+    compiled = compile_graph({"schemaVersion": 1, "pipeline": enrich_registered_output_schemas(value.get("pipeline"), entries)}, set(entries))
     graph = compiled["manifest"]
     validate_registered_contracts(graph, entries)
     name = value.get("name", graph["id"])

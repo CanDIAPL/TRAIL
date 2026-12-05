@@ -19,6 +19,7 @@ class Adapter:
     inputs: tuple[dict, ...]
     outputs: tuple[dict, ...]
     cancel: Callable[..., str] | None = None
+    allow_omitted_output_schema: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,9 @@ def _add_adapter(adapters: dict[str, Adapter], adapter: Adapter) -> None:
         raise RuntimeError("Installed adapter extension has an invalid or duplicate ID")
     task_manifest({"schemaVersion": 1, "task": {"id": "registration", "adapter": adapter.id, "description": adapter.description, "inputs": list(adapter.inputs), "outputs": list(adapter.outputs)}}, {adapter.id})
     approved_callable(adapter.callable, [item["name"] for item in adapter.inputs])
+    schema_ports = {item["name"] for item in adapter.outputs if "nestedSchema" in item}
+    if type(adapter.allow_omitted_output_schema) is not frozenset or not adapter.allow_omitted_output_schema <= schema_ports:
+        raise RuntimeError("Legacy output-schema compatibility must name installed schema-bearing outputs")
     if adapter.cancel is not None:
         _signature(adapter.cancel, {"state", "identity"}, "adapter cancellation")
     adapters[adapter.id] = adapter

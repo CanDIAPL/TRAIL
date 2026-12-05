@@ -1,4 +1,5 @@
 import json
+import copy
 import os
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from trail.adapters import StepCancelled
-from trail.integrations.silken.adapters import run_astrophot, run_cutout
+from trail.integrations.silken.adapters import _fit_artifacts, run_astrophot, run_cutout
 from trail.metadata import ValidationError
 
 
@@ -84,6 +85,32 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 run_astrophot({"target": {"id": "wanted"}}, {"target": {"id": "different"}})
             upstream.assert_not_called()
+
+
+    def test_fit_reuses_existing_response_artifacts_without_additional_io(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = {"id": "one"}
+            original = {"step_id": "fit-owned", "target": target, "converged": False, "message": None, "chi2_ndf": 0, "provenance": {"kept": True}}
+            image = {"id": "owned-model", "name": "Image model", "kind": "image", "role": "model", "path": "/arc/home/owner/result/model.fits", "mime_type": "application/fits", "target": target}
+            table = {"id": "owned-table", "name": "Parameters", "kind": "table", "path": "/arc/home/owner/result/parameters.csv", "table": {"columns": ["value"], "rows": [{"values": {"value": 0}}]}}
+            completed = {"id": "fit-owned", "status": "completed", "outputs": {"fit": copy.deepcopy(original)}, "artifacts": [image, table]}
+            parameters = {"identity": {"issuer": "cadc", "subject": "owner"}, "jobId": "job", "sliceId": "slice", "target": target, "cutout": {}, "astrophot": {}}
+            with patch.dict(os.environ, {"TRAIL_SLICE_DIR": temp, "TRAIL_CALLBACK_URL": "https://example.invalid", "TRAIL_CALLBACK_TOKEN": "x" * 40}), patch("trail.integrations.silken.adapters.upstream_json", side_effect=[{"id": "fit-owned"}, completed]) as upstream:
+                output = run_astrophot(parameters, {"target": target, "step_id": "cutout-owned"})["fit"]
+                self.assertEqual(upstream.call_count, 2)  # Existing POST and status GET only.
+                self.assertEqual({key: output[key] for key in original}, original)
+                self.assertEqual(output["artifacts"], {"images": [image], "tables": [table]})
+                self.assertEqual(run_astrophot(parameters, {"target": target})["fit"], output)
+                self.assertEqual(upstream.call_count, 2)  # Cached replay does not fetch again.
+            output["artifacts"]["images"][0]["name"] = "changed copy"
+            self.assertEqual(image["name"], "Image model")
+
+    def test_malformed_fit_artifact_is_rejected_not_reported_as_valid(self):
+        valid = {"id": "owned", "name": "Model", "kind": "image", "path": "/arc/home/owner/model.fits", "mime_type": "application/fits"}
+        for value in (None, {}, [None], [{**valid, "path": ""}], [{**valid, "path": "/arc/../secret.fits"}], [{**valid, "path": "https://example.invalid/model.fits"}], [{**valid, "mime_type": "text/html"}], [{**valid, "kind": "unknown"}], [{**valid, "kind": "table", "path": "/arc/home/owner/table.fits"}]):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                _fit_artifacts(value)
+        self.assertEqual(_fit_artifacts([]), {"images": [], "tables": []})
 
 
 if __name__ == "__main__":

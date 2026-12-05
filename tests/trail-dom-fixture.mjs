@@ -97,7 +97,21 @@ export class FixtureElement {
       const match = /translate\(([\d.]+)px, ([\d.]+)px\)/.exec(node.style.transform || '');
       if (match) {x = Number(match[1]); y = Number(match[2]);}
       width = 238; height = 130;
-      if (this.classList.contains('port-dot')) {x += this.dataset.direction === 'output' ? 238 : 0; y += 78; width = height = 13;}
+      const panels = node.querySelectorAll('.output-tree');
+      const panelHeight = panel => 76 + panel.querySelectorAll('.output-tree-row').length * 30 + panel.querySelectorAll('.field-add,.field-more').length * 27;
+      height += panels.reduce((sum, panel) => sum + panelHeight(panel), 0);
+      if (this.classList.contains('port-dot')) {
+        x += this.dataset.direction === 'output' ? 238 : 0;
+        const row = this.closest('.output-tree-row');
+        if (row) {
+          const panel = row.closest('.output-tree');
+          y += 130 + panels.slice(0, panels.indexOf(panel)).reduce((sum, before) => sum + panelHeight(before), 0) + 76 + panel.querySelectorAll('.output-tree-row').indexOf(row) * 30 + 9;
+        } else {
+          const port = this.closest('.port');
+          y += 78 + (port?.parentElement.children.indexOf(port) || 0) * 44;
+        }
+        width = height = 13;
+      }
     }
     return {x, y, left: x, top: y, right: x + width, bottom: y + height, width, height};
   }

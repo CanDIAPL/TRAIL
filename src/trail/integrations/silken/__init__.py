@@ -5,6 +5,8 @@ import os
 from ...registry import Adapter, Integration, Preset, port
 from .adapters import cancel_step, run_astrophot, run_cutout
 from .preset import prepare
+from .schemas import FIT_SCHEMA
+import copy
 
 
 def ready() -> bool:
@@ -16,7 +18,7 @@ def register() -> Integration:
         id="silken",
         adapters=(
             Adapter("candiapl.cutout.v1", run_cutout, "Existing CanDIAPL cutout runner; one coordinate per quantum.", (), (port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),), cancel_step),
-            Adapter("astrophot.joint.v1", run_astrophot, "Connor's pinned AstroPhot-tool joint image fitter.", (port("cube", dataset="cutout_cube", description="The matching cutout quantum's completed artifacts."),), (port("fit", dataset="astrophot_fit", description="Fitted parameters and WCS model/residual images."),), cancel_step),
+            Adapter("astrophot.joint.v1", run_astrophot, "Connor's pinned AstroPhot-tool joint image fitter.", (port("cube", dataset="cutout_cube", description="The matching cutout quantum's completed artifacts."),), ({**port("fit", dataset="astrophot_fit", description="Fit summary and typed paths to its existing FITS images and parameter CSV."), "nestedSchema": copy.deepcopy(FIT_SCHEMA)},), cancel_step, frozenset({"fit"})),
         ),
         presets=(Preset("astrophot", prepare),),
         ready=ready,
