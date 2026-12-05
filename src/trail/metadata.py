@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from .type_catalog import BASE_TYPES, SEMANTIC_TYPES
+from .value_schema import SchemaError, check_port_schema
 
 IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 ADAPTER_ID = re.compile(r"^[a-z][a-z0-9_.-]{0,95}$")
@@ -89,6 +90,10 @@ def variable(value: Any, label: str) -> dict[str, Any]:
         raise ValidationError("nestedSchema must be a JSON object")
     result = dict(value, name=name, dataset=dataset, type=dtype, cardinality=cardinality, required=required, description=description)
     json_data(result, max_bytes=32768)
+    try:
+        check_port_schema(result)
+    except SchemaError as exc:
+        raise ValidationError(str(exc)) from exc
     return result
 
 

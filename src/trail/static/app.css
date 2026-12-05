@@ -50,3 +50,5 @@
 .item-index-parent{color:#b7d3e0;overflow-wrap:anywhere;font-size:.73rem;margin-top:12px}
 .path-tokens-details{font-size:.72rem;color:#89a3bf;margin-top:12px}
 .path-tokens-details summary{cursor:pointer}
+.type-shape-picker{display:grid;gap:6px;min-width:0}.array-item-fields{border-left:1px solid #49617c;padding-left:9px;margin-left:3px;min-width:0}.array-item-fields[hidden]{display:none}.array-item-fields label{font-size:.69rem;gap:4px}.array-schema-note{display:block;font-size:.68rem;color:#94abc2}.port-heading{display:inline-flex;align-items:center;gap:6px}.port-heading .icon{width:15px;height:15px}.type-picker-toggle>span{white-space:nowrap}
+.array-item-fields .array-item-fields .array-item-fields .array-item-fields{padding-left:0;margin-left:0;border-left:0}

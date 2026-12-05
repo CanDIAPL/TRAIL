@@ -805,7 +805,13 @@
           "value"
         ],
         "projection": {
-          "type": "array"
+          "type": "array",
+          "nestedSchema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "valid": true,
@@ -1034,6 +1040,21 @@
           "x",
           "x"
         ]
+      },
+      "valid": false
+    },
+    {
+      "label": "ref array declaration requires explicit items",
+      "port": "ref",
+      "source": {
+        "task": "source",
+        "output": "data",
+        "path": [
+          "value"
+        ],
+        "projection": {
+          "type": "array"
+        }
       },
       "valid": false
     }

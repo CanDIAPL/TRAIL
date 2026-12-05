@@ -13,6 +13,7 @@ from typing import Any
 
 from .metadata import ValidationError, json_data, variable
 from .type_catalog import BASE_TYPES
+from .value_schema import explicit_json_type, schema_type
 
 MAX_PATH_SEGMENTS = 128
 PROJECTION_FIELDS = {"type", "cardinality", "required", "nullable", "units", "semanticType", "mediaType", "nestedSchema"}
@@ -34,22 +35,7 @@ def path_label(path: list[str | int]) -> str:
 
 
 def _schema_type(schema: Any):
-    if type(schema) is not dict or any(key in schema for key in ("$ref", "anyOf", "oneOf", "allOf", "not", "if", "then", "else")):
-        return None, False
-    dtype, nullable = schema.get("type"), schema.get("nullable") is True
-    if type(dtype) is list:
-        # Only a single JSON type plus null has an unambiguous port contract.
-        if len(dtype) != 2 or "null" not in dtype or len(set(map(str, dtype))) != 2:
-            return None, False
-        dtype = next(item for item in dtype if item != "null")
-        nullable = True
-    if dtype is None and type(schema.get("properties")) is dict:
-        dtype = "object"
-    if dtype is None and ("items" in schema or "prefixItems" in schema):
-        dtype = "array"
-    if type(dtype) is not str or dtype not in _JSON_TYPES:
-        return None, False
-    return dtype, nullable or dtype == "null"
+    return schema_type(schema)
 
 
 def _root_schema(output: dict) -> dict:
@@ -115,6 +101,9 @@ def projection_contract(output: dict, source: dict) -> tuple[list[str | int], di
         declared = None
     schema = _selected_schema(output, path)
     dtype, nullable = _schema_type(schema)
+    wildcard = explicit_json_type(schema)
+    if wildcard:
+        dtype, nullable = wildcard, True
     if schema is _UNKNOWN or dtype is None:
         if declared is None:
             raise ValidationError(f"Selected output path {path_label(path)} has an unknown schema; declare its projection type")
@@ -124,7 +113,7 @@ def projection_contract(output: dict, source: dict) -> tuple[list[str | int], di
     inferred = {"name": "selectedValue", "type": "json" if dtype == "null" else dtype,
                 "cardinality": "one", "required": True, "nullable": nullable}
     annotation = schema.get("x-trail", {})
-    annotation_fields = {"type", "nullable", "units", "semanticType", "mediaType"}
+    annotation_fields = {"type", "nullable", "units", "semanticType", "mediaType", "dtype"}
     if type(annotation) is not dict or set(annotation) - annotation_fields:
         raise ValidationError("Selected schema x-trail annotation has unsupported fields")
     if annotation:
@@ -132,11 +121,13 @@ def projection_contract(output: dict, source: dict) -> tuple[list[str | int], di
         representations = {"file": {"string", "object"}, "directory": {"string", "object"},
                            "table": {"object", "array"}, "argv": {"array"},
                            "number": {"integer", "number"}, "json": _JSON_TYPES, "any": _JSON_TYPES}
-        if type(annotated_type) is not str or annotated_type not in BASE_TYPES or dtype not in representations.get(annotated_type, {annotated_type}):
+        if type(annotated_type) is not str or annotated_type not in BASE_TYPES or (not wildcard and dtype not in representations.get(annotated_type, {annotated_type})):
             raise ValidationError("Selected schema x-trail type conflicts with its physical JSON type")
         if annotation.get("nullable") is False and nullable:
             raise ValidationError("Selected schema x-trail nullable conflicts with its JSON type")
-        inferred.update(annotation)
+        # Precision remains attached to the physical schema node. It is not a
+        # top-level Port field and must survive numeric leaf projections.
+        inferred.update({key: value for key, value in annotation.items() if key != "dtype"})
     for key in ("units", "semanticType", "mediaType"):
         if key in schema:
             inferred[key] = schema[key]
@@ -173,9 +164,13 @@ def select_value(root: Any, path: list[str | int], *, label: str) -> Any:
 def _validate_selected(value: Any, port: dict, label: str) -> None:
     # Optional describes absent *connections*, not a present JSON null member.
     if value is None:
-        if port.get("nullable") is True or port["type"] in {"json", "any"}:
+        if port.get("nullable") is True:
             return
-        raise ValidationError(f"Selected output {label} is null but destination {port['name']} is not nullable")
+        if port["type"] not in {"json", "any"}:
+            raise ValidationError(f"Selected output {label} is null but destination {port['name']} is not nullable")
+        # A present JSON null still obeys an explicit nested schema. Optional
+        # describes missing connections and must not bypass that constraint.
+        port = {**port, "required": True, "cardinality": "one" if port["cardinality"] == "optional" else port["cardinality"]}
     from .workflows import validate_value
     try:
         validate_value(value, port)
@@ -207,5 +202,9 @@ def prepare_inputs(envelopes: dict, bindings: list[dict]) -> dict:
             _validate_selected(value, port, label)
         else:
             value = copy.deepcopy(port.get("defaultValue")) if root is _UNKNOWN else root
+            from .workflows import validate_value
+            if root is not _UNKNOWN and "projection" in binding:
+                validate_value(value, binding["projection"])
+            validate_value(value, port)
         values[port["name"]] = copy.deepcopy(value)
     return values

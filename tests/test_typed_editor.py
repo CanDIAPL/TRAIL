@@ -33,6 +33,10 @@ class TypedEditorTests(unittest.TestCase):
     def test_every_searchable_preset_is_a_valid_port_and_payload_is_isolated(self):
         for preset in TYPE_PRESETS:
             with self.subTest(preset=preset["id"]):
+                if preset.get("requiresItems"):
+                    with self.assertRaisesRegex(ValidationError, "items"):
+                        variable({"name": "value", **preset["port"]}, "port")
+                    continue
                 port = variable({"name": "value", **preset["port"]}, "port")
                 self.assertEqual(port["type"], preset["baseType"])
         payload = public_types()
@@ -43,8 +47,8 @@ class TypedEditorTests(unittest.TestCase):
         cases = [
             ({"type": "integer"}, {"type": "number"}, True),
             ({"type": "number"}, {"type": "integer"}, False),
-            ({"type": "argv"}, {"type": "array"}, True),
-            ({"type": "array"}, {"type": "argv"}, False),
+            ({"type": "argv"}, {"type": "array", "nestedSchema": {"type": "array", "items": {"type": "string"}}}, True),
+            ({"type": "array", "nestedSchema": {"type": "array", "items": {"type": "string"}}}, {"type": "argv"}, False),
             ({"type": "file", "semanticType": "cube", "mediaType": "application/fits"}, {"type": "file"}, True),
             ({"type": "file"}, {"type": "file", "semanticType": "cube", "mediaType": "application/fits"}, False),
             ({"type": "file", "semanticType": "image"}, {"type": "file", "semanticType": "cube"}, False),

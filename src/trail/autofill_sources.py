@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .metadata import ValidationError, json_data
@@ -40,6 +41,56 @@ class SourceRevision:
 
     def public(self):
         return {"repository": self.repository, "commit": self.commit, "subdirectory": self.subdirectory}
+
+
+@dataclass(frozen=True)
+class GitHubSourceAccess:
+    """Short-lived request credential from the authenticated MMP gateway."""
+
+    repository_id: int
+    token: str = field(repr=False)
+
+
+def github_source_access(token: str | None, repository_id: str | None):
+    # These headers are parsed only after the normal service/owner authentication.
+    # A caller supplies neither for public reads, or both for its GitHub connection.
+    if token is None and repository_id is None:
+        return None
+    if (not isinstance(token, str) or not re.fullmatch(r"[\x21-\x7e]{1,8192}", token)
+            or not isinstance(repository_id, str) or not re.fullmatch(r"[1-9][0-9]{0,15}", repository_id)
+            or int(repository_id) > 9_007_199_254_740_991):
+        raise AutofillError("repository_credentials_invalid", "The gateway must supply valid paired GitHub access headers", 400)
+    return GitHubSourceAccess(int(repository_id), token)
+
+
+@dataclass(frozen=True)
+class SourceAuthorization:
+    revision: SourceRevision
+    repository_id: int
+    private: bool
+    tree: str
+    deadline: float
+    reader_identity: object = field(repr=False, compare=False)
+
+    def cache_identity(self):
+        return {"repositoryId": self.repository_id, "private": self.private}
+
+
+@contextlib.contextmanager
+def source_errors():
+    """Upstream errors may contain credentials or private paths; expose fixed text."""
+    try:
+        yield
+    except AutofillError:
+        raise
+    except urllib.error.HTTPError as exc:
+        if exc.code in {401, 403, 404}:
+            raise AutofillError("repository_not_authorized", "The connected GitHub account cannot read this repository revision", 403) from None
+        raise AutofillError("source_upstream_error", "Repository source is temporarily unavailable", 503) from None
+    except ValidationError:
+        raise AutofillError("source_redirect", "Repository source redirects are not allowed", 502) from None
+    except (OSError, ValueError, TypeError, KeyError):
+        raise AutofillError("source_read_failed", "Repository source could not be read safely", 502) from None
 
 
 def source_revision(value, bound_repository: str | None) -> SourceRevision:
@@ -81,21 +132,42 @@ class GitHubSourceReader:
     max_total_bytes = 262144
     deadline_seconds = 45
 
-    def __init__(self, *, private_repositories=(), repository_token="", fetch=None):
-        self.private_repositories = {name.lower() for name in private_repositories}
-        if any(not REPOSITORY.fullmatch(name) for name in self.private_repositories):
-            raise AutofillError("repository_configuration", "Private repository configuration is invalid")
-        self._repository_token = repository_token
+    def __init__(self, *, access: GitHubSourceAccess | None = None, fetch=None):
+        self._access = access
+        self._identity = object()
         self._fetch_override = fetch
 
-    @classmethod
-    def from_environment(cls):
-        names = [name.strip() for name in os.environ.get("TRAIL_AUTOFILL_PRIVATE_REPOSITORIES", "").split(",") if name.strip()]
-        return cls(private_repositories=names, repository_token=configured_secret("TRAIL_AUTOFILL_REPOSITORY_TOKEN"))
+    def for_access(self, access: GitHubSourceAccess | None):
+        # A new reader owns each request's credential. Never mutate a global reader
+        # while other users, cache hits or in-flight analyses are using it.
+        return GitHubSourceReader(access=access, fetch=self._fetch_override)
 
-    def authorize_cached(self, revision: SourceRevision, source: dict):
-        if source.get("private") and (revision.repository not in self.private_repositories or not self._repository_token):
-            raise AutofillError("repository_not_authorized", "Private repository analysis is not authorized", 403)
+    def authorize(self, revision: SourceRevision) -> SourceAuthorization:
+        deadline = time.monotonic() + self.deadline_seconds
+        base = "/repos/" + revision.repository
+        token = self._access.token if self._access else ""
+        with source_errors():
+            repository = self._json(base, token, deadline)
+            if not isinstance(repository, dict):
+                raise AutofillError("source_invalid", "GitHub returned invalid repository metadata", 502)
+            repository_id = repository.get("id")
+            if (type(repository_id) is not int or not 0 < repository_id <= 9_007_199_254_740_991
+                    or not isinstance(repository.get("full_name"), str)
+                    or repository["full_name"].lower() != revision.repository
+                    or type(repository.get("private")) is not bool):
+                raise AutofillError("repository_identity_mismatch", "GitHub did not return the bound repository identity", 403)
+            if self._access and repository_id != self._access.repository_id:
+                raise AutofillError("repository_identity_mismatch", "GitHub did not return the bound repository identity", 403)
+            if repository["private"] and not self._access:
+                raise AutofillError("repository_not_authorized", "Connect GitHub to read this private repository", 403)
+            # Metadata permission alone is insufficient: the current token must
+            # also be able to read the requested immutable commit's contents.
+            commit = self._json(base + "/git/commits/" + revision.commit, token, deadline)
+            if (not isinstance(commit, dict) or commit.get("sha") != revision.commit
+                    or not isinstance(commit.get("tree"), dict)
+                    or not COMMIT.fullmatch(str(commit["tree"].get("sha", "")))):
+                raise AutofillError("revision_mismatch", "Repository did not return the requested immutable revision", 422)
+            return SourceAuthorization(revision, repository_id, repository["private"], commit["tree"]["sha"], deadline, self._identity)
 
     def _json(self, path: str, token: str, deadline: float):
         remaining = deadline - time.monotonic()
@@ -141,28 +213,19 @@ class GitHubSourceReader:
         priority = 0 if name in MANIFEST_NAMES or name.startswith("readme") else 1 if any(part in name for part in ("cli", "main", "command", "argument", "input", "output")) else 2
         return priority, item["path"].count("/"), item["path"]
 
-    def read(self, revision: SourceRevision) -> dict:
-        deadline = time.monotonic() + self.deadline_seconds
+    def read(self, revision: SourceRevision, authorization: SourceAuthorization | None = None) -> dict:
+        authorization = authorization or self.authorize(revision)
+        if authorization.reader_identity is not self._identity or authorization.revision != revision:
+            raise AutofillError("repository_not_authorized", "Repository authorization does not match this request", 403)
+        deadline = authorization.deadline
         base = "/repos/" + revision.repository
-        token, private = "", False
-        try:
-            try:
-                repository = self._json(base, "", deadline)
-            except urllib.error.HTTPError as exc:
-                if exc.code != 404 or revision.repository not in self.private_repositories or not self._repository_token:
-                    raise
-                token = self._repository_token
-                repository = self._json(base, token, deadline)
-            private = bool(repository.get("private"))
-            self.authorize_cached(revision, {"private": private})
-            if private:
-                token = self._repository_token
-            commit = self._json(base + "/git/commits/" + revision.commit, token, deadline)
-            if commit.get("sha") != revision.commit or not COMMIT.fullmatch(str(commit.get("tree", {}).get("sha", ""))):
-                raise AutofillError("revision_mismatch", "Repository did not return the requested immutable revision", 422)
-            tree = self._json(base + "/git/trees/" + commit["tree"]["sha"] + "?recursive=1", token, deadline)
+        token = self._access.token if self._access else ""
+        with source_errors():
+            tree = self._json(base + "/git/trees/" + authorization.tree + "?recursive=1", token, deadline)
+            if not isinstance(tree, dict):
+                raise AutofillError("source_invalid", "Repository returned invalid source metadata", 502)
             entries = tree.get("tree")
-            if tree.get("sha") != commit["tree"]["sha"] or not isinstance(entries, list):
+            if tree.get("sha") != authorization.tree or not isinstance(entries, list):
                 raise AutofillError("source_invalid", "Repository returned invalid source metadata", 502)
             supported = [item for item in entries if isinstance(item, dict) and item.get("type") == "blob" and item.get("mode") in {"100644", "100755"} and isinstance(item.get("path"), str) and self._eligible(item["path"], revision.subdirectory) and type(item.get("size")) is int and item["size"] >= 0 and COMMIT.fullmatch(str(item.get("sha", "")))]
             eligible = [item for item in supported if item["size"] <= self.max_file_bytes]
@@ -173,7 +236,7 @@ class GitHubSourceReader:
                     omitted += 1
                     continue
                 blob = self._json(base + "/git/blobs/" + item["sha"], token, deadline)
-                if blob.get("sha") != item["sha"] or blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
+                if not isinstance(blob, dict) or blob.get("sha") != item["sha"] or blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
                     raise AutofillError("source_invalid", "Repository returned invalid source data", 502)
                 raw = base64.b64decode("".join(blob["content"].split()), validate=True)
                 if len(raw) != item["size"] or len(raw) > self.max_file_bytes or hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() != item["sha"]:
@@ -190,11 +253,4 @@ class GitHubSourceReader:
                 total += len(raw)
             if not files:
                 raise AutofillError("source_empty", "No supported bounded source files were found in this revision", 422)
-            return {**revision.public(), "private": private, "files": files, "filesRead": len(files), "bytesRead": total, "truncated": bool(tree.get("truncated")) or omitted > 0, "coverage": "bounded static source selection", "eligibleFiles": len(supported), "omittedFiles": omitted}
-        except AutofillError:
-            raise
-        except urllib.error.HTTPError as exc:
-            code = "repository_unavailable" if exc.code in {401, 403, 404} else "source_upstream_error"
-            raise AutofillError(code, "Repository revision is unavailable to the configured source reader", 422 if exc.code == 404 else 503) from None
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            raise AutofillError("source_read_failed", "Repository source could not be read safely", 502) from None
+            return {**revision.public(), **authorization.cache_identity(), "files": files, "filesRead": len(files), "bytesRead": total, "truncated": bool(tree.get("truncated")) or omitted > 0, "coverage": "bounded static source selection", "eligibleFiles": len(supported), "omittedFiles": omitted}

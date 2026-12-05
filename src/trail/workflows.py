@@ -4,16 +4,22 @@ from __future__ import annotations
 
 from typing import Any
 import copy
+import math
 
 from .compiler import compile_graph
 from .metadata import ValidationError, json_data, variable
 from .registry import catalog, preset_catalog
+from .value_schema import SchemaError, check_port_schema, validate_schema_value
 
 RESERVED_PARAMETERS = {"identity", "jobId", "sliceId", "taskId"}
 
 
 def validate_value(value: Any, port: dict) -> None:
-    """Validate the declared JSON base type and multiplicity before Butler ingest."""
+    """Validate each declared value, including recursive JSON items and dtype."""
+    try:
+        check_port_schema(port)
+    except SchemaError as exc:
+        raise ValidationError(str(exc)) from exc
     if value is None and (port.get("nullable") is True or port["cardinality"] == "optional" or not port["required"]):
         return
     dtype = port["type"]
@@ -21,7 +27,7 @@ def validate_value(value: Any, port: dict) -> None:
         "any": lambda value: True,
         "string": lambda value: type(value) is str,
         "integer": lambda value: type(value) is int,
-        "number": lambda value: type(value) in (int, float),
+        "number": lambda value: type(value) is int or (type(value) is float and math.isfinite(value)),
         "boolean": lambda value: type(value) is bool,
         "array": lambda value: type(value) is list,
         "object": lambda value: type(value) is dict,
@@ -34,8 +40,19 @@ def validate_value(value: Any, port: dict) -> None:
     values = value if port["cardinality"] == "many" and type(value) is list else [value]
     if port["cardinality"] == "many" and type(value) is not list:
         raise ValidationError(f"External input {port['name']} requires an array of values")
-    if not all((item is None and port.get("nullable") is True) or validators[dtype](item) for item in values):
-        raise ValidationError(f"External input {port['name']} does not match its declared {dtype} type")
+    for index, item in enumerate(values):
+        if not ((item is None and port.get("nullable") is True) or validators[dtype](item)):
+            location = port["name"] + (f"[{index}]" if port["cardinality"] == "many" else "")
+            raise ValidationError(f"External input {location} does not match its declared {dtype} type")
+    if "nestedSchema" in port:
+        for index, item in enumerate(values):
+            if item is None and port.get("nullable") is True:
+                continue
+            location = f"{port['name']}" + (f"[{index}]" if port["cardinality"] == "many" else "")
+            try:
+                validate_schema_value(item, port["nestedSchema"], location)
+            except SchemaError as exc:
+                raise ValidationError(str(exc)) from exc
 
 
 def enrich_registered_output_schemas(pipeline: Any, entries: dict) -> Any:

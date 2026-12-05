@@ -1,9 +1,10 @@
-import {clone, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
+import {clone, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
 import {button, download, element, fixedPath, icon, requestJson} from "./ui.js";
 import {createMotion} from "./motion.js";
+import {arrayItemsError} from "./value-schema.js";
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -50,7 +51,7 @@ export function createTrailApp(doc = document, browser = window) {
     onAdd: addTool, onAddPath: (reference, adding) => select({...reference, addingPath: adding}), onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
     onNotice: message => {canvasNotice.textContent = message; canvasNotice.hidden = !message;}, typeLabel: displayType,
   });
-  const portEditor = createPortEditor($("port-editors"), {document: doc, getTypes: () => state.types, onChange: () => {state.definitionDirty = true; inline("definition-status", "Unapplied changes");}});
+  const portEditor = createPortEditor($("port-editors"), {document: doc, getTypes: () => state.types, onChange: definitionChanged});
   const monitor = createRunMonitor({document: doc, root: $("job-list"), status: $("status"), refresh: $("refresh"), jobsPath,
     request, isActive: () => state.view === "runs" && state.authenticated,
     onRender: motion.view,
@@ -65,6 +66,7 @@ export function createTrailApp(doc = document, browser = window) {
     $("generated-code").textContent = ""; $("generated-hash").textContent = "";
   }
   function commit(next, {positions = state.positions, outputPaths = state.outputPaths, record = true} = {}) {
+    const incomplete = graphArrayError(next); if (incomplete) throw new Error(incomplete);
     if (record) remember();
     state.graph = next; state.positions = positions; state.outputPaths = outputPaths.filter(from => next.tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output))); state.revision++;
     state.validation = null; state.compiling = false;
@@ -110,11 +112,12 @@ export function createTrailApp(doc = document, browser = window) {
     else label.textContent = validation.errors?.[0]?.message || "Graph needs attention";
     label.title = [...(validation.errors || []), ...(validation.warnings || [])].map(error => error.message).filter(Boolean).join("\n");
     label.dataset.valid = String(!!state.validation?.valid); label.dataset.runnable = String(!!state.validation?.runnable);
-    const canGenerate = !!apiPath && state.authenticated && !!state.validation?.valid && !state.validating && !state.compiling;
+    const canGenerate = !!apiPath && state.authenticated && !!state.validation?.valid && !graphArrayError(state.graph) && !state.validating && !state.compiling;
     for (const id of ["generate", "generate-from-wrappers"]) $(id).disabled = !canGenerate;
     $("run-open").disabled = !canGenerate || !state.validation?.runnable || state.submitting;
     $("undo").disabled = !history.length; $("redo").disabled = !future.length; $("arrange").disabled = !state.graph.tasks.length;
-    $("generate-task").disabled = !state.definition || !apiPath || !state.authenticated || state.compiling;
+    $("generate-task").disabled = !state.definition || !!definitionError() || !apiPath || !state.authenticated || state.compiling;
+    $("export-draft").disabled = !!graphArrayError(state.graph);
   }
   function scheduleValidation() {
     clearTimeout(validationTimer);
@@ -176,7 +179,7 @@ export function createTrailApp(doc = document, browser = window) {
     const selected = resolveOutput(source, reference), initial = outputReference(reference);
     const field = (text, input) => {const label = el("label", "", text); label.append(input); return label;};
     const path = el("textarea", "output-path-tokens"); path.rows = 2; path.spellcheck = false; path.maxLength = 65536; path.value = JSON.stringify(reference.path || []); path.setAttribute("aria-label", "Output path tokens");
-    let indexInput, indexParent, parentPath;
+    let indexInput, indexParent, parentPath, apply, status;
     if (reference.path?.length && typeof reference.path.at(-1) === "number") {
       parentPath = reference.path.slice(0, -1); indexParent = el("p", "item-index-parent", outputLabel({...reference, path: parentPath}));
       indexInput = el("input", "output-item-index"); indexInput.type = "number"; indexInput.min = "0"; indexInput.max = String(Number.MAX_SAFE_INTEGER); indexInput.step = "1"; indexInput.value = String(reference.path.at(-1)); indexInput.setAttribute("aria-label", "Item index");
@@ -190,8 +193,8 @@ export function createTrailApp(doc = document, browser = window) {
     const check = el("label", "check-label"); check.append(declare, el("span", "", "Declare type for an unknown path")); root.append(hint, check);
     const declaration = el("div", "path-declaration"), controls = {};
     const current = reference.projection || selected.port || {};
-    let declarationType = Object.fromEntries(["type", "semanticType", "mediaType"].filter(key => current[key]).map(key => [key, current[key]]));
-    const type = portEditor.createTypePicker(declarationType, next => {declarationType = next; for (const key of ["semanticType", "mediaType"]) controls[key].value = next[key] || "";}, "Projected data type");
+    let declarationType = Object.fromEntries(["type", "semanticType", "mediaType", "nestedSchema"].filter(key => current[key] !== undefined).map(key => [key, clone(current[key])]));
+    const type = portEditor.createTypePicker(declarationType, next => {declarationType = next; schema.value = next.nestedSchema ? JSON.stringify(next.nestedSchema) : ""; for (const key of ["semanticType", "mediaType"]) controls[key].value = next[key] || ""; updateHint();}, "Projected data type");
     declaration.append(field("Data type", type));
     const options = el("details", "path-options"); options.append(el("summary", "", "Field options"));
     const count = el("select"); count.setAttribute("aria-label", "Projected count");
@@ -204,6 +207,7 @@ export function createTrailApp(doc = document, browser = window) {
       const input = el("input"); input.value = current[key] || ""; input.maxLength = key === "units" ? 64 : 128; input.setAttribute("aria-label", "Projected " + label); options.append(field(label, input)); controls[key] = input;
     }
     const schema = el("textarea"); schema.rows = 2; schema.spellcheck = false; schema.maxLength = 65536; schema.value = current.nestedSchema ? JSON.stringify(current.nestedSchema) : ""; schema.setAttribute("aria-label", "Projected nested schema"); options.append(field("Nested schema (JSON, optional)", schema));
+    schema.addEventListener("input", () => {if (schema.value) declarationType.nestedSchema = schema.value; else delete declarationType.nestedSchema; type.refresh(declarationType); updateHint();});
     declaration.append(options); root.append(declaration);
     function updateHint(pathChanged = false, synchronizeIndex = true) {
       try {
@@ -218,10 +222,13 @@ export function createTrailApp(doc = document, browser = window) {
       }
       catch {hint.textContent = "Use a JSON array of exact keys and indexes.";}
       declaration.hidden = !declare.checked;
+      const incomplete = declare.checked ? arrayItemsError({...declarationType, nestedSchema: schema.value || undefined}) : "";
+      if (apply) apply.disabled = !!incomplete;
+      if (status) {status.textContent = incomplete; status.className = "inline-status path-editor-status" + (incomplete ? " error" : "");}
     }
     declare.addEventListener("change", () => updateHint()); path.addEventListener("input", () => updateHint(true)); updateHint();
-    const status = el("p", "inline-status path-editor-status"); status.setAttribute("role", "status");
-    const apply = btn(adding ? "Add path" : "Apply path", "check", "apply-output-path");
+    status = el("p", "inline-status path-editor-status"); status.setAttribute("role", "status");
+    apply = btn(adding ? "Add path" : "Apply path", "check", "apply-output-path"); updateHint();
     apply.addEventListener("click", () => {
       try {
         const next = {task: reference.task, output: reference.output, path: validateOutputPath(JSON.parse(path.value))};
@@ -231,6 +238,7 @@ export function createTrailApp(doc = document, browser = window) {
           next.projection = {...clone(declarationType), cardinality: count.value, required: controls.required.checked, nullable: controls.nullable.checked};
           for (const key of ["units", "semanticType", "mediaType"]) {if (controls[key].value) next.projection[key] = controls[key].value; else delete next.projection[key];}
           if (schema.value.trim()) next.projection.nestedSchema = JSON.parse(schema.value);
+          else delete next.projection.nestedSchema;
         }
         const normalized = outputReference(next), key = outputKey(normalized), previousKey = outputKey(initial);
         const outputPaths = state.outputPaths.filter(from => outputKey(from) !== key && (adding || outputKey(from) !== previousKey));
@@ -297,10 +305,10 @@ export function createTrailApp(doc = document, browser = window) {
     });
     nameLabel.append(name); root.append(nameLabel, el("p", "inspector-adapter", task.adapter === "unbound" ? "Runtime adapter not installed" : task.adapter));
     if (task.description) root.append(el("p", "inspector-description", task.description));
-    if (task.inputs.length) {root.append(el("h3", "", "Inputs")); for (const port of task.inputs) root.append(bindingSelect(task, port));}
+    if (task.inputs.length) {const title = el("h3", "port-heading"); title.append(icon("input", doc), el("span", "", "Inputs")); root.append(title); for (const port of task.inputs) root.append(bindingSelect(task, port));}
     else root.append(el("p", "inspector-description", "Source tool · no upstream inputs"));
     if (task.outputs.length) {
-      root.append(el("h3", "", "Outputs"));
+      const title = el("h3", "port-heading"); title.append(icon("output", doc), el("span", "", "Outputs")); root.append(title);
       for (const port of task.outputs) {
         const row = el("div", "binding-label"); row.append(el("span", "muted", port.name), el("small", "", displayType(port)));
         const explore = btn("Fields", "chevron", "ghost"); explore.setAttribute("aria-label", `Explore fields of ${task.id}.${port.name}`); explore.addEventListener("click", () => canvas.revealOutput({task: task.id, output: port.name})); row.append(explore); root.append(row);
@@ -343,8 +351,10 @@ export function createTrailApp(doc = document, browser = window) {
     for (const adapter of state.adapters) {const option = el("option", "", adapter.label || adapter.id); option.value = adapter.id; $("definition-adapter").append(option);}
     if (!state.adapters.some(adapter => adapter.id === state.definition.adapter)) {const option = el("option", "", "No installed runtime binding"); option.value = state.definition.adapter; $("definition-adapter").append(option);}
     $("definition-adapter").value = state.definition.adapter;
-    portEditor.render(state.definition); inline("definition-status", state.definitionDirty ? "Unapplied changes" : ""); updateControls();
+    portEditor.render(state.definition); const error = definitionError(); $("apply-definition").disabled = !!error; inline("definition-status", error || (state.definitionDirty ? "Unapplied changes" : ""), !!error); updateControls();
   }
+  function definitionError() {if (!state.definition) return ""; try {portEditor.validate(); return "";} catch (error) {return error.message;}}
+  function definitionChanged() {state.definitionDirty = true; const error = definitionError(); $("apply-definition").disabled = !!error; inline("definition-status", error || "Unapplied changes", !!error); updateControls();}
   function openWrapper(id) {switchView("wrappers"); loadDefinition(id); $("definition-name").focus({preventScroll: true});}
   function applyDefinition() {
     if (!state.definition) return false;
@@ -369,6 +379,7 @@ export function createTrailApp(doc = document, browser = window) {
   function showGeneratedFile() {$("generated-code").textContent = state.files[Number($("generated-file").value) || 0]?.content || "";}
   async function generate(single = false) {
     if (state.compiling || !apiPath || !state.authenticated) return;
+    const incomplete = graphArrayError(state.graph); if (incomplete) {status(incomplete, true); return;}
     if (single && !applyDefinition()) return;
     if (!single && (!state.validation?.valid || state.validating)) return;
     const operation = compilationRequest.begin(), revision = state.revision, owner = state.ownerEpoch;
@@ -566,11 +577,11 @@ export function createTrailApp(doc = document, browser = window) {
     catch (error) {if (owner === state.ownerEpoch) status(error instanceof SyntaxError ? "Choose a valid pipeline JSON file." : error.message, true);}
     finally {$("draft-file").value = "";}
   });
-  $("export-draft").addEventListener("click", () => download((state.graph.id || "pipeline") + ".json", JSON.stringify({...graphRequest(state.graph), layout: {nodes: state.positions, outputPaths: state.outputPaths}}, null, 2) + "\n", "application/json"));
+  $("export-draft").addEventListener("click", () => {try {download((state.graph.id || "pipeline") + ".json", JSON.stringify({...graphRequest(state.graph), layout: {nodes: state.positions, outputPaths: state.outputPaths}}, null, 2) + "\n", "application/json");} catch (error) {status(error.message, true);}});
   $("generate").addEventListener("click", () => generate()); $("generate-from-wrappers").addEventListener("click", () => generate()); $("generate-task").addEventListener("click", () => generate(true));
   $("back-to-canvas").addEventListener("click", () => switchView("canvas")); $("wrapper-tool").addEventListener("change", () => loadDefinition($("wrapper-tool").value));
   $("apply-definition").addEventListener("click", applyDefinition); $("definition-form").addEventListener("submit", event => {event.preventDefault(); applyDefinition();});
-  for (const [id, field] of [["definition-name", "id"], ["definition-description", "description"], ["definition-adapter", "adapter"]]) $(id).addEventListener("input", () => {if (!state.definition) return; state.definition[field] = $(id).value; state.definitionDirty = true; inline("definition-status", "Unapplied changes");});
+  for (const [id, field] of [["definition-name", "id"], ["definition-description", "description"], ["definition-adapter", "adapter"]]) $(id).addEventListener("input", () => {if (!state.definition) return; state.definition[field] = $(id).value; definitionChanged();});
   $("generated-file").addEventListener("change", showGeneratedFile); $("download-generated").addEventListener("click", () => {const file = state.files[Number($("generated-file").value) || 0]; if (file) download(file.name, file.content, file.type);});
   $("run-open").addEventListener("click", openRun); $("run-close").addEventListener("click", () => $("run-dialog").close()); $("run-mode").addEventListener("change", runMode); $("run-form").addEventListener("submit", submitRun);
   $("run-bulk-template").addEventListener("click", () => {try {$("run-bulk-json").value = JSON.stringify(validateSlices(state.graph, [singleSlice()]), null, 2); $("run-mode").value = "bulk"; runMode(); inline("run-status");} catch (error) {inline("run-status", error.message, true);}});

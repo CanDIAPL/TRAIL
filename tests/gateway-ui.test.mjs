@@ -7,6 +7,7 @@ import {requestJson} from '../src/trail/static/ui.js';
 import {fixtureDocument, fixtureRuntime} from './trail-dom-fixture.mjs';
 import './trail-graph-cases.mjs';
 import './trail-output-cases.mjs';
+import './trail-array-cases.mjs';
 
 const source = readFileSync(new URL('../src/trail/static/index.html', import.meta.url), 'utf8');
 const html = source.replaceAll('__BASE__','/launch/trail').replaceAll('__API_PATH__','/api/pipeline-builder').replaceAll('__JOBS_PATH__','/api/pipeline-builder/jobs').replaceAll('__SESSION_PATH__','').replaceAll('__OUTPUT_PATH__','/workspace').replaceAll('__NAVIGATION__','<a href="/tools">All tools</a>');
@@ -65,8 +66,8 @@ test('port types are searchable and selecting a new type updates the draft witho
   try{
     createTrailApp(runtime.doc,runtime.browser);await runtime.settle();runtime.doc.querySelector('.palette-tool button').click();runtime.doc.getElementById('tab-wrappers').click();
     runtime.doc.querySelector('.type-picker-toggle').click();const search=runtime.doc.querySelector('.type-menu input');search.value='Text';search.dispatch('input');
-    const choices=runtime.doc.querySelectorAll('.type-option');assert.equal(choices.length,1);assert.match(choices[0].textContent,/Text/);choices[0].click();runtime.doc.getElementById('apply-definition').click();
-    assert.match(runtime.doc.querySelector('.port-type').textContent,/Text/);assert.equal(calls.filter(call=>call.url.endsWith('/jobs')).length,0);
+    const choices=runtime.doc.querySelectorAll('.type-option');assert.equal(choices.length,1);assert.match(choices[0].textContent,/String/);choices[0].click();runtime.doc.getElementById('apply-definition').click();
+    assert.match(runtime.doc.querySelector('.port-type').textContent,/String/);assert.equal(calls.filter(call=>call.url.endsWith('/jobs')).length,0);
   }finally{runtime.restore();}
 });
 

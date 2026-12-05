@@ -26,7 +26,8 @@ test('primitive widening is directional and consumes server-provided acceptance 
   assert.equal(compatiblePorts(port('a','integer'),port('b','number')).compatible,true);
   assert.equal(compatiblePorts(port('a','number'),port('b','integer')).compatible,false);
   assert.equal(compatiblePorts(port('a','object'),port('b','json'),baseTypes).compatible,true);
-  assert.equal(compatiblePorts(port('a','argv'),port('b','array'),baseTypes).compatible,true);
+  assert.equal(compatiblePorts(port('a','argv'),port('b','array',{nestedSchema:{type:'array',items:{type:'string'}}}),baseTypes).compatible,true);
+  assert.equal(compatiblePorts(port('a','argv'),port('b','array'),baseTypes).compatible,false);
   assert.equal(compatiblePorts(port('a','any'),port('b','json'),baseTypes).compatible,false);
 });
 test('narrow astronomy constraints require a guarantee, including media, units and nested schema', () => {

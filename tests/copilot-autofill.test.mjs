@@ -32,6 +32,10 @@ test("official helper uses explicit account and an empty, tool-less isolated ses
   assert.equal(session.skipCustomInstructions,true); assert.equal(session.customAgentsLocalOnly,true);
   assert.equal(session.memory.enabled,false); assert.equal(session.infiniteSessions.enabled,false);
   assert.equal(session.reasoningEffort,"none"); assert.equal(session.reasoningSummary,"none");
+  assert.match(session.systemMessage.content,/context\.portNames\.pattern/);
+  assert.match(session.systemMessage.content,/original argument\/flag spelling/);
+  assert.match(session.systemMessage.content,/numberedContent with original 1-based line numbers/);
+  assert.match(session.systemMessage.content,/Never estimate or renumber lines/);
   assert.equal((await session.onPermissionRequest({kind:"shell"})).kind,"reject");
   const send = calls.find(([kind]) => kind === "send");
   assert.deepEqual(JSON.parse(send[1].prompt),request.context); assert.equal(send[2],60000);
@@ -70,6 +74,18 @@ test("missing response effort is recorded as unobserved rather than claimed", as
   const {CopilotClient} = fixture({reported:null});
   const result = await runCopilot(request,{CopilotClient,token:"fixture",directory:"/owned/empty"});
   assert.equal(result.observation.responseReasoningEffort,null);
+});
+
+test("invalid model response reports fixed reason without echoing response contents", async () => {
+  for (const [content,category] of [[null,"response_missing"],["Bearer private-source-secret","response_invalid_json"],["x".repeat(131073),"response_too_large"]]) {
+    const {CopilotClient,calls} = fixture({content});
+    await assert.rejects(runCopilot(request,{CopilotClient,token:"fixture",directory:"/owned/empty"}),error=>{
+      assert.equal(error.code,"suggestion_invalid"); assert.equal(error.phase,"response"); assert.equal(error.category,category);
+      assert.ok(!JSON.stringify(error).includes("private-source-secret"));
+      assert.ok(!error.message.includes("private-source-secret")); return true;
+    });
+    assert.deepEqual(calls.slice(-4).map(call=>call[0]),["abort","disconnect","delete","stop"]);
+  }
 });
 
 test("SDK phase failures expose only fixed categories and still clean owned sessions", async () => {

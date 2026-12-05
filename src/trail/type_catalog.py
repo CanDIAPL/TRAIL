@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import copy
 
+from .value_schema import ArrayItemsRequired, JSON_TYPE_UNION, SchemaError, check_port_schema, port_schema, schema_compatibility_error
+
 
 BASE_TYPES = {
-    "string": {"label": "Text", "accepts": ["string"]},
+    "string": {"label": "String", "accepts": ["string"]},
     "integer": {"label": "Integer", "accepts": ["integer"]},
     "number": {"label": "Number", "accepts": ["integer", "number"]},
     "boolean": {"label": "Boolean", "accepts": ["boolean"]},
     "object": {"label": "Object", "accepts": ["object"]},
-    "array": {"label": "Array", "accepts": ["array", "argv"]},
+    "array": {"label": "Array…", "accepts": ["array", "argv"]},
     "argv": {"label": "Argument list", "accepts": ["argv"]},
     "file": {"label": "File", "accepts": ["file"]},
     "directory": {"label": "Directory", "accepts": ["directory"]},
     "table": {"label": "Table", "accepts": ["table"]},
     "json": {"label": "JSON value", "accepts": ["string", "integer", "number", "boolean", "object", "array", "argv", "file", "directory", "table", "json"]},
-    "any": {"label": "Any / unspecified", "accepts": ["string", "integer", "number", "boolean", "object", "array", "argv", "file", "directory", "table", "json", "any"]},
+    "any": {"label": "Any", "accepts": ["string", "integer", "number", "boolean", "object", "array", "argv", "file", "directory", "table", "json", "any"]},
 }
 SEMANTIC_TYPES = {
     "image": "Image", "cube": "Image cube", "spectrum": "Spectrum",
@@ -35,11 +37,15 @@ def _preset(id_, label, category, base, semantic=None, media=None):
         port["semanticType"] = semantic
     if media:
         port["mediaType"] = media
-    return {"id": id_, "label": label, "category": category, "baseType": base, "port": port}
+    return {"id": id_, "label": label, "category": category, "baseType": base, "port": port,
+            **({"requiresItems": True} if base == "array" else {})}
 
 
 TYPE_PRESETS = [
     *[_preset(name, item["label"], "General", name) for name, item in BASE_TYPES.items()],
+    *[{"id": dtype, "label": label, "category": "General", "baseType": "number",
+       "port": {"type": "number", "nestedSchema": {"type": "number", "x-trail": {"dtype": dtype}}}}
+      for dtype, label in (("float32", "Float32"), ("float64", "Float64"))],
     _preset("fits_image", "FITS image", "Astronomy", "file", "image", "application/fits"),
     _preset("fits_cube", "FITS cube", "Astronomy", "file", "cube", "application/fits"),
     _preset("fits_spectrum", "FITS spectrum", "Astronomy", "file", "spectrum", "application/fits"),
@@ -70,7 +76,11 @@ def public_types() -> dict:
         "baseTypes": [{"id": name, **value} for name, value in BASE_TYPES.items()],
         "semanticTypes": [{"id": name, "label": label} for name, label in SEMANTIC_TYPES.items()],
         "cardinalities": ["one", "optional", "many", "unknown"],
-        "rules": {"direction": "output-to-input", "constraints": ["semanticType", "mediaType", "units", "nestedSchema", "nullable"], "implicitConversions": False},
+        "rules": {"direction": "output-to-input", "constraints": ["semanticType", "mediaType", "units", "nestedSchema", "nullable"], "implicitConversions": False,
+                  "arrayItems": "nestedSchema.items", "arrayCardinality": "independent-outer-multiplicity",
+                  "numericDtypes": ["float32", "float64"], "precisionScope": "parsed-json-values",
+                  "arrayItemsRequired": True,
+                  "explicitJsonItems": {"type": JSON_TYPE_UNION, "x-trail": {"type": "json"}}},
     })
 
 
@@ -79,6 +89,13 @@ def compatibility_errors(output: dict, input_: dict) -> list[dict]:
     errors = []
     def issue(code, message):
         errors.append({"code": code, "message": message})
+    for port in (output, input_):
+        try:
+            check_port_schema(port)
+        except SchemaError as exc:
+            issue("array_items_required" if isinstance(exc, ArrayItemsRequired) else "schema_invalid", str(exc))
+    if errors:
+        return errors
     if output["type"] not in BASE_TYPES[input_["type"]]["accepts"]:
         issue("type_mismatch", "Connected ports must have compatible types")
     if output.get("nullable") and not input_.get("nullable") and input_["type"] not in {"json", "any"}:
@@ -90,8 +107,12 @@ def compatibility_errors(output: dict, input_: dict) -> list[dict]:
         issue("cardinality_mismatch", "Connected ports must have compatible cardinality")
     if (source_count == "optional" or not output["required"]) and input_["required"] and target_count != "optional":
         issue("optional_output", "Optional outputs cannot satisfy required inputs")
-    labels = {"semanticType": "astronomy data types", "mediaType": "file formats", "units": "units", "nestedSchema": "nested schemas"}
+    labels = {"semanticType": "astronomy data types", "mediaType": "file formats", "units": "units"}
     for field, label in labels.items():
         if input_.get(field) and output.get(field) != input_[field]:
             issue(field + "_mismatch", "Connected ports must have matching " + label)
+    if input_.get("nestedSchema"):
+        mismatch = schema_compatibility_error(port_schema(output), port_schema(input_))
+        if mismatch:
+            issue("nestedSchema_mismatch", "Connected ports have incompatible nested schemas: " + mismatch)
     return errors

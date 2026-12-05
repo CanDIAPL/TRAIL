@@ -1,4 +1,5 @@
 /* Data-only graph editing. View coordinates never enter compiler or run requests. */
+import {arrayItemsError, compatibleSchemasForPorts, explicitJsonType, portSchema, schemaValueMatches, validSchema, validPortSchema} from "./value-schema.js";
 export const LIMITS = Object.freeze({tasks: 16, connections: 64, ports: 32});
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const reserved = new Set("False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self config config_json log metadata connections run runQuantum ConfigClass init inputs outputs json pexConfig pipeBase cT dispatch parameters values unwrap_value wrap_value prepare_inputs dispatch_bound".split(" "));
@@ -30,6 +31,9 @@ export function projectionDeclaration(value) {
   if (own(value, "units") && (value.units.length > 64 || /[\u0000-\u001f]/.test(value.units))) throw selectorError("projection_invalid", "Projected units must be a short text label.");
   if (own(value, "mediaType") && !/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(value.mediaType)) throw selectorError("projection_invalid", "Choose a valid lowercase file format (MIME). ");
   if (own(value, "nestedSchema") && (!value.nestedSchema || typeof value.nestedSchema !== "object" || Array.isArray(value.nestedSchema))) throw selectorError("projection_invalid", "A projected schema must be a JSON object.");
+  const incomplete = arrayItemsError(value);
+  if (incomplete) throw selectorError("array_items_required", incomplete);
+  if (!validPortSchema(value)) throw selectorError("projection_invalid", "The projected item schema or numeric precision is invalid.");
   validateJsonData(value);
   return clone(value);
 }
@@ -52,7 +56,7 @@ export function outputReference(from) {
 
 const schemaObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 function schemaType(schema) {
-  if (!schemaObject(schema) || own(schema, "$ref") || ["oneOf", "anyOf", "allOf", "not", "if", "then", "else"].some(key => own(schema, key))) return null;
+  if (!schemaObject(schema) || own(schema, "$ref") || own(schema, "$dynamicRef") || ["oneOf", "anyOf", "allOf", "not", "if", "then", "else"].some(key => own(schema, key))) return null;
   let type = schema.type, nullable = schema.nullable === true;
   if (Array.isArray(type)) {
     const others = type.filter(value => value !== "null");
@@ -89,17 +93,19 @@ function selectedSchema(port, path) {
     } else throw selectorError("path_type", "This value has no nested fields.");
   }
   const kind = schemaType(schema);
+  const wildcard = explicitJsonType(schema);
+  if (wildcard) return {known: true, schema, type: wildcard, nullable: true, wildcard: true};
   return kind ? {known: true, schema, ...kind} : {known: false};
 }
 function inferredProjection(selected) {
   const value = {type: selected.type === "null" ? "json" : selected.type, cardinality: "one", required: true, nullable: selected.nullable};
   const annotation = own(selected.schema, "x-trail") ? selected.schema["x-trail"] : {};
-  const allowed = ["type", "nullable", "units", "semanticType", "mediaType"];
+  const allowed = ["type", "nullable", "units", "semanticType", "mediaType", "dtype"];
   if (!schemaObject(annotation) || Object.keys(annotation).some(key => !allowed.includes(key))) throw selectorError("projection_invalid", "The field schema has an invalid type annotation.");
   const type = own(annotation, "type") ? annotation.type : value.type;
   const representations = {file: ["string", "object"], directory: ["string", "object"], table: ["object", "array"], argv: ["array"], number: ["integer", "number"], json: ["object", "array", "string", "number", "integer", "boolean", "null"], any: ["object", "array", "string", "number", "integer", "boolean", "null"]};
-  if (!projectionTypes.has(type) || !(representations[type] || [type]).includes(selected.type) || annotation.nullable === false && selected.nullable) throw selectorError("projection_invalid", "The field type annotation conflicts with its JSON value.");
-  Object.assign(value, annotation);
+  if (!projectionTypes.has(type) || !selected.wildcard && !(representations[type] || [type]).includes(selected.type) || annotation.nullable === false && selected.nullable) throw selectorError("projection_invalid", "The field type annotation conflicts with its JSON value.");
+  Object.assign(value, Object.fromEntries(Object.entries(annotation).filter(([key]) => key !== "dtype")));
   for (const key of ["units", "semanticType", "mediaType"]) if (own(selected.schema, key)) value[key] = selected.schema[key];
   value.nestedSchema = clone(selected.schema);
   return projectionDeclaration(value);
@@ -132,7 +138,7 @@ export function resolveOutput(port, from = {}) {
 export function outputChildren(port, path = []) {
   try {
     const selected = selectedSchema(port, outputPath(path));
-    if (!selected.known) return {children: [], kind: "unknown", canAdd: true};
+    if (!selected.known || selected.wildcard) return {children: [], kind: "unknown", canAdd: true};
     if (selected.type === "object") return {
       kind: "object", canAdd: selected.schema.additionalProperties !== false,
       children: Object.keys(schemaObject(selected.schema.properties) ? selected.schema.properties : {}).map(key => ({path: [...path, key], token: key})),
@@ -215,6 +221,11 @@ export function removeTask(graph, id) {
 
 /** A new wire replaces the single binding for that input, even when incompatible. */
 export function connect(graph, from, to) {
+  const source = graph.tasks.find(task => task.id === from.task)?.outputs.find(port => port.name === from.output);
+  const destination = graph.tasks.find(task => task.id === to.task)?.inputs.find(port => port.name === to.input);
+  const selected = resolveOutput(source, from);
+  for (const port of [source, selected.port, destination].filter(Boolean)) {const issue = arrayItemsError(port); if (issue) throw new Error(issue);}
+  if (selected.errors.some(error => error.code === "array_items_required")) throw new Error("Choose array item type.");
   const existing = graph.connections.filter(edge => edge.to.task !== to.task || edge.to.input !== to.input);
   if (existing.length >= LIMITS.connections) throw new Error("A pipeline supports up to 64 connections.");
   return {...graph,
@@ -266,7 +277,7 @@ export function compatiblePorts(output, input, baseTypes = []) {
     if (input[field] && output[field] !== input[field]) errors.push(problem(code, message));
   }
   if (output.nullable === true && !["json", "any"].includes(input.type) && input.nullable !== true) errors.push(problem("nullable_mismatch", "Input does not accept null"));
-  if (!schemaCompatible(output.nestedSchema, input.nestedSchema)) errors.push(problem("nestedSchema_mismatch", "Different schemas"));
+  if (!compatibleSchemasForPorts(output, input)) errors.push(problem("nestedSchema_mismatch", "Incompatible array items or schemas"));
   return {compatible: !errors.length, errors};
 }
 
@@ -301,6 +312,10 @@ export function localValidation(graph, baseTypes = []) {
   for (const task of graph.tasks) {
     if (!validIdentifier(task.id)) errors.push(problem("task_id", "Choose a valid tool name.", {task: task.id}));
     if (!task.outputs.length) errors.push(problem("output_required", "Add an output.", {task: task.id}));
+    for (const port of [...task.inputs, ...task.outputs]) {
+      const incomplete = arrayItemsError(port);
+      if (incomplete) errors.push(problem("array_items_required", `${task.id}.${port.name}: ${incomplete}`, {task: task.id, port: port.name}));
+    }
     for (const input of task.inputs) {
       const key = portKey(task.id, input.name);
       if (input.required !== false && input.cardinality !== "optional" && !incoming.has(key) && !external.has(key)) errors.push(problem("missing_input", `${task.id}.${input.name} needs a connection or run input.`, {task: task.id, port: input.name}));
@@ -310,7 +325,18 @@ export function localValidation(graph, baseTypes = []) {
 }
 
 export function graphRequest(graph) {
+  const incomplete = graphArrayError(graph); if (incomplete) throw new Error(incomplete);
   return {schemaVersion: 1, pipeline: clone(graph)};
+}
+
+export function graphArrayError(graph) {
+  for (const task of graph.tasks) for (const port of [...task.inputs, ...task.outputs]) {
+    const issue = arrayItemsError(port); if (issue) return `${task.id}.${port.name}: ${issue}`;
+  }
+  for (const edge of graph.connections) if (edge.from.projection) {
+    const issue = arrayItemsError(edge.from.projection); if (issue) return `${outputLabel(edge.from)}: ${issue}`;
+  }
+  return "";
 }
 
 export function importDraft(value) {
@@ -356,7 +382,9 @@ export function importDraft(value) {
     if (!validIdentifier(from?.task) || !validIdentifier(from?.output)) throw new Error("An explored output path has an invalid port reference.");
     return outputReference(from);
   }).filter(from => from.path?.length && tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output)));
-  return {graph: {id: pipeline.id, description: String(pipeline.description || "").slice(0, 2048), tasks, connections, externalInputs}, positions, outputPaths};
+  const graph = {id: pipeline.id, description: String(pipeline.description || "").slice(0, 2048), tasks, connections, externalInputs};
+  const incomplete = graphArrayError(graph); if (incomplete) throw new Error(incomplete);
+  return {graph, positions, outputPaths};
 }
 
 export function inputValue(raw, port) {
@@ -380,6 +408,7 @@ export function inputValue(raw, port) {
 }
 
 export function inputMatches(value, port) {
+  if (!validPortSchema(port)) return false;
   if (value === null && (port.nullable === true || port.required === false || port.cardinality === "optional")) return true;
   const matches = item => {
     if (item === null && port.nullable === true) return true;
@@ -394,7 +423,13 @@ export function inputMatches(value, port) {
     if (port.type === "object") return item !== null && typeof item === "object" && !Array.isArray(item);
     return typeof item === port.type;
   };
-  return port.cardinality === "many" ? Array.isArray(value) && value.every(matches) : matches(value);
+  const checked = item => {
+    if (!matches(item)) return false;
+    if (item === null && port.nullable === true) return true;
+    if (!port.nestedSchema) return true;
+    try {const schema = portSchema(port); return validSchema(schema) && schemaValueMatches(item, schema);} catch {return false;}
+  };
+  return port.cardinality === "many" ? Array.isArray(value) && value.every(checked) : checked(value);
 }
 
 export function validateSlices(graph, slices) {

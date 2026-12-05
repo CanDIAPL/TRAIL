@@ -125,7 +125,16 @@ class CopilotProvider:
             messages = {"model_unavailable": "The requested model is not enabled for this Copilot account", "effort_unavailable": "The requested reasoning effort is not advertised for this Copilot model", "effort_mismatch": "Copilot reported a different reasoning effort", "suggestion_invalid": "Copilot returned invalid suggestion JSON", "provider_timeout": "Copilot exceeded its operation timeout"}
             code = value.get("code") if isinstance(value, dict) else None
             code = code if code in messages else "provider_failed"
-            raise AutofillError(code, messages.get(code, "Copilot could not complete this analysis"), 502)
+            phases = {"input", "runtime", "sdkImport", "client", "start", "models", "createSession", "send", "response"}
+            categories = {"sdk_failure", "controlled_failure", "filesystem_permission", "missing_file_or_executable", "network", "runtime_environment", "authentication", "sdk_runtime", "configuration_or_protocol", "timeout", "response_missing", "response_too_large", "response_invalid_json"}
+            phase = value.get("phase") if isinstance(value, dict) else None
+            category = value.get("category") if isinstance(value, dict) else None
+            diagnostic = {"stage": "helper", "phase": phase if isinstance(phase, str) and phase in phases else "runtime",
+                          "category": category if isinstance(category, str) and category in categories else "sdk_failure"}
+            message = messages.get(code, "Copilot could not complete this analysis")
+            error = AutofillError(code, message + f" ({diagnostic['category']} at {diagnostic['phase']})", 502)
+            error.diagnostic = diagnostic
+            raise error
         return value
 
     async def suggest(self, context):

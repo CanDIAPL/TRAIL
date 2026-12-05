@@ -339,7 +339,7 @@ test('a deferred validation updates diagnostics without erasing uncommitted path
       complete(response({valid: false, runnable: false, connections: selection === 'edge' ? [{index: 0, compatible: false, errors: [{code: 'type_mismatch', message: 'Provider validation changed'}]}] : [], errors: [], warnings: []}));
       await runtime.settle(); runtime.paint();
       assert.equal(labelled(runtime, 'Output path tokens'), path); assert.equal(path.value, '["provenance","rows",0,"payload"]');
-      assert.equal(labelled(runtime, 'Projected data type'), type); assert.match(type.textContent, /Json/); assert.equal(count.value, 'many'); assert.equal(nullable.checked, true); assert.equal(runtime.doc.activeElement, path);
+      assert.equal(labelled(runtime, 'Projected data type'), type); assert.match(type.textContent, /JSON/); assert.equal(count.value, 'many'); assert.equal(nullable.checked, true); assert.equal(runtime.doc.activeElement, path);
       if (selection === 'edge') assert.match(runtime.doc.querySelector('.connection-feedback').textContent, /Incompatible types/);
       runtime.doc.querySelector('.apply-output-path').click(); const saved = await exportDraft(runtime);
       assert.deepEqual(saved.layout.outputPaths[0].path, ['provenance', 'rows', 0, 'payload']); assert.equal(saved.layout.outputPaths[0].projection.nullable, true); assert.equal(saved.layout.outputPaths[0].projection.type, 'json');

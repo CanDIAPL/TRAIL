@@ -1,0 +1,1008 @@
+{
+  "schemaVersion": 1,
+  "ports": {
+    "bare": {
+      "type": "array"
+    },
+    "integer": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        }
+      }
+    },
+    "string": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "number": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        }
+      }
+    },
+    "boolean": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "boolean"
+        }
+      }
+    },
+    "float32": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "x-trail": {
+            "dtype": "float32"
+          }
+        }
+      }
+    },
+    "float64": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "number",
+          "x-trail": {
+            "dtype": "float64"
+          }
+        }
+      }
+    },
+    "nullableInteger": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "unknown": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {}
+      }
+    },
+    "manyInteger": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        }
+      },
+      "cardinality": "many"
+    },
+    "nested32": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "x-trail": {
+              "dtype": "float32"
+            }
+          }
+        }
+      }
+    },
+    "nested64": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "x-trail": {
+              "dtype": "float64"
+            }
+          }
+        }
+      }
+    },
+    "argv": {
+      "type": "argv"
+    },
+    "tupleInteger": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "integer"
+          }
+        ],
+        "items": false
+      }
+    },
+    "tupleString": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          }
+        ],
+        "items": false
+      }
+    },
+    "union": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": [
+            "number",
+            "string"
+          ]
+        }
+      }
+    },
+    "ref": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "$ref": "https://example.invalid/value"
+        }
+      }
+    },
+    "object": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      }
+    },
+    "differentObject": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ]
+        }
+      }
+    },
+    "json": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": [
+            "null",
+            "boolean",
+            "integer",
+            "number",
+            "string",
+            "object",
+            "array"
+          ],
+          "x-trail": {
+            "type": "json"
+          }
+        }
+      }
+    },
+    "any": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": [
+            "null",
+            "boolean",
+            "integer",
+            "number",
+            "string",
+            "object",
+            "array"
+          ],
+          "x-trail": {
+            "type": "any"
+          }
+        }
+      }
+    },
+    "nestedBare": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "array"
+        }
+      }
+    },
+    "trueItems": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": true
+      }
+    },
+    "emptyTuple": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "prefixItems": [],
+        "items": false
+      }
+    }
+  },
+  "compatibility": [
+    {
+      "label": "bare -> bare",
+      "source": "bare",
+      "target": "bare",
+      "valid": false
+    },
+    {
+      "label": "integer -> bare",
+      "source": "integer",
+      "target": "bare",
+      "valid": false
+    },
+    {
+      "label": "bare -> integer",
+      "source": "bare",
+      "target": "integer",
+      "valid": false
+    },
+    {
+      "label": "unknown -> integer",
+      "source": "unknown",
+      "target": "integer",
+      "valid": false
+    },
+    {
+      "label": "integer -> unknown",
+      "source": "integer",
+      "target": "unknown",
+      "valid": false
+    },
+    {
+      "label": "integer -> string",
+      "source": "integer",
+      "target": "string",
+      "valid": false
+    },
+    {
+      "label": "integer -> number",
+      "source": "integer",
+      "target": "number",
+      "valid": true
+    },
+    {
+      "label": "number -> integer",
+      "source": "number",
+      "target": "integer",
+      "valid": false
+    },
+    {
+      "label": "float32 -> float64",
+      "source": "float32",
+      "target": "float64",
+      "valid": true
+    },
+    {
+      "label": "float64 -> float32",
+      "source": "float64",
+      "target": "float32",
+      "valid": false
+    },
+    {
+      "label": "number -> float64",
+      "source": "number",
+      "target": "float64",
+      "valid": false
+    },
+    {
+      "label": "integer -> float64",
+      "source": "integer",
+      "target": "float64",
+      "valid": false
+    },
+    {
+      "label": "float64 -> number",
+      "source": "float64",
+      "target": "number",
+      "valid": true
+    },
+    {
+      "label": "nested32 -> nested64",
+      "source": "nested32",
+      "target": "nested64",
+      "valid": true
+    },
+    {
+      "label": "nested64 -> nested32",
+      "source": "nested64",
+      "target": "nested32",
+      "valid": false
+    },
+    {
+      "label": "nested64 -> float64",
+      "source": "nested64",
+      "target": "float64",
+      "valid": false
+    },
+    {
+      "label": "nullableInteger -> integer",
+      "source": "nullableInteger",
+      "target": "integer",
+      "valid": false
+    },
+    {
+      "label": "integer -> nullableInteger",
+      "source": "integer",
+      "target": "nullableInteger",
+      "valid": true
+    },
+    {
+      "label": "nullableInteger -> nullableInteger",
+      "source": "nullableInteger",
+      "target": "nullableInteger",
+      "valid": true
+    },
+    {
+      "label": "integer -> manyInteger",
+      "source": "integer",
+      "target": "manyInteger",
+      "valid": false
+    },
+    {
+      "label": "manyInteger -> integer",
+      "source": "manyInteger",
+      "target": "integer",
+      "valid": false
+    },
+    {
+      "label": "manyInteger -> manyInteger",
+      "source": "manyInteger",
+      "target": "manyInteger",
+      "valid": true
+    },
+    {
+      "label": "argv -> string",
+      "source": "argv",
+      "target": "string",
+      "valid": true
+    },
+    {
+      "label": "string -> argv",
+      "source": "string",
+      "target": "argv",
+      "valid": false
+    },
+    {
+      "label": "tupleInteger -> integer",
+      "source": "tupleInteger",
+      "target": "integer",
+      "valid": false
+    },
+    {
+      "label": "tupleInteger -> tupleInteger",
+      "source": "tupleInteger",
+      "target": "tupleInteger",
+      "valid": true
+    },
+    {
+      "label": "tupleInteger -> tupleString",
+      "source": "tupleInteger",
+      "target": "tupleString",
+      "valid": false
+    },
+    {
+      "label": "union -> number",
+      "source": "union",
+      "target": "number",
+      "valid": false
+    },
+    {
+      "label": "union -> union",
+      "source": "union",
+      "target": "union",
+      "valid": true
+    },
+    {
+      "label": "ref -> number",
+      "source": "ref",
+      "target": "number",
+      "valid": false
+    },
+    {
+      "label": "ref -> ref",
+      "source": "ref",
+      "target": "ref",
+      "valid": false
+    },
+    {
+      "label": "object -> object",
+      "source": "object",
+      "target": "object",
+      "valid": true
+    },
+    {
+      "label": "object -> differentObject",
+      "source": "object",
+      "target": "differentObject",
+      "valid": false
+    },
+    {
+      "label": "integer -> json",
+      "source": "integer",
+      "target": "json",
+      "valid": true
+    },
+    {
+      "label": "integer -> any",
+      "source": "integer",
+      "target": "any",
+      "valid": true
+    },
+    {
+      "label": "json -> integer",
+      "source": "json",
+      "target": "integer",
+      "valid": false
+    },
+    {
+      "label": "any -> number",
+      "source": "any",
+      "target": "number",
+      "valid": false
+    },
+    {
+      "label": "json -> any",
+      "source": "json",
+      "target": "any",
+      "valid": true
+    },
+    {
+      "label": "any -> json",
+      "source": "any",
+      "target": "json",
+      "valid": true
+    },
+    {
+      "label": "json -> json",
+      "source": "json",
+      "target": "json",
+      "valid": true
+    },
+    {
+      "label": "nestedBare -> nested64",
+      "source": "nestedBare",
+      "target": "nested64",
+      "valid": false
+    },
+    {
+      "label": "trueItems -> json",
+      "source": "trueItems",
+      "target": "json",
+      "valid": false
+    }
+  ],
+  "runtime": [
+    {
+      "label": "integer [0,1,-1]",
+      "port": "integer",
+      "value": [
+        0,
+        1,
+        -1
+      ],
+      "valid": true
+    },
+    {
+      "label": "integer [false]",
+      "port": "integer",
+      "value": [
+        false
+      ],
+      "valid": false
+    },
+    {
+      "label": "integer [1.5]",
+      "port": "integer",
+      "value": [
+        1.5
+      ],
+      "valid": false
+    },
+    {
+      "label": "integer [null]",
+      "port": "integer",
+      "value": [
+        null
+      ],
+      "valid": false
+    },
+    {
+      "label": "nullableInteger [0,null]",
+      "port": "nullableInteger",
+      "value": [
+        0,
+        null
+      ],
+      "valid": true
+    },
+    {
+      "label": "nullableInteger [false,null]",
+      "port": "nullableInteger",
+      "value": [
+        false,
+        null
+      ],
+      "valid": false
+    },
+    {
+      "label": "integer []",
+      "port": "integer",
+      "value": [],
+      "valid": true
+    },
+    {
+      "label": "string []",
+      "port": "string",
+      "value": [],
+      "valid": true
+    },
+    {
+      "label": "float64 []",
+      "port": "float64",
+      "value": [],
+      "valid": true
+    },
+    {
+      "label": "string [\"a\",\"\"]",
+      "port": "string",
+      "value": [
+        "a",
+        ""
+      ],
+      "valid": true
+    },
+    {
+      "label": "string [\"a\",0]",
+      "port": "string",
+      "value": [
+        "a",
+        0
+      ],
+      "valid": false
+    },
+    {
+      "label": "boolean [false,true]",
+      "port": "boolean",
+      "value": [
+        false,
+        true
+      ],
+      "valid": true
+    },
+    {
+      "label": "boolean [0]",
+      "port": "boolean",
+      "value": [
+        0
+      ],
+      "valid": false
+    },
+    {
+      "label": "float32 [0,-0.0,0.5,16777216]",
+      "port": "float32",
+      "value": [
+        0,
+        -0.0,
+        0.5,
+        16777216
+      ],
+      "valid": true
+    },
+    {
+      "label": "float32 [0.1]",
+      "port": "float32",
+      "value": [
+        0.1
+      ],
+      "valid": false
+    },
+    {
+      "label": "float32 [16777217]",
+      "port": "float32",
+      "value": [
+        16777217
+      ],
+      "valid": false
+    },
+    {
+      "label": "float32 [false]",
+      "port": "float32",
+      "value": [
+        false
+      ],
+      "valid": false
+    },
+    {
+      "label": "float64 [0.1,1.5,-0.0]",
+      "port": "float64",
+      "value": [
+        0.1,
+        1.5,
+        -0.0
+      ],
+      "valid": true
+    },
+    {
+      "label": "float64 [null]",
+      "port": "float64",
+      "value": [
+        null
+      ],
+      "valid": false
+    },
+    {
+      "label": "nested32 [[0.5],[]]",
+      "port": "nested32",
+      "value": [
+        [
+          0.5
+        ],
+        []
+      ],
+      "valid": true
+    },
+    {
+      "label": "nested64 [[0.1],[1.5]]",
+      "port": "nested64",
+      "value": [
+        [
+          0.1
+        ],
+        [
+          1.5
+        ]
+      ],
+      "valid": true
+    },
+    {
+      "label": "nested64 [0.1]",
+      "port": "nested64",
+      "value": [
+        0.1
+      ],
+      "valid": false
+    },
+    {
+      "label": "nested64 [[0.1],[\"x\"]]",
+      "port": "nested64",
+      "value": [
+        [
+          0.1
+        ],
+        [
+          "x"
+        ]
+      ],
+      "valid": false
+    },
+    {
+      "label": "manyInteger [[1,2],[]]",
+      "port": "manyInteger",
+      "value": [
+        [
+          1,
+          2
+        ],
+        []
+      ],
+      "valid": true
+    },
+    {
+      "label": "manyInteger [1,2]",
+      "port": "manyInteger",
+      "value": [
+        1,
+        2
+      ],
+      "valid": false
+    },
+    {
+      "label": "tupleInteger [1]",
+      "port": "tupleInteger",
+      "value": [
+        1
+      ],
+      "valid": true
+    },
+    {
+      "label": "tupleInteger [1,2]",
+      "port": "tupleInteger",
+      "value": [
+        1,
+        2
+      ],
+      "valid": false
+    },
+    {
+      "label": "tupleInteger [\"x\"]",
+      "port": "tupleInteger",
+      "value": [
+        "x"
+      ],
+      "valid": false
+    },
+    {
+      "label": "union [1]",
+      "port": "union",
+      "value": [
+        1
+      ],
+      "valid": false
+    },
+    {
+      "label": "ref [1]",
+      "port": "ref",
+      "value": [
+        1
+      ],
+      "valid": false
+    },
+    {
+      "label": "object [{\"id\":0}]",
+      "port": "object",
+      "value": [
+        {
+          "id": 0
+        }
+      ],
+      "valid": true
+    },
+    {
+      "label": "object [{}]",
+      "port": "object",
+      "value": [
+        {}
+      ],
+      "valid": false
+    },
+    {
+      "label": "object [{\"id\":false}]",
+      "port": "object",
+      "value": [
+        {
+          "id": false
+        }
+      ],
+      "valid": false
+    },
+    {
+      "label": "bare [1,false,null,{},[]]",
+      "port": "bare",
+      "value": [
+        1,
+        false,
+        null,
+        {},
+        []
+      ],
+      "valid": false
+    },
+    {
+      "label": "json [0,false,null,{},[],[\"nested\",1]]",
+      "port": "json",
+      "value": [
+        0,
+        false,
+        null,
+        {},
+        [],
+        [
+          "nested",
+          1
+        ]
+      ],
+      "valid": true
+    },
+    {
+      "label": "any [0,false,null,{},[],[\"nested\",1]]",
+      "port": "any",
+      "value": [
+        0,
+        false,
+        null,
+        {},
+        [],
+        [
+          "nested",
+          1
+        ]
+      ],
+      "valid": true
+    },
+    {
+      "label": "nestedBare [[]]",
+      "port": "nestedBare",
+      "value": [
+        []
+      ],
+      "valid": false
+    },
+    {
+      "label": "trueItems []",
+      "port": "trueItems",
+      "value": [],
+      "valid": false
+    },
+    {
+      "label": "emptyTuple []",
+      "port": "emptyTuple",
+      "value": [],
+      "valid": false
+    }
+  ],
+  "metadata": [
+    {
+      "label": "bare",
+      "port": "bare",
+      "valid": false
+    },
+    {
+      "label": "integer",
+      "port": "integer",
+      "valid": true
+    },
+    {
+      "label": "string",
+      "port": "string",
+      "valid": true
+    },
+    {
+      "label": "number",
+      "port": "number",
+      "valid": true
+    },
+    {
+      "label": "boolean",
+      "port": "boolean",
+      "valid": true
+    },
+    {
+      "label": "float32",
+      "port": "float32",
+      "valid": true
+    },
+    {
+      "label": "float64",
+      "port": "float64",
+      "valid": true
+    },
+    {
+      "label": "nullableInteger",
+      "port": "nullableInteger",
+      "valid": true
+    },
+    {
+      "label": "unknown",
+      "port": "unknown",
+      "valid": false
+    },
+    {
+      "label": "manyInteger",
+      "port": "manyInteger",
+      "valid": true
+    },
+    {
+      "label": "nested32",
+      "port": "nested32",
+      "valid": true
+    },
+    {
+      "label": "nested64",
+      "port": "nested64",
+      "valid": true
+    },
+    {
+      "label": "argv",
+      "port": "argv",
+      "valid": true
+    },
+    {
+      "label": "tupleInteger",
+      "port": "tupleInteger",
+      "valid": true
+    },
+    {
+      "label": "tupleString",
+      "port": "tupleString",
+      "valid": true
+    },
+    {
+      "label": "union",
+      "port": "union",
+      "valid": true
+    },
+    {
+      "label": "ref",
+      "port": "ref",
+      "valid": false
+    },
+    {
+      "label": "object",
+      "port": "object",
+      "valid": true
+    },
+    {
+      "label": "differentObject",
+      "port": "differentObject",
+      "valid": true
+    },
+    {
+      "label": "json",
+      "port": "json",
+      "valid": true
+    },
+    {
+      "label": "any",
+      "port": "any",
+      "valid": true
+    },
+    {
+      "label": "nestedBare",
+      "port": "nestedBare",
+      "valid": false
+    },
+    {
+      "label": "trueItems",
+      "port": "trueItems",
+      "valid": false
+    },
+    {
+      "label": "emptyTuple",
+      "port": "emptyTuple",
+      "valid": false
+    }
+  ]
+}

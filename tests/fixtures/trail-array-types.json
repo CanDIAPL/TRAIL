@@ -1,0 +1,559 @@
+{
+  "schemaVersion": 1,
+  "types": [
+    {
+      "id": "string",
+      "label": "String",
+      "category": "General",
+      "baseType": "string",
+      "port": {
+        "type": "string"
+      }
+    },
+    {
+      "id": "integer",
+      "label": "Integer",
+      "category": "General",
+      "baseType": "integer",
+      "port": {
+        "type": "integer"
+      }
+    },
+    {
+      "id": "number",
+      "label": "Number",
+      "category": "General",
+      "baseType": "number",
+      "port": {
+        "type": "number"
+      }
+    },
+    {
+      "id": "boolean",
+      "label": "Boolean",
+      "category": "General",
+      "baseType": "boolean",
+      "port": {
+        "type": "boolean"
+      }
+    },
+    {
+      "id": "object",
+      "label": "Object",
+      "category": "General",
+      "baseType": "object",
+      "port": {
+        "type": "object"
+      }
+    },
+    {
+      "id": "array",
+      "label": "Array…",
+      "category": "General",
+      "baseType": "array",
+      "port": {
+        "type": "array"
+      },
+      "requiresItems": true
+    },
+    {
+      "id": "argv",
+      "label": "Argument list",
+      "category": "General",
+      "baseType": "argv",
+      "port": {
+        "type": "argv"
+      }
+    },
+    {
+      "id": "file",
+      "label": "File",
+      "category": "General",
+      "baseType": "file",
+      "port": {
+        "type": "file"
+      }
+    },
+    {
+      "id": "directory",
+      "label": "Directory",
+      "category": "General",
+      "baseType": "directory",
+      "port": {
+        "type": "directory"
+      }
+    },
+    {
+      "id": "table",
+      "label": "Table",
+      "category": "General",
+      "baseType": "table",
+      "port": {
+        "type": "table"
+      }
+    },
+    {
+      "id": "json",
+      "label": "JSON value",
+      "category": "General",
+      "baseType": "json",
+      "port": {
+        "type": "json"
+      }
+    },
+    {
+      "id": "any",
+      "label": "Any",
+      "category": "General",
+      "baseType": "any",
+      "port": {
+        "type": "any"
+      }
+    },
+    {
+      "id": "float32",
+      "label": "Float32",
+      "category": "General",
+      "baseType": "number",
+      "port": {
+        "type": "number",
+        "nestedSchema": {
+          "type": "number",
+          "x-trail": {
+            "dtype": "float32"
+          }
+        }
+      }
+    },
+    {
+      "id": "float64",
+      "label": "Float64",
+      "category": "General",
+      "baseType": "number",
+      "port": {
+        "type": "number",
+        "nestedSchema": {
+          "type": "number",
+          "x-trail": {
+            "dtype": "float64"
+          }
+        }
+      }
+    },
+    {
+      "id": "fits_image",
+      "label": "FITS image",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "image",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "id": "fits_cube",
+      "label": "FITS cube",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "cube",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "id": "fits_spectrum",
+      "label": "FITS spectrum",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "spectrum",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "id": "fits_catalogue",
+      "label": "FITS catalogue",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "catalogue",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "id": "csv_catalogue",
+      "label": "CSV catalogue",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "catalogue",
+        "mediaType": "text/csv"
+      }
+    },
+    {
+      "id": "votable_catalogue",
+      "label": "VOTable catalogue",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "catalogue",
+        "mediaType": "application/x-votable+xml"
+      }
+    },
+    {
+      "id": "parquet_catalogue",
+      "label": "Parquet catalogue",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "catalogue",
+        "mediaType": "application/vnd.apache.parquet"
+      }
+    },
+    {
+      "id": "json_catalogue",
+      "label": "JSON catalogue",
+      "category": "Astronomy",
+      "baseType": "table",
+      "port": {
+        "type": "table",
+        "semanticType": "catalogue",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "light_curve",
+      "label": "Light curve",
+      "category": "Astronomy",
+      "baseType": "table",
+      "port": {
+        "type": "table",
+        "semanticType": "light_curve",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "fits_light_curve",
+      "label": "FITS light curve",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "light_curve",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "id": "sky_coordinate",
+      "label": "Sky coordinate",
+      "category": "Astronomy",
+      "baseType": "object",
+      "port": {
+        "type": "object",
+        "semanticType": "sky_coordinate",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "ds9_region",
+      "label": "DS9 region file",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "region",
+        "mediaType": "text/plain"
+      }
+    },
+    {
+      "id": "moc",
+      "label": "FITS MOC",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "moc",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "id": "fit_result",
+      "label": "Fit result",
+      "category": "Astronomy",
+      "baseType": "object",
+      "port": {
+        "type": "object",
+        "semanticType": "fit_result",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "time_series",
+      "label": "Time series",
+      "category": "Astronomy",
+      "baseType": "table",
+      "port": {
+        "type": "table",
+        "semanticType": "time_series",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "quantity",
+      "label": "Physical quantity",
+      "category": "Astronomy",
+      "baseType": "object",
+      "port": {
+        "type": "object",
+        "semanticType": "quantity",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "wcs",
+      "label": "WCS metadata",
+      "category": "Astronomy",
+      "baseType": "object",
+      "port": {
+        "type": "object",
+        "semanticType": "wcs",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "fits_mask",
+      "label": "FITS mask",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "mask",
+        "mediaType": "application/fits"
+      }
+    },
+    {
+      "id": "fits_psf",
+      "label": "FITS PSF",
+      "category": "Astronomy",
+      "baseType": "file",
+      "port": {
+        "type": "file",
+        "semanticType": "psf",
+        "mediaType": "application/fits"
+      }
+    }
+  ],
+  "baseTypes": [
+    {
+      "id": "string",
+      "label": "String",
+      "accepts": [
+        "string"
+      ]
+    },
+    {
+      "id": "integer",
+      "label": "Integer",
+      "accepts": [
+        "integer"
+      ]
+    },
+    {
+      "id": "number",
+      "label": "Number",
+      "accepts": [
+        "integer",
+        "number"
+      ]
+    },
+    {
+      "id": "boolean",
+      "label": "Boolean",
+      "accepts": [
+        "boolean"
+      ]
+    },
+    {
+      "id": "object",
+      "label": "Object",
+      "accepts": [
+        "object"
+      ]
+    },
+    {
+      "id": "array",
+      "label": "Array…",
+      "accepts": [
+        "array",
+        "argv"
+      ]
+    },
+    {
+      "id": "argv",
+      "label": "Argument list",
+      "accepts": [
+        "argv"
+      ]
+    },
+    {
+      "id": "file",
+      "label": "File",
+      "accepts": [
+        "file"
+      ]
+    },
+    {
+      "id": "directory",
+      "label": "Directory",
+      "accepts": [
+        "directory"
+      ]
+    },
+    {
+      "id": "table",
+      "label": "Table",
+      "accepts": [
+        "table"
+      ]
+    },
+    {
+      "id": "json",
+      "label": "JSON value",
+      "accepts": [
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "object",
+        "array",
+        "argv",
+        "file",
+        "directory",
+        "table",
+        "json"
+      ]
+    },
+    {
+      "id": "any",
+      "label": "Any",
+      "accepts": [
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "object",
+        "array",
+        "argv",
+        "file",
+        "directory",
+        "table",
+        "json",
+        "any"
+      ]
+    }
+  ],
+  "semanticTypes": [
+    {
+      "id": "image",
+      "label": "Image"
+    },
+    {
+      "id": "cube",
+      "label": "Image cube"
+    },
+    {
+      "id": "spectrum",
+      "label": "Spectrum"
+    },
+    {
+      "id": "catalogue",
+      "label": "Catalogue"
+    },
+    {
+      "id": "light_curve",
+      "label": "Light curve"
+    },
+    {
+      "id": "sky_coordinate",
+      "label": "Sky coordinate"
+    },
+    {
+      "id": "region",
+      "label": "Sky region"
+    },
+    {
+      "id": "moc",
+      "label": "MOC"
+    },
+    {
+      "id": "fit_result",
+      "label": "Fit result"
+    },
+    {
+      "id": "time_series",
+      "label": "Time series"
+    },
+    {
+      "id": "quantity",
+      "label": "Physical quantity"
+    },
+    {
+      "id": "wcs",
+      "label": "World coordinate system"
+    },
+    {
+      "id": "mask",
+      "label": "Mask"
+    },
+    {
+      "id": "psf",
+      "label": "Point spread function"
+    }
+  ],
+  "cardinalities": [
+    "one",
+    "optional",
+    "many",
+    "unknown"
+  ],
+  "rules": {
+    "direction": "output-to-input",
+    "constraints": [
+      "semanticType",
+      "mediaType",
+      "units",
+      "nestedSchema",
+      "nullable"
+    ],
+    "implicitConversions": false,
+    "arrayItems": "nestedSchema.items",
+    "arrayCardinality": "independent-outer-multiplicity",
+    "numericDtypes": [
+      "float32",
+      "float64"
+    ],
+    "precisionScope": "parsed-json-values",
+    "arrayItemsRequired": true,
+    "explicitJsonItems": {
+      "type": [
+        "null",
+        "boolean",
+        "integer",
+        "number",
+        "string",
+        "object",
+        "array"
+      ],
+      "x-trail": {
+        "type": "json"
+      }
+    }
+  }
+}

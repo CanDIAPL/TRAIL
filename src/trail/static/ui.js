@@ -12,6 +12,8 @@ const paths = {
   search: ["M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0", "m15 15 6 6"],
   grip: ["M8 5v.01M16 5v.01M8 12v.01M16 12v.01M8 19v.01M16 19v.01"],
   "arrow-right": ["M3 12h17", "m14 6 6 6-6 6"],
+  input: ["M21 4v16", "M3 12h13", "m10 6 6 6-6 6"],
+  output: ["M3 4v16", "M8 12h13", "m15 6 6 6-6 6"],
   sliders: ["M5 3v7m0 4v7M12 3v12m0 4v2M19 3v3m0 4v11", "M2 10h6m1 5h6m1-9h6"],
   check: ["m4 12 5 5L20 6"],
   plus: ["M12 4v16M4 12h16"],

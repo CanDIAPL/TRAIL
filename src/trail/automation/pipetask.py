@@ -60,6 +60,7 @@ def _generate_task(manifest: dict, input_bindings: dict) -> dict[str, Any]:
     optional = [group["field"] for group in groups.values() if not group["required"]]
     envelopes = ", ".join(_literal(group["field"]["name"]) + ": " + group["field"]["name"] for group in groups.values())
     bindings_json = json.dumps(bindings, allow_nan=False, sort_keys=True)
+    outputs_json = json.dumps(manifest["outputs"], allow_nan=False, sort_keys=True)
     source.extend([
         "",
         f"class {stem}Config(pipeBase.PipelineTaskConfig, pipelineConnections={stem}Connections):",
@@ -71,7 +72,7 @@ def _generate_task(manifest: dict, input_bindings: dict) -> dict[str, Any]:
         f"    def run(self{''.join(', ' + x['name'] for x in required)}{''.join(', ' + x['name'] + '=None' for x in optional)}):",
         "        parameters = json.loads(self.config.config_json)",
         f"        values = dispatch_bound({_literal(manifest['adapter'])}, parameters, {{{envelopes}}}, json.loads({_literal(bindings_json)}))",
-        f"        return pipeBase.Struct(**{{name: wrap_value(values[name]) for name in {tuple(x['name'] for x in manifest['outputs'])!r}}})",
+        f"        return pipeBase.Struct(**{{port['name']: wrap_value(values[port['name']], port) for port in json.loads({_literal(outputs_json)})}})",
         "",
     ])
     text = "\n".join(source)

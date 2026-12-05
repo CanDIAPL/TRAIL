@@ -16,8 +16,11 @@ class StepCancelled(RuntimeError):
     pass
 
 
-def wrap_value(value: Any) -> dict:
+def wrap_value(value: Any, port: dict | None = None) -> dict:
     json_data(value, max_bytes=4_194_304)
+    if port is not None:
+        from .workflows import validate_value
+        validate_value(value, variable(port, "Wrapped output"))
     return {"schemaVersion": 1, "value": value}
 
 

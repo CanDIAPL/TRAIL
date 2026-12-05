@@ -15,6 +15,10 @@ from trail.projections import path_tokens, prepare_inputs, projection_contract, 
 from trail.registry import Adapter, port
 from trail.validation import validate_pipeline
 from trail.workflows import enrich_registered_output_schemas, validate_job, validate_registered_contracts
+from trail.value_schema import JSON_TYPE_UNION
+
+JSON_ITEM = {"type": JSON_TYPE_UNION, "x-trail": {"type": "json"}}
+JSON_ARRAY = {"type": "array", "items": JSON_ITEM}
 
 
 ROOT = {
@@ -30,7 +34,7 @@ SCHEMA = {
         "branch": {"type": "object", "properties": {"inner": {"type": "object", "properties": {
             "items": {"type": "array", "items": {"type": "object", "properties": {
                 "score": {"type": "integer"}, "flag": {"type": "boolean"}, "nothing": {"type": "null"},
-                "emptyList": {"type": "array"}, "emptyObject": {"type": "object"},
+                "emptyList": copy.deepcopy(JSON_ARRAY), "emptyObject": {"type": "object"},
             }}}
         }}}},
         "a.b": {"type": "object", "properties": {"a/b": {"type": "object", "properties": {"~": {"type": "object", "properties": {"": {"type": "object", "properties": {"0": {"type": "string"}, "λ": {"type": "string"}}}}}}}}},
@@ -57,7 +61,7 @@ def fixture():
     producer = {"id": "producer", "adapter": "test.producer.v1", "inputs": [],
                 "outputs": [{"name": "payload", "type": "object", "nestedSchema": copy.deepcopy(SCHEMA)}]}
     consumer = {"id": "consumer", "adapter": "test.consumer.v1",
-                "inputs": [{"name": name, "type": dtype} for name, _path, dtype in SELECTIONS],
+                "inputs": [{"name": name, "type": dtype, **({"nestedSchema": copy.deepcopy(JSON_ARRAY)} if dtype == "array" else {})} for name, _path, dtype in SELECTIONS],
                 "outputs": [{"name": "summary", "type": "object"}]}
     edges = [{"from": {"task": "producer", "output": "payload", **({"path": path} if path else {})},
               "to": {"task": "consumer", "input": name}} for name, path, _dtype in SELECTIONS]
@@ -160,7 +164,7 @@ class ProjectionRuntimeTests(unittest.TestCase):
         result = []
         for name, path, dtype in SELECTIONS:
             _path, selected = projection_contract(output, {"task": "producer", "output": "payload", "path": path})
-            result.append({"connection": "sharedRoot", "port": variable({"name": name, "type": dtype}, "input"),
+            result.append({"connection": "sharedRoot", "port": variable({"name": name, "type": dtype, **({"nestedSchema": copy.deepcopy(JSON_ARRAY)} if dtype == "array" else {})}, "input"),
                            "path": path, "projection": selected, "source": "producer.payload"})
         return result
 
@@ -215,8 +219,8 @@ class InstalledSchemaCompatibilityTests(unittest.TestCase):
                 value["nestedSchema"] = json.loads((directory / filename).read_text())
         for case in fixture_data["cases"]:
             with self.subTest(label=case["label"]):
-                output = variable(ports[case["port"]], "output")
                 if case["valid"]:
+                    output = variable(ports[case["port"]], "output")
                     _path, selected = projection_contract(output, case["source"])
                     for key, expected in case.get("expected", {}).items():
                         self.assertEqual(selected.get(key), expected)
@@ -224,6 +228,7 @@ class InstalledSchemaCompatibilityTests(unittest.TestCase):
                         self.assertNotIn(key, selected)
                 else:
                     with self.assertRaises(ValidationError):
+                        output = variable(ports[case["port"]], "output")
                         projection_contract(output, case["source"])
 
     def test_old_unchanged_root_graph_and_new_known_paths_use_server_schema(self):
@@ -319,7 +324,13 @@ class GeneratedButlerProjectionTests(unittest.TestCase):
             self.assertEqual(consumer_connections.whole.storageClass, "StructuredDataDict")
             self.assertFalse(consumer_connections.whole.multiple)
             producer_quantum = makeQuantum(producer, butler, {}, {"payload": {}})
-            runTestQuantum(producer, butler, producer_quantum, mockRun=False)
+            if payload is not None and expected_error:
+                # A legacy persisted envelope can predate recursive producer
+                # checks. It must still fail at the consuming input boundary.
+                ref = next(iter(producer_quantum.outputs.values()))[0]
+                butler.put(wrap_value(payload), ref)
+            else:
+                runTestQuantum(producer, butler, producer_quantum, mockRun=False)
             quantum = makeQuantum(consumer, butler, {}, {"whole": {}, "summary": {}})
             self.assertEqual(sum(len(refs) for refs in quantum.inputs.values()), 1)
             with patch.object(butler, "get", wraps=butler.get) as reads, patch("trail.adapters.unwrap_value", wraps=unwrap_value) as unwrap:

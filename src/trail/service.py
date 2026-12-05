@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .autofill import AutofillService
 from .autofill_provider import configured_provider
-from .autofill_sources import AutofillError
+from .autofill_sources import AutofillError, github_source_access
 from .compiler import compile_graph, compile_task
 from .execution import get_executor
 from .jobs import IdempotencyConflict, JobStore
@@ -177,7 +177,10 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     @app.post("/api/autofill")
     async def autofill_(request: Request):
         owner, _ = identity(request)
-        return await autofill.analyze(owner, await body(request), request.headers.get("x-candiapl-repository"))
+        # GitHub access arrives only from the trusted MMP service after its user
+        # connection/registration checks. It is never an end-user JSON parameter.
+        source_access = github_source_access(request.headers.get("x-candiapl-github-token"), request.headers.get("x-candiapl-github-repository-id"))
+        return await autofill.analyze(owner, await body(request), request.headers.get("x-candiapl-repository"), source_access=source_access)
 
     @app.post("/api/compile")
     async def compile_(request: Request):

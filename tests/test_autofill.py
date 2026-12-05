@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -13,10 +14,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from trail.autofill import AutofillService, SuggestionCache, validate_suggestion
-from trail.autofill_sources import AutofillError, GitHubSourceReader, SourceRevision, source_revision
+from trail.autofill import AutofillService, SuggestionCache, numbered_source_files, validate_suggestion
+from trail.autofill_sources import AutofillError, GitHubSourceReader, GitHubSourceAccess, SourceAuthorization, SourceRevision, github_source_access, source_revision
 from trail.autofill_provider import CopilotProvider, ProviderResult
-from trail.metadata import ValidationError
+from trail.metadata import IDENTIFIER, RESERVED, ValidationError, variable
 from trail.service import create_app
 
 
@@ -32,13 +33,19 @@ class SourceFixture:
         self.calls = 0
         self.allow_cached = True
 
-    def authorize_cached(self, revision, value):
+    def for_access(self, access):
+        if access is not None:
+            raise AssertionError("Public source fixture does not accept credentials")
+        return self
+
+    def authorize(self, revision):
         if not self.allow_cached:
             raise AutofillError("repository_not_authorized", "Private repository analysis is not authorized", 403)
+        return SourceAuthorization(revision, 7, False, "c" * 40, time.monotonic() + 45, self)
 
-    def read(self, revision):
+    def read(self, revision, authorization=None):
         self.calls += 1
-        return {**revision.public(), "private": False, "files": [{"path": "main.py", "gitBlob": "b" * 40, "content": "def example(value): return value\n"}], "filesRead": 1, "bytesRead": 33, "truncated": False}
+        return {**revision.public(), "repositoryId": 7, "private": False, "files": [{"path": "main.py", "gitBlob": "b" * 40, "content": "def example(value): return value\n"}], "filesRead": 1, "bytesRead": 33, "truncated": False}
 
 
 class ProviderFixture:
@@ -84,6 +91,107 @@ class AutofillCacheTests(unittest.IsolatedAsyncioTestCase):
         with self.service.cache.connect() as db:
             stored = db.execute("SELECT payload FROM suggestions").fetchone()[0]
         self.assertNotIn("def example", stored)
+
+    async def test_inference_contract_renews_old_revision_once_then_reuses(self):
+        with patch("trail.autofill.PROMPT_VERSION", "trail-port-autofill-v1"):
+            old = await self.service.analyze("owner", REQUEST, "owner/repo")
+        self.assertFalse(old["cached"])
+        current = await self.service.analyze("owner", REQUEST, "owner/repo")
+        repeated = await self.service.analyze("owner", REQUEST, "owner/repo")
+        self.assertFalse(current["cached"])
+        self.assertTrue(repeated["cached"])
+        self.assertEqual(current["inferenceContract"], "trail-port-autofill-strict-arrays-v3")
+        self.assertEqual(repeated["inferenceContract"], current["inferenceContract"])
+        self.assertEqual((self.provider.calls, self.source.calls), (2, 2))
+        with self.service.cache.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0], 2)
+
+    async def test_typed_suggestion_preserves_items_precision_and_one_list(self):
+        raw = suggestion()
+        raw["inputs"][0].update(type="array", cardinality="one", nestedSchema={"type": "array", "items": {"type": "string"}})
+        raw["outputs"][0].update(type="array", nestedSchema={"type": "array", "items": {"type": "number", "x-trail": {"dtype": "float64"}}})
+        with patch.object(self.provider, "suggest", return_value=raw):
+            result = await self.service.analyze("owner", REQUEST, "owner/repo")
+        self.assertEqual(result["suggestion"]["inputs"][0]["cardinality"], "one")
+        self.assertEqual(result["suggestion"]["inputs"][0]["nestedSchema"], raw["inputs"][0]["nestedSchema"])
+        self.assertEqual(result["suggestion"]["outputs"][0]["nestedSchema"], raw["outputs"][0]["nestedSchema"])
+
+    async def test_model_gets_actual_name_constraints_and_alias_keeps_source_flag(self):
+        raw = suggestion()
+        raw["inputs"][0].update(name="config_file", type="file", description="Path passed to the original --config flag")
+        raw["evidence"][0]["name"] = "config_file"
+        with patch.object(self.provider, "suggest", return_value=raw) as suggest:
+            result = await self.service.analyze("owner", REQUEST, "owner/repo")
+        names = suggest.await_args.args[0]["portNames"]
+        self.assertEqual(names["pattern"], IDENTIFIER.pattern)
+        self.assertTrue(RESERVED.issubset(names["reserved"]))
+        self.assertIn("class", names["reserved"])
+        with self.assertRaises(ValidationError):
+            variable({"name": "config", "type": "file"}, "input")
+        selected = result["suggestion"]["inputs"][0]
+        self.assertEqual(selected["name"], "config_file")
+        self.assertIn("--config", selected["description"])
+
+    async def test_numbered_context_preserves_original_source_and_citation_bounds(self):
+        source = self.source.read(source_revision(REQUEST, "owner/repo"))
+        original = "\n99|source text\r\n\nlast line\n"
+        source["files"][0]["content"] = original
+        unchanged = copy.deepcopy(source)
+        raw = suggestion(); raw["evidence"][0].update(lineStart=2, lineEnd=5)
+        with patch.object(self.source, "read", return_value=source), patch.object(self.provider, "suggest", return_value=raw) as suggest:
+            result = await self.service.analyze("owner", REQUEST, "owner/repo")
+        supplied = suggest.await_args.args[0]["files"][0]
+        self.assertNotIn("content", supplied)
+        self.assertEqual(supplied["gitBlob"], source["files"][0]["gitBlob"])
+        self.assertEqual(supplied["lineCount"], original.count("\n") + 1)
+        lines = supplied["numberedContent"].split("\n")
+        self.assertEqual([line.split("|", 1)[0] for line in lines], ["1", "2", "3", "4", "5"])
+        self.assertEqual("\n".join(line.split("|", 1)[1] for line in lines), original)
+        self.assertEqual(source, unchanged)
+        self.assertEqual(result["evidence"][0]["lineEnd"], 5)
+        raw["evidence"][0]["lineEnd"] = 6
+        with self.assertRaises(ValidationError):
+            validate_suggestion(raw, source)
+
+    async def test_invalid_suggestion_has_safe_category_location_and_is_not_cached(self):
+        cases = []
+        value = suggestion(); value["inputs"][0]["name"] = "config"
+        cases.append((value, "port_identifier", "inputs[0].name"))
+        value = suggestion(); value["inputs"][0]["private-source-secret"] = "Bearer fixture-secret"
+        cases.append((value, "unsupported_port_field", "inputs[0]"))
+        value = suggestion(); value["inputs"][0].update(type="file", nestedSchema={"type": "string", "x-trail": {"dtype": "float64"}})
+        cases.append((value, "schema_contract", "inputs[0].nestedSchema"))
+        value = suggestion(); value["evidence"][0]["path"] = "private-source-secret"
+        cases.append((value, "evidence_reference", "evidence[0]"))
+        value = suggestion(); value["invocation"]["command"] = "Bearer fixture-secret"
+        cases.append((value, "invocation_shape", "invocation"))
+        value = suggestion(); value["inputs"][0]["defaultValue"] = float("nan")
+        cases.append((value, "data_bounds", "$"))
+        for index, (raw, category, location) in enumerate(cases):
+            with self.subTest(category=category), patch.object(self.provider, "suggest", return_value=raw):
+                with self.assertRaises(AutofillError) as error:
+                    await self.service.analyze("owner-" + str(index), REQUEST, "owner/repo")
+                self.assertEqual(error.exception.code, "suggestion_invalid")
+                self.assertEqual(error.exception.diagnostic, {"stage": "validation", "category": category, "location": location})
+                self.assertIn(location, error.exception.message)
+                self.assertNotIn("fixture-secret", str(error.exception))
+                self.assertNotIn("private-source-secret", json.dumps(error.exception.diagnostic))
+        with self.service.cache.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0], 0)
+
+    async def test_incomplete_array_suggestion_is_omitted_with_useful_partial_result(self):
+        raw = suggestion()
+        raw["inputs"].append({"name": "unknownPixels", "type": "array"})
+        raw["evidence"].append({"direction": "input", "name": "unknownPixels", "path": "main.py", "lineStart": 1, "lineEnd": 1, "confidence": "low"})
+        with patch.object(self.provider, "suggest", return_value=raw):
+            result = await self.service.analyze("owner", REQUEST, "owner/repo")
+        self.assertEqual([port["name"] for port in result["suggestion"]["inputs"]], ["value"])
+        self.assertEqual([port["name"] for port in result["suggestion"]["outputs"]], ["result"])
+        self.assertEqual([item["name"] for item in result["evidence"]], ["value"])
+        self.assertTrue(any("unknownPixels" in warning and "omitted" in warning.lower() for warning in result["warnings"]))
+        repeated = await self.service.analyze("owner", REQUEST, "owner/repo")
+        self.assertTrue(repeated["cached"])
+        self.assertEqual(repeated["suggestion"], result["suggestion"])
 
     async def test_owner_revision_subdirectory_and_model_are_separate(self):
         for owner, request in [("one", REQUEST), ("two", REQUEST), ("one", {**REQUEST, "commit": "b" * 40}), ("one", {**REQUEST, "subdirectory": "src"})]:
@@ -152,7 +260,7 @@ class SourceReaderTests(unittest.TestCase):
             if path == "/repos/owner/repo":
                 if private and not token:
                     raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
-                return {"private": private}
+                return {"id": 7, "full_name": "Owner/Repo", "private": private}
             if "/git/commits/" in path:
                 return {"sha": "a" * 40, "tree": {"sha": "c" * 40}}
             if "/git/trees/" in path:
@@ -162,22 +270,22 @@ class SourceReaderTests(unittest.TestCase):
 
     def test_public_source_is_anonymous_immutable_and_inert(self):
         fetch, paths, secrets = self.fixture()
-        reader = GitHubSourceReader(private_repositories=["owner/repo"], repository_token="separate-read-credential", fetch=fetch)
+        reader = GitHubSourceReader(fetch=fetch)
         source = reader.read(SourceRevision("owner/repo", "a" * 40))
         self.assertIn("must never execute", source["files"][0]["content"])
         self.assertTrue(all(not value for value in secrets))
         self.assertEqual(source["filesRead"], 1)
 
-    def test_private_source_requires_both_explicit_scope_and_separate_credential(self):
-        for names, token in [((), "reader"), (["owner/repo"], "")]:
+    def test_private_source_requires_request_token_and_bound_repository_id(self):
+        for access in (None, GitHubSourceAccess(8, "reader")):
             fetch, _, _ = self.fixture(private=True)
-            with self.subTest(names=names, token=bool(token)), self.assertRaises(AutofillError):
-                GitHubSourceReader(private_repositories=names, repository_token=token, fetch=fetch).read(SourceRevision("owner/repo", "a" * 40))
+            with self.subTest(access=access), self.assertRaises(AutofillError):
+                GitHubSourceReader(access=access, fetch=fetch).read(SourceRevision("owner/repo", "a" * 40))
         fetch, _, secrets = self.fixture(private=True)
-        result = GitHubSourceReader(private_repositories=["owner/repo"], repository_token="separate-reader", fetch=fetch).read(SourceRevision("owner/repo", "a" * 40))
+        result = GitHubSourceReader(access=GitHubSourceAccess(7, "separate-reader"), fetch=fetch).read(SourceRevision("owner/repo", "a" * 40))
         self.assertTrue(result["private"])
-        self.assertEqual(secrets[0], "")
-        self.assertTrue(all(value == "separate-reader" for value in secrets[1:]))
+        self.assertEqual(result["repositoryId"], 7)
+        self.assertTrue(all(value == "separate-reader" for value in secrets))
 
     def test_secret_symlink_data_and_oversized_source_are_excluded(self):
         extras = [{"path": name, "type": "blob", "mode": mode, "size": size, "sha": "d" * 40} for name, mode, size in [(".env", "100644", 1), ("credentials.py", "100644", 1), (".secrets/client.py", "100644", 1), ("config/credentials/main.py", "100644", 1), ("src/api-tokens/client.py", "100644", 1), ("data/stars.py", "100644", 1), ("link.py", "120000", 1), ("large.py", "100644", 100000)]]
@@ -246,6 +354,21 @@ class SourceReaderTests(unittest.TestCase):
 
 
 class AutofillGatewayTests(unittest.TestCase):
+    def test_invalid_port_message_is_actionable_without_echoing_source_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            provider, source = ProviderFixture(), SourceFixture()
+            raw = suggestion(); raw["inputs"][0]["private-source-secret"] = "Bearer fixture-secret"
+            service = AutofillService(Path(directory), provider, source_reader=source)
+            app = create_app(root=Path(directory), token="a" * 40, start_workers=False, autofill=service)
+            headers = {"Authorization": "Bearer " + "a" * 40, "x-candiapl-issuer": "issuer", "x-candiapl-subject": "owner", "x-candiapl-repository": "owner/repo"}
+            with patch.object(provider, "suggest", return_value=raw), TestClient(app) as client:
+                response = client.post("/api/autofill", json=REQUEST, headers=headers)
+            self.assertEqual(response.status_code, 502)
+            self.assertEqual(response.json()["code"], "suggestion_invalid")
+            self.assertIn("unsupported_port_field at inputs[0]", response.json()["error"])
+            self.assertNotIn("fixture-secret", response.text)
+            self.assertNotIn("private-source-secret", response.text)
+
     def test_gateway_owner_and_repository_binding_survive_http_and_cache_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             provider, source = ProviderFixture(), SourceFixture()
@@ -273,6 +396,37 @@ class AutofillGatewayTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for the fixed SDK process helper")
 class ProviderProcessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_numbering_overhead_is_counted_before_any_sdk_process(self):
+        # Original source fits the reader's byte budget, but citation prefixes
+        # do not bypass the unchanged encoded provider-request limit.
+        files = [{"path": f"source{index}.py", "gitBlob": "a" * 40, "content": "\n" * 32768} for index in range(8)]
+        self.assertEqual(sum(len(item["content"].encode()) for item in files), 262144)
+        context = {"files": numbered_source_files(files)}
+        self.assertGreater(len(json.dumps(context).encode()), 1_048_576)
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / "fixture.mjs"; helper.write_text("throw new Error('must not execute');")
+            provider = CopilotProvider(token="fixture", helper=helper)
+            with patch("trail.autofill_provider.asyncio.create_subprocess_exec") as launch:
+                with self.assertRaises(AutofillError) as error:
+                    await provider.suggest(context)
+            self.assertEqual(error.exception.code, "context_too_large")
+            launch.assert_not_called()
+
+    async def test_helper_diagnostics_cross_only_fixed_phase_category_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            helper = Path(directory) / "fixture.mjs"
+            for phase, category, expected in [("response", "response_invalid_json", ("response", "response_invalid_json")),
+                                               ("private-source-secret", "Bearer fixture-secret", ("runtime", "sdk_failure")),
+                                               ({"secret": "fixture-secret"}, ["private-source-secret"], ("runtime", "sdk_failure"))]:
+                payload = {"ok": False, "code": "suggestion_invalid", "message": "Bearer fixture-secret", "phase": phase, "category": category}
+                helper.write_text("process.stdout.write(" + json.dumps(json.dumps(payload)) + ");")
+                provider = CopilotProvider(token="fixture", helper=helper)
+                with self.assertRaises(AutofillError) as error:
+                    await provider.suggest({"files": []})
+                self.assertEqual(error.exception.diagnostic, {"stage": "helper", "phase": expected[0], "category": expected[1]})
+                self.assertNotIn("fixture-secret", str(error.exception))
+                self.assertNotIn("private-source-secret", json.dumps(error.exception.diagnostic))
+
     async def test_only_fixed_helper_executes_with_private_cwd_and_minimal_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             helper = Path(directory) / "fixture.mjs"
