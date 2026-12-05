@@ -23,9 +23,17 @@ export function createMotion(doc = document, browser = window) {
     }
   }
   function view(root) {
-    if (!enabled() || !observer) return;
+    const reveal = enabled() && observer;
     // Keep graph controls and movable nodes immediately visible. Reveal only document panels.
     for (const item of root.querySelectorAll(".definition-panel, .generated-panel, .job")) {
+      // Polling replaces job cards. An expanded result is an active control,
+      // so it must never restart the hidden entrance state on a new DOM node.
+      if (item.matches(".job") && item.open) {
+        observer?.unobserve(item);
+        item.classList.remove("scroll-reveal", "scroll-visible");
+        continue;
+      }
+      if (!reveal) continue;
       item.classList.add("scroll-reveal");
       const rect = item.getBoundingClientRect();
       item.classList.toggle("scroll-visible", rect.top < browser.innerHeight && rect.bottom > 0);

@@ -38,6 +38,9 @@ export function createTrailApp(doc = document, browser = window) {
     }
   }
   const displayType = port => typeLabel(port, state.types);
+  const canvasNotice = el("p", "canvas-notice");
+  canvasNotice.setAttribute("role", "status"); canvasNotice.setAttribute("aria-live", "polite");
+  canvasNotice.hidden = true; $("graph-viewport").append(canvasNotice);
   const canvas = createCanvas({
     document: doc, viewport: $("graph-viewport"), stage: $("graph-stage"), nodes: $("graph-nodes"), edges: $("graph-edges"), empty: $("canvas-empty"),
     onSelect: select, onMove: move, onConnect: (from, to) => {
@@ -45,7 +48,7 @@ export function createTrailApp(doc = document, browser = window) {
       catch (error) {status(error.message, true);}
     },
     onAdd: addTool, onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
-    onNotice: status, typeLabel: displayType,
+    onNotice: message => {canvasNotice.textContent = message; canvasNotice.hidden = !message;}, typeLabel: displayType,
   });
   const portEditor = createPortEditor($("port-editors"), {document: doc, getTypes: () => state.types, onChange: () => {state.definitionDirty = true; inline("definition-status", "Unapplied changes");}});
   const monitor = createRunMonitor({document: doc, root: $("job-list"), status: $("status"), refresh: $("refresh"), jobsPath,

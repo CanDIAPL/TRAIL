@@ -119,6 +119,7 @@ export function createRunMonitor({document: doc = document, root, status, refres
     details.addEventListener("toggle", () => {
       if (details.open) {open.add(job.id); loadPage(job);}
       else open.delete(job.id);
+      onRender?.(root);
     });
     const summary = el("summary");
     const info = el("div");

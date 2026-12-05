@@ -107,6 +107,86 @@ test('pointer dragging moves a node and completes an output-to-input wire',async
   }finally{runtime.restore();}
 });
 
+test('a premeasured pointer wire keeps its target stationary when guidance appears',async()=>{
+  const compatible=[adapters[0],{...adapters[1],inputs:[port('input')]}];
+  const runtime=fixtureRuntime(html,async(url,options)=>{
+    if(url.endsWith('/adapters'))return response({adapters:compatible});
+    if(url.endsWith('/types'))return response(types);
+    const connected=JSON.parse(options.body).pipeline.connections.length===1;
+    return response({valid:connected,runnable:connected,connections:connected?[{index:0,compatible:true,errors:[]}]:[],errors:[],warnings:[]});
+  });
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();
+    const add=runtime.doc.querySelectorAll('.palette-tool button');add[0].click();add[1].click();runtime.paint();
+    const status=runtime.doc.getElementById('app-status'),stage=runtime.doc.getElementById('graph-stage');
+    const output=runtime.doc.querySelector('[data-direction="output"]'),input=runtime.doc.querySelector('[data-direction="input"]');
+    // Model the actual zero-to-32px status row above the canvas. This is a
+    // hit-testing/event regression; real browser geometry is checked separately.
+    const css=readFileSync(new URL('../src/trail/static/app.css',import.meta.url),'utf8');
+    const statusRule=/\.app-status:not\(:empty\)\{([^}]*)\}/.exec(css)[1];
+    const height=Number(/min-height:(\d+)px/.exec(statusRule)[1]);
+    for(const element of [stage,output,input]){
+      const bounds=element.getBoundingClientRect.bind(element);
+      element.getBoundingClientRect=()=>{const rect=bounds(),shift=status.textContent?height:0;return{...rect,y:rect.y+shift,top:rect.top+shift,bottom:rect.bottom+shift};};
+    }
+    runtime.doc.elementFromPoint=(x,y)=>[output,input].find(element=>{
+      const rect=element.getBoundingClientRect();return x>=rect.left&&x<=rect.right&&y>=rect.top&&y<=rect.bottom;
+    })||stage;
+    const center=element=>{const rect=element.getBoundingClientRect();return{clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2};};
+    const start=center(output),end=center(input);
+    output.dispatch('pointerdown',{pointerId:11,...start});
+    const afterPress=center(input);
+    runtime.doc.dispatch('pointermove',{pointerId:11,...end});
+    runtime.doc.dispatch('pointerup',{pointerId:11,...end});
+    // The browser may synthesize a click on the shared canvas ancestor after up.
+    runtime.doc.getElementById('graph-viewport').dispatch('click',{target:runtime.doc.getElementById('graph-nodes')});
+    runtime.paint();
+    assert.equal(runtime.doc.querySelectorAll('.edge').length,1);
+    assert.deepEqual(afterPress,end);
+    assert.equal(runtime.doc.querySelector('.canvas-notice').hidden,true);
+    await runtime.timers();assert.equal(runtime.doc.getElementById('generate').disabled,false);assert.equal(runtime.doc.getElementById('run-open').disabled,false);
+    status.textContent='Existing API warning';
+    runtime.doc.querySelector('[data-direction="output"]').dispatch('click',{detail:0});
+    assert.equal(status.textContent,'Existing API warning');assert.equal(runtime.doc.querySelector('.canvas-notice').hidden,false);
+    runtime.doc.getElementById('graph-viewport').dispatch('keydown',{key:'Escape'});
+    assert.equal(status.textContent,'Existing API warning');assert.equal(runtime.doc.querySelector('.canvas-notice').hidden,true);
+  }finally{runtime.restore();}
+});
+
+test('expanded run outputs stay visible across polling and late reveal callbacks',async()=>{
+  const bulk='12345678-1234-4234-8234-123456789abc',other='22345678-1234-4234-8234-123456789abc';
+  const jobs=[{id:bulk,name:'Completed bulk',status:'completed',counts:{completed:3}},{id:other,name:'Other run',status:'completed',counts:{completed:1}}];
+  const slices=[0,1,2].map(index=>({id:'slice-'+index,status:'completed',steps:{fit:{status:'completed'}},outputOptions:[0,1].map(output=>({taskId:'fit',outputName:'model',artifactId:String(output).repeat(64),label:'model.fits',kind:'image',available:true}))}));
+  const runtime=fixtureRuntime(html,async(url)=>url.endsWith('/adapters')?response({adapters}):url.endsWith('/types')?response(types):url.includes('?offset=')?response({sliceOffset:0,totalSlices:3,slices}):response({jobs}));
+  let observer;
+  runtime.browser.localStorage.getItem=()=> 'on';runtime.browser.matchMedia=()=>({matches:false,addEventListener(){}});
+  runtime.browser.IntersectionObserver=class{
+    constructor(callback){this.callback=callback;this.targets=new Set();observer=this;}
+    observe(target){this.targets.add(target);}
+    unobserve(target){this.targets.delete(target);}
+    disconnect(){this.targets.clear();}
+  };
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();runtime.doc.getElementById('tab-runs').click();await runtime.settle();runtime.paint();
+    let details=runtime.doc.querySelector(`[data-job-id="${bulk}"]`);
+    assert.equal(details.classList.contains('scroll-reveal'),true);
+    observer.callback([{target:details,isIntersecting:false}]);
+    details.open=true;details.dispatch('toggle');await runtime.settle();
+    assert.equal(details.classList.contains('scroll-reveal'),false);
+    assert.equal(details.querySelectorAll('.output-chip button').length,6);
+    assert.equal(details.querySelectorAll('.output-chip button').some(button=>button.disabled),false);
+    observer.callback([{target:details,isIntersecting:false}]);
+    assert.equal(details.classList.contains('scroll-reveal'),false);
+    const first=details,poll=[...runtime.intervals.values()].find(item=>item.delay===5000);
+    await poll.callback();await runtime.settle();
+    details=runtime.doc.querySelector(`[data-job-id="${bulk}"]`);
+    assert.notEqual(details,first);assert.equal(details.open,true);
+    assert.equal(details.classList.contains('scroll-reveal'),false);
+    assert.equal(details.querySelectorAll('.output-chip button').length,6);
+    assert.equal(runtime.doc.querySelector(`[data-job-id="${other}"]`).classList.contains('scroll-reveal'),true);
+  }finally{runtime.restore();}
+});
+
 test('a stale positive validation cannot enable generation after the graph changes',async()=>{
   let finish;const delayed=new Promise(resolve=>finish=resolve);let validations=0;
   const runtime=fixtureRuntime(html,async(url)=>{if(url.endsWith('/adapters'))return response({adapters});if(url.endsWith('/types'))return response(types);if(url.endsWith('/validate-pipeline')){validations++;return delayed;}return response({jobs:[]});});

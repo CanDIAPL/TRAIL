@@ -69,6 +69,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
   function clearWire() {
     wire = null;
     for (const port of portElements.values()) port.classList.remove("connecting");
+    onNotice("");
     queueDraw();
   }
   function beginWire(task, name, event) {
