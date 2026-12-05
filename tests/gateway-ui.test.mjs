@@ -180,7 +180,7 @@ test('expanded run outputs stay visible across polling and late reveal callbacks
     const first=details,poll=[...runtime.intervals.values()].find(item=>item.delay===5000);
     await poll.callback();await runtime.settle();
     details=runtime.doc.querySelector(`[data-job-id="${bulk}"]`);
-    assert.notEqual(details,first);assert.equal(details.open,true);
+    assert.equal(details===first,true);assert.equal(details.open,true);
     assert.equal(details.classList.contains('scroll-reveal'),false);
     assert.equal(details.querySelectorAll('.output-chip button').length,6);
     assert.equal(runtime.doc.querySelector(`[data-job-id="${other}"]`).classList.contains('scroll-reveal'),true);
@@ -243,4 +243,140 @@ test('new pipeline is reversible and does not remove owner runs',async()=>{
     createTrailApp(runtime.doc,runtime.browser);await runtime.settle();runtime.doc.querySelector('.palette-tool button').click();assert.equal(runtime.doc.querySelectorAll('.graph-node').length,1);
     runtime.doc.getElementById('new-draft').click();assert.equal(runtime.doc.querySelectorAll('.graph-node').length,0);runtime.doc.getElementById('undo').click();assert.equal(runtime.doc.querySelectorAll('.graph-node').length,1);
   }finally{runtime.restore();}
+});
+
+test('session recovery clears its own warning without clearing a newer action error',async()=>{
+  let sessionFailure=false,finishSession;
+  const signed=html.replace('data-session-path=""','data-session-path="/api/session"');
+  const goodSession=()=>response({authenticated:true,user:{subject:'owner-a',username:'owner-a'}});
+  const runtime=fixtureRuntime(signed,async(url)=>{
+    if(url==='/api/session')return finishSession?new Promise(resolve=>{finishSession=resolve;}):sessionFailure?{ok:false,status:502,json:async()=>({})}:goodSession();
+    if(url.endsWith('/adapters'))return response({adapters});if(url.endsWith('/types'))return response(types);
+    return response({jobs:[{id:'first',name:'Current run',status:'completed',counts:{completed:1}}]});
+  });
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();await runtime.settle();
+    const sessionPoll=[...runtime.intervals.values()].find(item=>item.delay===15000),status=runtime.doc.getElementById('app-status');
+    sessionFailure=true;await sessionPoll.callback();await runtime.settle();assert.match(status.textContent,/Unable to complete/);
+    runtime.doc.getElementById('tab-runs').click();await runtime.settle();assert.match(runtime.doc.getElementById('status').textContent,/1 runs/);
+    sessionFailure=false;await sessionPoll.callback();await runtime.settle();assert.equal(status.textContent,'');assert.equal(status.classList.contains('error'),false);
+    sessionFailure=true;await sessionPoll.callback();await runtime.settle();assert.match(status.textContent,/Unable to complete/);
+    sessionFailure=false;finishSession=true;const pending=sessionPoll.callback();await runtime.settle();
+    const file=runtime.doc.getElementById('draft-file');file.files=[{size:1_048_577}];file.dispatch('change');await runtime.settle();assert.match(status.textContent,/smaller than 1 MiB/);
+    finishSession(goodSession());await pending;await runtime.settle();assert.match(status.textContent,/smaller than 1 MiB/);assert.equal(status.classList.contains('error'),true);
+  }finally{runtime.restore();}
+});
+
+for (const [delay, phaseLabel] of [[0,'catalogue completion'],[2,'obsolete session continuation']]) {
+test('overlapping session warnings survive '+phaseLabel,async()=>{
+  const job='12345678-1234-4234-8234-123456789abc';let phase='initial',sessionReads=0,finishTools,finishProbe;
+  const tools=new Promise(resolve=>{finishTools=resolve;}),probe=new Promise(resolve=>{finishProbe=resolve;});
+  const signed=html.replace('data-session-path=""','data-session-path="/api/session"');
+  const runtime=fixtureRuntime(signed,async url=>{
+    if(url==='/api/session'){
+      if(phase==='initial')return response({authenticated:true,user:{subject:'owner-a'}});
+      if(++sessionReads===1)return response({authenticated:true,user:{subject:'owner-b'}});
+      return probe;
+    }
+    if(url.endsWith('/adapters'))return phase==='initial'?response({adapters:[]}):tools;
+    if(url.endsWith('/types'))return response(types);
+    if(url.includes('?offset='))return response({sliceOffset:0,totalSlices:1,slices:[{id:'slice',status:'completed',steps:{},outputOptions:[{taskId:'fit',outputName:'image',artifactId:'b'.repeat(64),label:'model.fits',kind:'image',available:true}]}]});
+    return response({jobs:[{id:job,name:'Existing output',status:'completed',counts:{completed:1}}]});
+  });
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();await runtime.settle();runtime.doc.getElementById('tab-runs').click();await runtime.settle();
+    const card=runtime.doc.querySelector('.job');card.open=true;card.dispatch('toggle');await runtime.settle();phase='changed';card.querySelector('.output-chip button').click();await runtime.settle();await runtime.settle();
+    runtime.browser.dispatch('focus');await runtime.settle();
+    // Exercise both sides of catalogue completion before the obsolete
+    // ensureSession continuation; no wall-clock delays or service calls.
+    finishTools(response({adapters:[]}));for(let index=0;index<delay;index++)await Promise.resolve();
+    finishProbe({ok:false,status:502,json:async()=>({})});await runtime.settle();await runtime.settle();
+    assert.equal(sessionReads,2);assert.match(runtime.doc.getElementById('app-status').textContent,/Unable to complete/);
+  }finally{runtime.restore();}
+});
+}
+
+test('a delayed catalogue success retains a newer explicit-action error',async()=>{
+  let reloading=false,finishTools;const delayed=new Promise(resolve=>{finishTools=resolve;});
+  const runtime=fixtureRuntime(html,async url=>url.endsWith('/adapters')?reloading?delayed:response({adapters}):url.endsWith('/types')?response(types):response({jobs:[]}));
+  try{
+    const app=createTrailApp(runtime.doc,runtime.browser);await runtime.settle();reloading=true;const pending=app.refresh();await runtime.settle();
+    assert.match(runtime.doc.getElementById('app-status').textContent,/Loading tools/);
+    const file=runtime.doc.getElementById('draft-file');file.files=[{size:1_048_577}];file.dispatch('change');await runtime.settle();assert.match(runtime.doc.getElementById('app-status').textContent,/smaller than 1 MiB/);
+    finishTools(response({adapters:[{...adapters[0],label:'Refreshed source'}]}));await pending;await runtime.settle();
+    assert.match(runtime.doc.querySelector('.palette-tool').textContent,/Refreshed source/);assert.match(runtime.doc.getElementById('app-status').textContent,/smaller than 1 MiB/);assert.equal(runtime.doc.getElementById('app-status').classList.contains('error'),true);
+  }finally{runtime.restore();}
+});
+
+test('an old-owner 401 cannot reset a new account but a current 401 still signs it out',async()=>{
+  let account='owner-a',finishOld,jobReads=0,currentUnauthorized=false;
+  const delayed=new Promise(resolve=>{finishOld=resolve;});
+  const signed=html.replace('data-session-path=""','data-session-path="/api/session"');
+  const unauthorized=()=>({ok:false,status:401,json:async()=>({error:'authentication_required'})});
+  const runtime=fixtureRuntime(signed,async(url)=>{
+    if(url==='/api/session')return response({authenticated:!!account,user:{subject:account,username:account}});
+    if(url.endsWith('/adapters'))return response({adapters:[{...adapters[0],label:account}]});if(url.endsWith('/types'))return response(types);
+    if(url.endsWith('/jobs')){if(++jobReads===1)return delayed;return currentUnauthorized?unauthorized():response({jobs:[]});}
+    return response({valid:true,runnable:true,connections:[],errors:[],warnings:[]});
+  });
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();await runtime.settle();runtime.doc.getElementById('tab-runs').click();await runtime.settle();
+    account='owner-b';runtime.browser.dispatch('focus');await runtime.settle();await runtime.settle();
+    assert.match(runtime.doc.querySelector('.palette-tool').textContent,/owner-b/);runtime.doc.querySelector('.palette-tool button').click();assert.equal(runtime.doc.querySelectorAll('.graph-node').length,1);
+    finishOld(unauthorized());await runtime.settle();await runtime.settle();
+    assert.equal(runtime.doc.querySelectorAll('.graph-node').length,1);assert.match(runtime.doc.querySelector('.palette-tool').textContent,/owner-b/);
+    currentUnauthorized=true;const poll=[...runtime.intervals.values()].find(item=>item.delay===5000);await poll.callback();await runtime.settle();
+    assert.equal(runtime.doc.querySelectorAll('.graph-node').length,0);assert.equal(runtime.doc.querySelectorAll('.palette-tool').length,0);assert.equal(runtime.doc.getElementById('run-open').disabled,true);
+    account='';await [...runtime.intervals.values()].find(item=>item.delay===15000).callback();await runtime.settle();assert.match(runtime.doc.getElementById('app-status').textContent,/Sign in through CanDIAPL/);
+  }finally{runtime.restore();}
+});
+
+test('unchanged run cards keep identity and a revealed job cannot be hidden by polling',async()=>{
+  const visible='visible',below='below',newId='new';let jobs=[{id:visible,name:'Visible run',status:'completed',counts:{completed:1}},{id:below,name:'Below viewport',status:'completed',counts:{completed:1}}];
+  const positions=new Map([[visible,80],[below,1200],[newId,20]]);let observer;
+  const runtime=fixtureRuntime(html,async(url)=>url.endsWith('/adapters')?response({adapters}):url.endsWith('/types')?response(types):response({jobs:JSON.parse(JSON.stringify(jobs))}));
+  const create=runtime.doc.createElement;
+  runtime.doc.createElement=tag=>{const node=create(tag);if(tag==='details')node.getBoundingClientRect=()=>{const top=positions.get(node.dataset.jobId)||0;return{top,bottom:top+80,left:0,right:600,width:600,height:80};};return node;};
+  runtime.browser.localStorage.getItem=()=> 'on';runtime.browser.matchMedia=()=>({matches:false,addEventListener(){}});
+  runtime.browser.IntersectionObserver=class{constructor(callback){this.callback=callback;this.targets=new Set();observer=this;}observe(node){this.targets.add(node);}unobserve(node){this.targets.delete(node);}disconnect(){this.targets.clear();}};
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();runtime.doc.getElementById('tab-runs').click();await runtime.settle();
+    const first=runtime.doc.querySelector(`[data-job-id="${visible}"]`),offscreen=runtime.doc.querySelector(`[data-job-id="${below}"]`),root=runtime.doc.getElementById('job-list');
+    assert.equal(first.classList.contains('scroll-visible'),true);assert.equal(offscreen.classList.contains('scroll-reveal'),true);assert.equal(offscreen.classList.contains('scroll-visible'),false);
+    observer.callback([{target:first,isIntersecting:false}]);assert.equal(first.classList.contains('scroll-visible'),true);
+    let replacements=0;const replace=root.replaceChildren.bind(root);root.replaceChildren=(...nodes)=>{replacements++;return replace(...nodes);};
+    const poll=[...runtime.intervals.values()].find(item=>item.delay===5000);for(let index=0;index<3;index++){await poll.callback();await runtime.settle();}
+    assert.equal(runtime.doc.querySelector(`[data-job-id="${visible}"]`)===first,true);assert.equal(runtime.doc.querySelector(`[data-job-id="${below}"]`)===offscreen,true);assert.equal(replacements,0);
+    positions.set(below,180);observer.callback([{target:offscreen,isIntersecting:true}]);assert.equal(offscreen.classList.contains('scroll-visible'),true);assert.equal(observer.targets.has(offscreen),false);
+    observer.callback([{target:offscreen,isIntersecting:false}]);assert.equal(offscreen.classList.contains('scroll-visible'),true);
+    jobs=[{id:newId,name:'New run',status:'completed',counts:{completed:1}},...jobs];await poll.callback();await runtime.settle();
+    assert.equal(root.children[1]===first,true);assert.equal(root.children[2]===offscreen,true);assert.equal(replacements,0);assert.equal(root.children[0].classList.contains('scroll-reveal'),true);
+  }finally{runtime.restore();}
+});
+
+test('unchanged output details preserve focused in-flight controls while updated job status stays current',async()=>{
+  const id='12345678-1234-4234-8234-123456789abc',handoffId='a'.repeat(64);let job={id,name:'Existing output',status:'running',counts:{completed:1,running:1}},finishHandoff,detailReads=0;
+  const handoff=new Promise(resolve=>{finishHandoff=resolve;}),page={sliceOffset:0,totalSlices:1,slices:[{id:'slice-00000',status:'completed',steps:{fit:{status:'completed'}},outputOptions:[{taskId:'fit',outputName:'model',artifactId:'b'.repeat(64),label:'model.fits',kind:'image',available:true}]}]};
+  const savedNow=Date.now;let now=savedNow();Date.now=()=>now;
+  const runtime=fixtureRuntime(html,async(url)=>{if(url.endsWith('/adapters'))return response({adapters});if(url.endsWith('/types'))return response(types);if(url.endsWith('/handoffs'))return handoff;if(url.includes('?offset=')){detailReads++;return response(JSON.parse(JSON.stringify(page)));}return response({jobs:[{...job,counts:{...job.counts}}]});});
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();runtime.doc.getElementById('tab-runs').click();await runtime.settle();
+    const card=runtime.doc.querySelector('.job');card.open=true;card.dispatch('toggle');await runtime.settle();const view=card.querySelector('.output-chip button');view.focus();view.click();await runtime.settle();assert.equal(view.disabled,true);
+    const poll=[...runtime.intervals.values()].find(item=>item.delay===5000);now+=5000;await poll.callback();await runtime.settle();
+    assert.equal(detailReads,2);assert.equal(runtime.doc.querySelector('.job')===card,true);assert.equal(card.querySelector('.output-chip button')===view,true);assert.equal(view.disabled,true);assert.equal(runtime.doc.getElementById('job-list').contains(runtime.doc.activeElement),true);
+    finishHandoff(response({schemaVersion:1,id:handoffId,kind:'image'}));await runtime.settle();await runtime.settle();assert.equal(view.disabled,false);
+    job={...job,status:'completed',counts:{completed:2}};now+=5000;await poll.callback();await runtime.settle();
+    assert.equal(runtime.doc.querySelector('.job')===card,true);assert.match(card.querySelector('summary').textContent,/2\/2 items complete/);assert.equal(card.querySelectorAll('button').some(button=>/Cancel remaining|Retry remote/.test(button.textContent)),false);
+  }finally{Date.now=savedNow;runtime.restore();}
+});
+
+test('removed run detail responses cannot overwrite a later card with the same id',async()=>{
+  const id='reappearing';let jobs=[{id,name:'First appearance',status:'completed',counts:{completed:1}}],finishOld,reads=0;
+  const delayed=new Promise(resolve=>{finishOld=resolve;});
+  const page=label=>({sliceOffset:0,totalSlices:1,slices:[{id:'slice',target:{id:label},status:'completed',steps:{}}]});
+  const {doc,instance}=monitor('/api/pipeline-builder/jobs',async url=>url.includes('?offset=')?++reads===1?delayed:page('Current item'):{jobs});
+  await instance.update();let card=doc.querySelector('.job');card.open=true;card.dispatch('toggle');await Promise.resolve();
+  jobs=[];await instance.update();jobs=[{id,name:'New appearance',status:'completed',counts:{completed:1}}];await instance.update();
+  card=doc.querySelector('.job');card.open=true;card.dispatch('toggle');for(let index=0;index<8;index++)await Promise.resolve();assert.match(card.textContent,/Current item/);
+  finishOld(page('Obsolete item'));for(let index=0;index<8;index++)await Promise.resolve();assert.match(card.textContent,/Current item/);assert.doesNotMatch(card.textContent,/Obsolete/);instance.destroy();
 });

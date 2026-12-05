@@ -3,7 +3,7 @@ import {button, element, icon, fixedPath, requestJson} from "./ui.js";
 /** Owner-scoped read-only polling; cancellation and output handoff need explicit clicks. */
 export function createRunMonitor({document: doc = document, root, status, refresh, jobsPath, request = requestJson, isActive = () => true, onOutput, onRender, timer = setInterval, clearTimer = clearInterval}) {
   const base = fixedPath(jobsPath);
-  const open = new Set(), pages = new Map(), offsets = new Map(), views = new Map(), loading = new Set();
+  const open = new Set(), pages = new Map(), offsets = new Map(), views = new Map(), loading = new Set(), cards = new Map();
   let generation = 0, updating = false, stopped = false;
   const el = (tag, className, text) => element(tag, className, text, doc);
   const btn = (label, symbol, className) => button(label, symbol, className, doc);
@@ -58,7 +58,8 @@ export function createRunMonitor({document: doc = document, root, status, refres
   }
 
   async function loadPage(job, force = false) {
-    if (stopped || loading.has(job.id)) return;
+    const record = cards.get(job.id);
+    if (stopped || !record || loading.has(job.id)) return;
     const cached = pages.get(job.id);
     if (!force && cached && Date.now() - cached.fetchedAt < 4000) return;
     loading.add(job.id);
@@ -67,22 +68,25 @@ export function createRunMonitor({document: doc = document, root, status, refres
     offsets.set(job.id, history);
     try {
       const data = await request(base + "/" + encodeURIComponent(job.id) + "?offset=" + history.at(-1) + "&limit=100");
-      if (stopped || generation !== owned) return;
-      pages.set(job.id, {data, fetchedAt: Date.now()});
-      renderPage(job);
-    } catch (error) {if (!stopped && generation === owned) message(error.message, true);}
-    finally {if (generation === owned) loading.delete(job.id);}
+      if (stopped || generation !== owned || cards.get(job.id) !== record) return;
+      pages.set(job.id, {data, signature: JSON.stringify(data), fetchedAt: Date.now()});
+      renderPage(record.job);
+    } catch (error) {if (!stopped && generation === owned && cards.get(job.id) === record) message(error.message, true);}
+    finally {if (generation === owned && cards.get(job.id) === record) loading.delete(job.id);}
   }
 
   function renderPage(job) {
-    const slices = views.get(job.id);
-    if (!slices) return;
-    const data = pages.get(job.id)?.data;
+    const record = cards.get(job.id), slices = views.get(job.id);
+    if (!record || !slices) return;
+    const page = pages.get(job.id), data = page?.data;
+    const history = offsets.get(job.id) || [0];
+    const key = JSON.stringify([page?.signature, job.status, history.length]);
+    if (record.pageKey === key) return;
+    record.pageKey = key;
     slices.replaceChildren();
     if (!data) {slices.append(el("p", "job-meta", "Loading item details…")); return;}
     for (const slice of data.slices || []) slices.append(renderSlice(job, slice));
     const actions = el("div", "actions");
-    const history = offsets.get(job.id) || [0];
     if (history.length > 1) {
       const previous = btn("Previous", null);
       previous.addEventListener("click", () => {history.pop(); offsets.set(job.id, history); loadPage(job, true);});
@@ -114,22 +118,31 @@ export function createRunMonitor({document: doc = document, root, status, refres
 
   function renderJob(job) {
     const details = el("details", "job");
+    const summary = el("summary"), slices = el("div", "slices");
+    const record = {job, details, summary, summaryKey: null, pageKey: null};
+    cards.set(job.id, record); views.set(job.id, slices);
     details.dataset.jobId = job.id;
     details.open = open.has(job.id);
     details.addEventListener("toggle", () => {
-      if (details.open) {open.add(job.id); loadPage(job);}
+      if (details.open) {open.add(job.id); loadPage(record.job);}
       else open.delete(job.id);
       onRender?.(root);
     });
-    const summary = el("summary");
-    const info = el("div");
-    info.append(el("div", "job-title", job.name || "Pipeline run"), el("div", "job-meta", date(job.createdAt)));
-    const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
-    summary.append(info, el("span", "summary-count job-meta", (job.counts?.completed || 0) + "/" + total + " items complete"), badge(job.status));
-    details.append(summary);
-    const slices = el("div", "slices");
-    views.set(job.id, slices); details.append(slices); renderPage(job);
-    return details;
+    details.append(summary, slices);
+    return record;
+  }
+
+  function updateJob(record, job) {
+    record.job = job;
+    const key = JSON.stringify([job.name, job.createdAt, job.counts, job.status]);
+    if (record.summaryKey !== key) {
+      const info = el("div");
+      info.append(el("div", "job-title", job.name || "Pipeline run"), el("div", "job-meta", date(job.createdAt)));
+      const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
+      record.summary.replaceChildren(info, el("span", "summary-count job-meta", (job.counts?.completed || 0) + "/" + total + " items complete"), badge(job.status));
+      record.summaryKey = key;
+    }
+    renderPage(job);
   }
 
   async function update() {
@@ -140,7 +153,15 @@ export function createRunMonitor({document: doc = document, root, status, refres
       const data = await request(base);
       if (stopped || generation !== owned) return;
       const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-      root.replaceChildren(...jobs.map(renderJob));
+      const ids = new Set(jobs.map(job => job.id));
+      for (const [id, record] of cards) if (!ids.has(id)) {
+        record.details.remove(); cards.delete(id); open.delete(id); pages.delete(id); offsets.delete(id); views.delete(id); loading.delete(id);
+      }
+      for (const [index, job] of jobs.entries()) {
+        const record = cards.get(job.id) || renderJob(job);
+        updateJob(record, job);
+        if (root.children[index] !== record.details) root.insertBefore(record.details, root.children[index] || null);
+      }
       onRender?.(root);
       await Promise.allSettled(jobs.filter(job => open.has(job.id)).map(job => loadPage(job)));
       if (stopped || generation !== owned) return;
@@ -153,7 +174,7 @@ export function createRunMonitor({document: doc = document, root, status, refres
   const interval = timer(update, 5000);
   return {
     update,
-    reset() {generation++; updating = false; open.clear(); pages.clear(); offsets.clear(); views.clear(); loading.clear(); root.replaceChildren(); refresh.disabled = false; message("Open Runs to load your pipelines.");},
+    reset() {generation++; updating = false; open.clear(); pages.clear(); offsets.clear(); views.clear(); loading.clear(); cards.clear(); root.replaceChildren(); refresh.disabled = false; message("Open Runs to load your pipelines.");},
     destroy() {stopped = true; generation++; clearTimer(interval); refresh.removeEventListener("click", update); doc.removeEventListener("visibilitychange", update);},
   };
 }

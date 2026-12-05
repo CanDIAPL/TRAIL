@@ -20,8 +20,8 @@ export function createTrailApp(doc = document, browser = window) {
   };
   const history = [], future = [], drafts = new Map();
   const validationRequest = latestRequest(), compilationRequest = latestRequest(), catalogueRequest = latestRequest(), sessionRequest = latestRequest();
-  let validationTimer, sessionBusy = false, moveSnapshot = null;
-  const status = (message = "", error = false) => {$("app-status").textContent = message; $("app-status").className = "app-status" + (error ? " error" : "");};
+  let validationTimer, sessionBusy = false, moveSnapshot = null, statusOwner = null;
+  const status = (message = "", error = false, owner = null) => {statusOwner = owner; $("app-status").textContent = message; $("app-status").className = "app-status" + (error ? " error" : "");};
   const inline = (id, message = "", error = false) => {$(id).textContent = message; $(id).className = "inline-status" + (error ? " error" : "");};
   for (const placeholder of doc.querySelectorAll("[data-icon]")) placeholder.replaceWith(icon(placeholder.dataset.icon, doc));
   const motion = createMotion(doc, browser);
@@ -33,7 +33,7 @@ export function createTrailApp(doc = document, browser = window) {
       if (epoch !== state.ownerEpoch) throw new DOMException("The account changed.", "AbortError");
       return response;
     } catch (error) {
-      if (error.status === 401 && state.authenticated) resetAccount("");
+      if (error.status === 401 && epoch === state.ownerEpoch && state.authenticated) resetAccount("");
       throw error;
     }
   }
@@ -401,9 +401,11 @@ export function createTrailApp(doc = document, browser = window) {
       const account = session.authenticated && typeof subject === "string" && subject ? subject : "";
       const changed = account !== state.account;
       if (changed) {resetAccount(account); if (account) await loadTools();}
-      if (!account) status("Sign in through CanDIAPL to use your tools and runs.", true);
+      if (!operation.current()) return false;
+      if (!account) status("Sign in through CanDIAPL to use your tools and runs.", true, "session");
+      else if (statusOwner === "session") status("");
       return !!account && !changed;
-    } catch (error) {if (operation.current() && error.name !== "AbortError") status(error.message, true); return false;}
+    } catch (error) {if (operation.current() && error.name !== "AbortError") status(error.message, true, "session"); return false;}
   }
   async function refreshSession() {
     if (!sessionPath || sessionBusy || doc.hidden) return;
@@ -413,7 +415,7 @@ export function createTrailApp(doc = document, browser = window) {
   async function loadTools() {
     if (!apiPath || !state.authenticated) return;
     const operation = catalogueRequest.begin(), owner = state.ownerEpoch;
-    status("Loading tools…");
+    status("Loading tools…", false, "catalogue");
     try {
       const [catalogue, types] = await Promise.all([
         request(apiPath + "/adapters", {signal: operation.signal}), request(apiPath + "/types", {signal: operation.signal}),
@@ -424,7 +426,8 @@ export function createTrailApp(doc = document, browser = window) {
       state.types = Array.isArray(types.types) ? types.types : []; state.baseTypes = Array.isArray(types.baseTypes) ? types.baseTypes : [];
       renderPalette(); state.local = localValidation(state.graph, state.baseTypes); canvas.render(state.graph, state.positions, currentValidation());
       if (state.definition) loadDefinition(state.definitionId);
-      status(""); scheduleValidation();
+      if (statusOwner === "catalogue") status("");
+      scheduleValidation();
     } catch (error) {
       if (!operation.current() || error.name === "AbortError") return;
       status(error.message, true); $("tool-list").replaceChildren(); const retry = btn("Retry tools", "refresh"); retry.addEventListener("click", loadTools); $("tool-list").append(retry);

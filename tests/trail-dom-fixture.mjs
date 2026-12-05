@@ -40,6 +40,12 @@ export class FixtureElement {
   toggleAttribute(name, force) {const enabled = force ?? !this.hasAttribute(name); enabled ? this.setAttribute(name, '') : this.removeAttribute(name); return enabled;}
   append(...nodes) {for (const node of nodes) {if (typeof node === 'string') {const text = new FixtureElement('#text', this.ownerDocument); text.textContent = node; this.append(text); continue;} node.remove(); node.parentElement = this; this.children.push(node);}}
   appendChild(node) {this.append(node); return node;}
+  insertBefore(node, before) {
+    if (node === before) return node;
+    if (before !== null && before.parentElement !== this) throw new Error('Reference node is not a child');
+    node.remove(); const index = before === null ? this.children.length : this.children.indexOf(before);
+    node.parentElement = this; this.children.splice(index, 0, node); return node;
+  }
   replaceChildren(...nodes) {for (const child of this.children) child.parentElement = null; this.children = []; this._text = ''; this.append(...nodes);}
   replaceWith(node) {if (!this.parentElement) return; const parent = this.parentElement, index = parent.children.indexOf(this); this.parentElement = null; node.parentElement = parent; parent.children[index] = node;}
   remove() {if (this.parentElement) {const parent = this.parentElement; parent.children = parent.children.filter(node => node !== this); this.parentElement = null;}}

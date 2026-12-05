@@ -2,6 +2,7 @@
 export function createMotion(doc = document, browser = window) {
   const header = doc.querySelector(".app-header");
   const reduced = browser.matchMedia?.("(prefers-reduced-motion: reduce)");
+  const revealedJobs = new WeakSet();
   let observer;
   function enabled() {
     let preference = true;
@@ -13,12 +14,21 @@ export function createMotion(doc = document, browser = window) {
     observer?.disconnect(); observer = null;
     if (!enabled()) {
       header?.classList.add("is-materialized");
-      for (const item of doc.querySelectorAll(".scroll-reveal")) item.classList.add("scroll-visible");
+      for (const item of doc.querySelectorAll(".scroll-reveal")) {
+        item.classList.add("scroll-visible");
+        if (item.matches(".job")) revealedJobs.add(item);
+      }
       return;
     }
     if (typeof browser.IntersectionObserver === "function") {
       observer = new browser.IntersectionObserver(entries => {
-        for (const entry of entries) entry.target.classList.toggle("scroll-visible", entry.isIntersecting);
+        for (const entry of entries) {
+          if (entry.target.matches(".job")) {
+            if (entry.isIntersecting && !revealedJobs.has(entry.target)) {
+              revealedJobs.add(entry.target); entry.target.classList.add("scroll-visible"); observer?.unobserve(entry.target);
+            }
+          } else entry.target.classList.toggle("scroll-visible", entry.isIntersecting);
+        }
       }, {threshold: .05, rootMargin: "0px 0px -44px 0px"});
     }
   }
@@ -26,18 +36,22 @@ export function createMotion(doc = document, browser = window) {
     const reveal = enabled() && observer;
     // Keep graph controls and movable nodes immediately visible. Reveal only document panels.
     for (const item of root.querySelectorAll(".definition-panel, .generated-panel, .job")) {
-      // Polling replaces job cards. An expanded result is an active control,
-      // so it must never restart the hidden entrance state on a new DOM node.
-      if (item.matches(".job") && item.open) {
+      const job = item.matches(".job");
+      // Job cards reveal once. Polling and late observer entries must not hide them again.
+      if (job && (item.open || revealedJobs.has(item))) {
+        revealedJobs.add(item);
         observer?.unobserve(item);
-        item.classList.remove("scroll-reveal", "scroll-visible");
+        if (item.open) item.classList.remove("scroll-reveal", "scroll-visible");
+        else if (item.classList.contains("scroll-reveal")) item.classList.add("scroll-visible");
         continue;
       }
-      if (!reveal) continue;
+      if (!reveal) {if (job) revealedJobs.add(item); continue;}
       item.classList.add("scroll-reveal");
       const rect = item.getBoundingClientRect();
-      item.classList.toggle("scroll-visible", rect.top < browser.innerHeight && rect.bottom > 0);
-      observer.observe(item);
+      const visible = rect.top < browser.innerHeight && rect.bottom > 0;
+      item.classList.toggle("scroll-visible", visible);
+      if (job && visible) {revealedJobs.add(item); observer.unobserve(item);}
+      else observer.observe(item);
     }
   }
   update();
