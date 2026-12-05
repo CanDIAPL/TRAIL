@@ -13,6 +13,7 @@ import copy
 from typing import Any
 
 from ..metadata import ValidationError, identifier, json_data, task_manifest
+from ..type_catalog import compatibility_errors
 
 
 def _literal(value: Any) -> str:
@@ -122,14 +123,9 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
             raise ValidationError("Connection references a missing task or port")
         if destination in producers:
             raise ValidationError("An input can receive only one connection")
-        if output["type"] != input_["type"] and input_["type"] != "any" and (output["type"], input_["type"]) != ("integer", "number"):
-            raise ValidationError("Connected ports must have compatible types")
-        if output["cardinality"] != input_["cardinality"] and (output["cardinality"], input_["cardinality"]) != ("one", "optional"):
-            raise ValidationError("Connected ports must have compatible cardinality")
-        if output.get("units") and input_.get("units") and output["units"] != input_["units"]:
-            raise ValidationError("Connected ports must have matching units")
-        if output["cardinality"] == "optional" and input_["required"] and input_["cardinality"] != "optional":
-            raise ValidationError("Optional outputs cannot satisfy required inputs")
+        errors = compatibility_errors(output, input_)
+        if errors:
+            raise ValidationError(errors[0]["message"])
         producers[destination] = source
         input_["dataset"] = output["dataset"]
         graph[source[0]].add(destination[0])

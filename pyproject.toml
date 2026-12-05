@@ -23,4 +23,4 @@ silken = "trail.integrations.silken:register"
 where = ["src"]
 
 [tool.setuptools.package-data]
-trail = ["static/*"]
+trail = ["static/*", "copilot/*.mjs", "copilot/package*.json"]

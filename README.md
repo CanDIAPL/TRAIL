@@ -71,6 +71,10 @@ All private API routes require a server credential in Authorization: Bearer … 
 | GET /healthz | Non-sensitive service/runtime health |
 | GET /api/build-info | Version, source commit and compiler schema version |
 | GET /api/adapters | Installed, approved adapters with their I/O declarations |
+| GET /api/types | Canonical general and astronomy port presets and compatibility rules |
+| POST /api/validate-pipeline | Diagnose every submitted connection and report execution readiness |
+| GET /api/autofill/status | Verify the configured Copilot model and effort without inference |
+| POST /api/autofill | Suggest reviewed I/O metadata from an authorized immutable repository revision |
 | POST /api/compile | Compile one declared task |
 | POST /api/compile-pipeline | Validate and compile a declared DAG |
 | POST /api/jobs | Execute a declared graph with independent slices, or an enabled integration preset |
@@ -78,10 +82,14 @@ All private API routes require a server credential in Authorization: Bearer … 
 | GET /api/jobs/{id} | Per-slice steps, artifacts and results |
 | GET /api/jobs/{id}/events | Current incremental slice state |
 | DELETE /api/jobs/{id} | Cancel unfinished slices and their active remote steps |
+| POST /api/jobs/{id}/handoffs | Issue an owner-bound opaque handoff for a selected completed output |
+| GET /api/handoffs/silken/{id} | Resolve that handoff for an authenticated receiving gateway |
 
 `examples/numeric-job.json` contains an independent numeric graph. Its `pipeline` object can also be sent to the graph compiler. The optional SILKEN example is in `examples/astrophot-pipeline.json`, with generated source and YAML in `examples/compiled-astrophot.json`. The externalInputs list explicitly names every required input that must be ingested into Butler before a general graph executes. Unwired required inputs, cycles, incompatible types/units/cardinalities and multiply bound inputs are rejected.
 
 The generic compiler accepts at most 16 tasks and 64 edges. The pipetask backend maps those ordinary typed ports to StructuredDataDict envelopes {"schemaVersion":1,"value":…} so primitive, array and object values retain their type when crossing Butler. The generated wrapper unwraps values before calling the installed function. Collections and file artifacts remain server-managed.
+
+The `/launch/trail` single-page workspace contains wrapper, pipeline and run tabs. Its graph editor keeps incompatible wires visible for correction, while the authoritative compiler and run endpoint reject invalid graphs. Registered metadata remains distinct from an installed execution adapter; a descriptive tool card does not grant permission to execute repository code. See [the editor, autofill and handoff contract](docs/editor-autofill.md) for port rules, gateway authentication, source-reading limits and the completed-output flow.
 
 The run endpoint accepts the same declared graph as the compiler and executes it over independent slices. Each task must exactly match an installed adapter's input/output names, base types and cardinalities. The service recompiles the declaration; callers cannot upload generated source. Installing another astronomy tool requires a reviewed adapter implementation. No survey-specific ports or sky coordinates are required by the generic run API.
 
@@ -170,9 +178,9 @@ CADC credentials remain in SILKEN. The pipeline process sees the server callback
 
 ## Staging deployment
 
-The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The current staging deployment explicitly enables the SILKEN integration. MMP mounts TRAIL's non-sensitive UI at `/launch/trail` and lists it at `/tools/trail`. Compiler generation remains a separate MMP builder feature.
+The service listens on port **8000**, using host networking behind the existing Arbutus security group and host firewall. The process runs as UID/GID 65532 and private state uses mode 0700. The current staging deployment explicitly enables the SILKEN integration. MMP mounts TRAIL's non-sensitive single-page UI at `/launch/trail` and lists it at `/tools/trail`; wrapper generation, graph editing and run monitoring share that page.
 
-TRAIL does not implement standalone browser sign-in. An authenticated gateway is needed to expose private jobs to a browser. Configure `TRAIL_UI_JOBS_PATH`, `TRAIL_UI_BUILDER_PATH` and `TRAIL_UI_TOOLS_PATH` as deployment-only, fixed same-origin paths. Staging explicitly uses `/api/pipeline-builder/jobs`, `/pipeline-builder` and `/tools`. External origins, query strings and traversal are rejected. With no jobs path configured, the landing page explains the gateway requirement and makes no private API requests. Service credentials stay on the server and are never inserted into the page.
+TRAIL does not implement standalone browser sign-in. An authenticated gateway is needed to expose private APIs to a browser. Configure `TRAIL_UI_API_PATH`, `TRAIL_UI_JOBS_PATH`, `TRAIL_UI_SESSION_PATH`, `TRAIL_UI_OUTPUT_PATH` and `TRAIL_UI_TOOLS_PATH` as deployment-only, fixed same-origin paths. Staging uses `/api/pipeline-builder`, `/api/pipeline-builder/jobs`, `/api/session`, `/workspace` and `/tools`, respectively. External origins, query strings and traversal are rejected. With no API or jobs path configured, the page explains the gateway requirement and makes no private API requests. Service credentials stay on the server and are never inserted into the page.
 
 The Python package is `trail`, installed from `candiapl-trail`; the command is `trail`. Service configuration uses `TRAIL_*` settings, and reviewed adapter extensions register through `candiapl.trail.adapters`. The deployment uses the `trail-staging` VM, SSH alias and Compose project. The external `pipetask` command is the installed execution backend.
 

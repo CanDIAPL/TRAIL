@@ -15,13 +15,19 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .autofill import AutofillService
+from .autofill_provider import configured_provider
+from .autofill_sources import AutofillError
 from .compiler import compile_graph, compile_task
 from .execution import get_executor
 from .jobs import IdempotencyConflict, JobStore
+from .handoffs import HandoffError, HandoffStore
 from .metadata import ValidationError
 from .orchestrator import JobManager
 from .registry import catalog, integration_health, preset_catalog, public_catalog
 from .security import authenticated_owner
+from .type_catalog import public_types
+from .validation import validate_pipeline
 
 
 def ui_path(setting: str) -> str:
@@ -32,14 +38,18 @@ def ui_path(setting: str) -> str:
     return value
 
 
-def create_app(*, root: Path | None = None, token: str | None = None, start_workers: bool = True) -> FastAPI:
+def create_app(*, root: Path | None = None, token: str | None = None, start_workers: bool = True, autofill=None) -> FastAPI:
     state_root = root or Path(os.environ.get("TRAIL_STATE_DIR", "/var/lib/trail"))
     api_token = token if token is not None else os.environ.get("TRAIL_API_TOKEN", "")
     store = JobStore(state_root)
+    handoffs = HandoffStore(store)
     manager = JobManager(store, int(os.environ.get("TRAIL_CONCURRENCY", "2")))
+    autofill = autofill or AutofillService(state_root, configured_provider())
     jobs_path = ui_path("TRAIL_UI_JOBS_PATH")
-    builder_path = ui_path("TRAIL_UI_BUILDER_PATH")
+    api_path = ui_path("TRAIL_UI_API_PATH") or (jobs_path.removesuffix("/jobs") if jobs_path.endswith("/jobs") else "")
     tools_path = ui_path("TRAIL_UI_TOOLS_PATH")
+    session_path = ui_path("TRAIL_UI_SESSION_PATH")
+    output_path = ui_path("TRAIL_UI_OUTPUT_PATH")
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
@@ -53,9 +63,12 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         yield
         if start_workers:
             manager.stop()
+        await autofill.close()
 
     app = FastAPI(title="TRAIL", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store = store
+    app.state.handoffs = handoffs
+    app.state.autofill = autofill
     static_root = Path(__file__).parent / "static"
     base_path = os.environ.get("TRAIL_BASE_PATH", "/launch/trail").rstrip("/")
     if not re.fullmatch(r"/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", base_path):
@@ -106,6 +119,14 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     async def conflict(request, exc):
         return JSONResponse({"error": str(exc)}, status_code=409)
 
+    @app.exception_handler(AutofillError)
+    async def autofill_error(request, exc):
+        return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status)
+
+    @app.exception_handler(HandoffError)
+    async def handoff_error(request, exc):
+        return JSONResponse({"error": exc.message}, status_code=exc.status)
+
     @app.get("/healthz")
     async def health():
         try:
@@ -126,9 +147,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         links = []
         if tools_path:
             links.append(f'<a class="secondary" href="{html.escape(tools_path, quote=True)}">All tools</a>')
-        if builder_path:
-            links.append(f'<a class="button" href="{html.escape(builder_path, quote=True)}">Build a pipeline <span aria-hidden="true">↗</span></a>')
-        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", prefix).replace("__NAVIGATION__", "".join(links)).replace("__JOBS_PATH__", html.escape(jobs_path, quote=True))
+        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", prefix).replace("__NAVIGATION__", "".join(links)).replace("__JOBS_PATH__", html.escape(jobs_path, quote=True)).replace("__API_PATH__", html.escape(api_path, quote=True)).replace("__SESSION_PATH__", html.escape(session_path, quote=True)).replace("__OUTPUT_PATH__", html.escape(output_path, quote=True))
 
     for prefix in launch_paths:
         app.add_api_route(prefix, landing, response_class=HTMLResponse, methods=["GET"])
@@ -138,6 +157,26 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     async def adapters(request: Request):
         identity(request)
         return {"schemaVersion": 1, "adapters": public_catalog()}
+
+    @app.get("/api/types")
+    async def types(request: Request):
+        identity(request)
+        return public_types()
+
+    @app.post("/api/validate-pipeline")
+    async def validate_pipeline_(request: Request):
+        identity(request)
+        return validate_pipeline(await body(request), catalog())
+
+    @app.get("/api/autofill/status")
+    async def autofill_status(request: Request):
+        identity(request)
+        return await autofill.availability()
+
+    @app.post("/api/autofill")
+    async def autofill_(request: Request):
+        owner, _ = identity(request)
+        return await autofill.analyze(owner, await body(request), request.headers.get("x-candiapl-repository"))
 
     @app.post("/api/compile")
     async def compile_(request: Request):
@@ -173,6 +212,16 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     async def events(job_id: str, request: Request, offset: int = 0, limit: int = 100):
         value = await get_job(job_id, request, offset, limit)
         return {**value, "jobId": job_id}
+
+    @app.post("/api/jobs/{job_id}/handoffs", status_code=201)
+    async def create_handoff(job_id: str, request: Request):
+        owner, _ = identity(request)
+        return handoffs.create(owner, job_id, await body(request))
+
+    @app.get("/api/handoffs/silken/{handoff_id}")
+    async def resolve_handoff(handoff_id: str, request: Request):
+        owner, _ = identity(request)
+        return handoffs.resolve(owner, handoff_id)
 
     @app.delete("/api/jobs/{job_id}", status_code=202)
     async def cancel(job_id: str, request: Request):

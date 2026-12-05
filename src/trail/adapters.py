@@ -65,6 +65,8 @@ def dispatch(adapter_id: str, parameters: dict, inputs: dict) -> dict:
         for port in entry.outputs:
             validate_value(result[port["name"]], variable(port, "Installed output"))
         json_data(result, max_bytes=4_194_304)
+        if state_path is not None:
+            private_json(state_path.with_name(task_id + ".outputs.json"), result)
         mark("completed")
         return result
     except Exception as exc:

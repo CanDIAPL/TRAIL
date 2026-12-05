@@ -47,6 +47,25 @@ and configured callback. A failed activation restores the previous release when
 one exists. State is a persistent 0700 bind mount owned by UID/GID 65532. The
 container has a read-only root, dropped capabilities and bounded resources.
 
+Autofill additionally uses the dedicated `TRAIL_COPILOT_TOKEN` GitHub repository
+secret. Before activating this Compose revision, materialize its value through
+the protected staging operator at `/opt/trail-staging/secrets/copilot-token`,
+owned by UID/GID 65532 with mode 0400. The Compose bind requires that existing
+regular file and mounts it read-only at `/run/secrets/trail-copilot-token`.
+`install-runtime.py` manages only the API/callback credentials; it does not read,
+rotate or recreate the Copilot credential. Never pass the token to a Docker build
+or credential-bearing PR job. The official SDK dependencies are locked in
+`src/trail/copilot/package-lock.json`; the container builds them without account
+credentials. The model is `gpt-6-luna`, requested mode `instant`, actual advertised
+provider effort `none`. Verify authenticated `/api/autofill/status` after
+activation, then a bounded human-reviewed suggestion; ordinary health does not
+claim that model inference succeeded.
+
+The SPA uses fixed gateway paths for API, job, session and output operations:
+`/api/pipeline-builder`, `/api/pipeline-builder/jobs`, `/api/session` and
+`/workspace`. MMP binds repository authorization on autofill and supplies verified
+user identity; a browser never sees TRAIL or Copilot service credentials.
+
 Use the existing authenticated MMP `register-vm` and `register-launch` helpers to
 register the owned instance and staging route. The launch payload is:
 

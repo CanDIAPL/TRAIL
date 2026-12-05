@@ -139,7 +139,7 @@ class GatewayConfigurationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.environment = patch.dict(os.environ, {"TRAIL_INTEGRATIONS": "", "TRAIL_UI_JOBS_PATH": "", "TRAIL_UI_BUILDER_PATH": "", "TRAIL_UI_TOOLS_PATH": ""})
+        self.environment = patch.dict(os.environ, {"TRAIL_INTEGRATIONS": "", "TRAIL_UI_JOBS_PATH": "", "TRAIL_UI_API_PATH": "", "TRAIL_UI_SESSION_PATH": "", "TRAIL_UI_OUTPUT_PATH": "", "TRAIL_UI_TOOLS_PATH": ""})
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
@@ -154,17 +154,20 @@ class GatewayConfigurationTests(unittest.TestCase):
             self.assertNotIn("callbacksConfigured", health)
             page = client.get("/").text
             self.assertIn('data-jobs-path=""', page)
-            self.assertIn("Generate wrappers", page)
-            self.assertIn("Run pipelines", page)
+            self.assertIn('id="tab-wrappers"', page)
+            self.assertIn('id="tab-runs"', page)
             for private in ("t" * 40, "SILKEN", "AstroPhot", "/pipeline-builder", "__NAVIGATION__"):
                 self.assertNotIn(private, page)
 
     def test_gateway_routes_are_deployment_only_fixed_same_origin_paths(self):
-        settings = {"TRAIL_UI_JOBS_PATH": "/api/pipeline-builder/jobs", "TRAIL_UI_BUILDER_PATH": "/pipeline-builder", "TRAIL_UI_TOOLS_PATH": "/tools"}
+        settings = {"TRAIL_UI_JOBS_PATH": "/api/pipeline-builder/jobs", "TRAIL_UI_API_PATH": "/api/pipeline-builder", "TRAIL_UI_SESSION_PATH": "/api/session", "TRAIL_UI_OUTPUT_PATH": "/workspace", "TRAIL_UI_TOOLS_PATH": "/tools"}
         with patch.dict(os.environ, settings), TestClient(self.app()) as client:
             page = client.get("/?jobs_path=https://other.invalid", headers={"X-Trail-Jobs-Path": "https://other.invalid"}).text
             self.assertIn('data-jobs-path="/api/pipeline-builder/jobs"', page)
-            self.assertIn('href="/pipeline-builder"', page)
+            self.assertNotIn('href="/pipeline-builder"', page)
+            self.assertIn('data-api-path="/api/pipeline-builder"', page)
+            self.assertIn('data-session-path="/api/session"', page)
+            self.assertIn('data-output-path="/workspace"', page)
             self.assertIn('href="/tools"', page)
             self.assertNotIn("other.invalid", page)
             self.assertEqual(client.get("/api/jobs").status_code, 401)

@@ -8,9 +8,11 @@ import math
 import re
 from typing import Any
 
+from .type_catalog import BASE_TYPES, SEMANTIC_TYPES
+
 IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 ADAPTER_ID = re.compile(r"^[a-z][a-z0-9_.-]{0,95}$")
-TYPES = {"string", "integer", "number", "boolean", "file", "table", "array", "object", "any"}
+TYPES = set(BASE_TYPES)
 CARDINALITIES = {"one", "optional", "many", "unknown"}
 RESERVED = {"self", "config", "config_json", "log", "metadata", "connections", "run", "runQuantum", "ConfigClass", "_DefaultName", "init", "inputs", "outputs", "json", "pexConfig", "pipeBase", "cT", "dispatch", "parameters", "values", "unwrap_value", "wrap_value"}
 
@@ -60,14 +62,14 @@ def identifier(value: Any, label: str) -> str:
 def variable(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValidationError(f"{label} must be an object")
-    allowed = {"name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema"}
+    allowed = {"name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema", "semanticType", "mediaType"}
     if set(value) - allowed:
         raise ValidationError(f"Unknown {label} field: {sorted(set(value) - allowed)[0]}")
     name = identifier(value.get("name"), f"{label}.name")
     dataset = identifier(value.get("dataset", name), f"{label}.dataset")
     dtype = value.get("type", "any")
     cardinality = value.get("cardinality", "one")
-    if dtype not in TYPES or cardinality not in CARDINALITIES:
+    if not isinstance(dtype, str) or dtype not in TYPES or not isinstance(cardinality, str) or cardinality not in CARDINALITIES:
         raise ValidationError(f"Unsupported type or cardinality for {name}")
     required = value.get("required", True)
     if type(required) is not bool:
@@ -75,6 +77,14 @@ def variable(value: Any, label: str) -> dict[str, Any]:
     description = value.get("description", "")
     if not isinstance(description, str) or len(description) > 2048:
         raise ValidationError("Description must contain at most 2048 characters")
+    if "semanticType" in value and (not isinstance(value["semanticType"], str) or value["semanticType"] not in SEMANTIC_TYPES):
+        raise ValidationError("semanticType must be a supported astronomy data type")
+    if "mediaType" in value and (not isinstance(value["mediaType"], str) or len(value["mediaType"]) > 128 or not re.fullmatch(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*", value["mediaType"])):
+        raise ValidationError("mediaType must be a bounded lowercase MIME type")
+    if "units" in value and (not isinstance(value["units"], str) or len(value["units"]) > 64 or any(ord(c) < 32 for c in value["units"])):
+        raise ValidationError("units must be a bounded text label")
+    if "nestedSchema" in value and not isinstance(value["nestedSchema"], dict):
+        raise ValidationError("nestedSchema must be a JSON object")
     result = dict(value, name=name, dataset=dataset, type=dtype, cardinality=cardinality, required=required, description=description)
     json_data(result, max_bytes=32768)
     return result

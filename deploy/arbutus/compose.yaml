@@ -11,13 +11,24 @@ services:
       TRAIL_CONCURRENCY: "2"
       TRAIL_INTEGRATIONS: silken
       TRAIL_UI_JOBS_PATH: /api/pipeline-builder/jobs
-      TRAIL_UI_BUILDER_PATH: /pipeline-builder
+      TRAIL_UI_API_PATH: /api/pipeline-builder
+      TRAIL_UI_SESSION_PATH: /api/session
+      TRAIL_UI_OUTPUT_PATH: /workspace
       TRAIL_UI_TOOLS_PATH: /tools
+      TRAIL_COPILOT_TOKEN_FILE: /run/secrets/trail-copilot-token
+      TRAIL_COPILOT_MODEL: gpt-6-luna
+      TRAIL_COPILOT_EFFORT: none
       MPLCONFIGDIR: /tmp/matplotlib
       XDG_CACHE_HOME: /tmp/cache
     user: "65532:65532"
     volumes:
       - /opt/trail-staging/state:/var/lib/trail
+      - type: bind
+        source: /opt/trail-staging/secrets/copilot-token
+        target: /run/secrets/trail-copilot-token
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     tmpfs:
       - /tmp:size=256m,mode=1777

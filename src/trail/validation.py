@@ -1,0 +1,104 @@
+"""Non-executing graph diagnostics for the editor, backed by the real compiler."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+from .compiler import compile_graph
+from .metadata import ADAPTER_ID, ValidationError, identifier, json_data, task_manifest
+from .type_catalog import compatibility_errors
+from .workflows import validate_registered_contracts
+
+
+def validate_pipeline(request: Any, entries: dict) -> dict:
+    """Keep diagnostics for every edge; no draft is installed or executed here."""
+    json_data(request)
+    if not isinstance(request, dict) or request.get("schemaVersion") != 1 or set(request) - {"schemaVersion", "pipeline"}:
+        raise ValidationError("Expected schemaVersion 1 and pipeline")
+    pipeline = request.get("pipeline")
+    if not isinstance(pipeline, dict):
+        raise ValidationError("pipeline must be an object")
+    raw_tasks, edges = pipeline.get("tasks", []), pipeline.get("connections", [])
+    if not isinstance(raw_tasks, list) or len(raw_tasks) > 16 or not isinstance(edges, list) or len(edges) > 64:
+        raise ValidationError("Pipelines support at most 16 tasks and 64 connections")
+    issues, warnings, tasks = [], [], {}
+    results = [{"index": index, "compatible": True, "errors": []} for index in range(len(edges))]
+
+    def issue(code, message, **location):
+        value = {"code": code, "message": message, **location}
+        issues.append(value)
+        if "connection" in location:
+            edge = results[location["connection"]]
+            edge["compatible"] = False
+            edge["errors"].append({"code": code, "message": message})
+
+    for index, raw in enumerate(raw_tasks):
+        # Draft parsing accepts a syntactically valid adapter ID; availability is
+        # still reported below and the compiler always uses the installed set.
+        adapter = raw.get("adapter") if isinstance(raw, dict) else None
+        allowed = {adapter} if isinstance(adapter, str) and ADAPTER_ID.fullmatch(adapter) else set()
+        try:
+            task = task_manifest({"schemaVersion": 1, "task": raw}, allowed)
+        except ValidationError as exc:
+            issue("task_invalid", str(exc), taskIndex=index)
+            continue
+        if task["id"] in tasks:
+            issue("task_duplicate", "Task IDs must be unique", task=task["id"])
+            continue
+        tasks[task["id"]] = task
+        if task["adapter"] not in entries:
+            issue("adapter_unavailable", "Adapter is not installed on this server", task=task["id"])
+    ports = {(task["id"], kind, port["name"]): port for task in tasks.values() for kind in ("inputs", "outputs") for port in task[kind]}
+    producers, links = defaultdict(list), {}
+    graph = {task: set() for task in tasks}
+    for index, edge in enumerate(edges):
+        try:
+            if not isinstance(edge, dict) or set(edge) != {"from", "to"} or not isinstance(edge["from"], dict) or set(edge["from"]) != {"task", "output"} or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+                raise ValidationError("Each connection must name one source output and destination input")
+            source = (identifier(edge["from"]["task"], "Source task"), identifier(edge["from"]["output"], "Source output"))
+            target = (identifier(edge["to"]["task"], "Destination task"), identifier(edge["to"]["input"], "Destination input"))
+            output, input_ = ports.get((source[0], "outputs", source[1])), ports.get((target[0], "inputs", target[1]))
+            if output is None or input_ is None:
+                raise ValidationError("Connection references a missing task or port")
+        except ValidationError as exc:
+            issue("connection_invalid", str(exc), connection=index)
+            continue
+        for error in compatibility_errors(output, input_):
+            issue(error["code"], error["message"], connection=index)
+        producers[target].append(index)
+        links[index] = (source[0], target[0])
+        graph[source[0]].add(target[0])
+    for bound in producers.values():
+        if len(bound) > 1:
+            for index in bound:
+                issue("input_multiply_bound", "An input can receive only one connection", connection=index)
+
+    def reaches(start, target):
+        pending, seen = [start], set()
+        while pending:
+            current = pending.pop()
+            if current == target:
+                return True
+            if current not in seen:
+                seen.add(current)
+                pending.extend(graph[current])
+        return False
+
+    for index, (source, target) in links.items():
+        if reaches(target, source):
+            issue("cycle", "Pipeline connections must not contain cycles", connection=index)
+    compiled = None
+    try:
+        compiled = compile_graph(request, set(entries))
+    except ValidationError as exc:
+        if not any(item["message"] == str(exc) for item in issues):
+            issue("pipeline_invalid", str(exc))
+    runnable = compiled is not None
+    if compiled is not None:
+        try:
+            validate_registered_contracts(compiled["manifest"], entries)
+        except ValidationError as exc:
+            runnable = False
+            issue("installed_contract_mismatch", str(exc))
+    return {"schemaVersion": 1, "valid": compiled is not None, "runnable": runnable, "connections": results, "errors": issues, "warnings": warnings}

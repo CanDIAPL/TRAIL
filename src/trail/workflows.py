@@ -26,6 +26,9 @@ def validate_value(value: Any, port: dict) -> None:
         "object": lambda value: type(value) is dict,
         "file": lambda value: type(value) in (str, dict),
         "table": lambda value: type(value) in (dict, list),
+        "json": lambda value: True,  # json_data checks the complete request/envelope.
+        "argv": lambda value: type(value) is list and all(type(item) is str for item in value),
+        "directory": lambda value: type(value) in (str, dict),
     }
     values = value if port["cardinality"] == "many" and type(value) is list else [value]
     if port["cardinality"] == "many" and type(value) is not list:
@@ -44,10 +47,13 @@ def validate_registered_contracts(graph: dict, entries: dict) -> None:
             if declared.keys() != installed.keys():
                 raise ValidationError(f"Task {task['id']} {kind} must match the registered adapter")
             for name, port in declared.items():
+                if port["cardinality"] == "unknown":
+                    raise ValidationError(f"Task {task['id']}.{name} needs a known cardinality")
                 if any(port[field] != installed[name][field] for field in ("type", "cardinality", "required")):
                     raise ValidationError(f"Task {task['id']}.{name} changes a registered port type or cardinality")
-                if installed[name].get("units") and port.get("units") != installed[name]["units"]:
-                    raise ValidationError(f"Task {task['id']}.{name} changes registered units")
+                for field in ("units", "semanticType", "mediaType", "nestedSchema"):
+                    if port.get(field) != installed[name].get(field):
+                        raise ValidationError(f"Task {task['id']}.{name} changes registered {field}")
 
 
 def validate_job(value: Any) -> dict:

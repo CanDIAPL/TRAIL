@@ -1,9 +1,21 @@
+FROM node:22-bookworm-slim AS copilot
+WORKDIR /opt/trail-copilot
+COPY src/trail/copilot/package.json src/trail/copilot/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && node --input-type=module -e "await import('@github/copilot-sdk')"
+
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TRAIL_STATE_DIR=/var/lib/trail
 WORKDIR /opt/trail
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libstdc++6 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=copilot /usr/local/bin/node /usr/local/bin/node
 COPY requirements.lock pyproject.toml ./
 RUN pip install --no-cache-dir -r requirements.lock
 COPY src ./src
+COPY --from=copilot /opt/trail-copilot/node_modules ./src/trail/copilot/node_modules
+ENV TRAIL_COPILOT_HELPER=/opt/trail/src/trail/copilot/helper.mjs
 RUN pip install --no-cache-dir --no-deps . \
     && useradd --uid 65532 --create-home --shell /usr/sbin/nologin trail \
     && mkdir -p /var/lib/trail \

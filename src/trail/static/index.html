@@ -6,27 +6,98 @@
   <title>TRAIL · CanDIAPL</title>
   <link rel="icon" href="__BASE__/assets/favicon.ico" sizes="16x16 32x32 48x48 64x64">
   <link rel="icon" type="image/png" href="__BASE__/assets/trail-icon-32.png" sizes="32x32">
-  <link rel="apple-touch-icon" href="__BASE__/assets/trail-icon-180.png" sizes="180x180">
+  <link rel="apple-touch-icon" href="__BASE__/assets/trail-icon-180.png">
   <link rel="stylesheet" href="__BASE__/assets/app.css">
-  <script defer src="__BASE__/assets/app.js"></script>
+  <script type="module" src="__BASE__/assets/app.js"></script>
 </head>
-<body data-jobs-path="__JOBS_PATH__">
-  <main>
-    <header>
-      <div><p class="eyebrow">CANDIAPL · ASTRONOMY PIPELINES</p><div class="brand-title"><h1><img class="brand-mark" src="__BASE__/assets/trail-wordmark-dark-800.png" alt="TRAIL" width="800" height="267"></h1></div><p class="intro">Task Routing, Automation, and Integration Layer</p><p class="intro">Connect astronomy tools. Generate their wrappers. Run each step when its inputs are ready.</p></div>
-      <nav aria-label="Pipeline navigation">__NAVIGATION__</nav>
+<body data-jobs-path="__JOBS_PATH__" data-api-path="__API_PATH__" data-session-path="__SESSION_PATH__" data-output-path="__OUTPUT_PATH__">
+  <main class="app">
+    <header class="app-header">
+      <div class="brand" title="Task Routing, Automation, and Integration Layer">
+        <h1><img class="brand-mark" src="__BASE__/assets/trail-wordmark-dark-800.png" alt="TRAIL" width="800" height="267"></h1>
+        <span class="brand-context">CanDIAPL <span class="version">0.0.1</span></span>
+      </div>
+      <nav class="view-tabs" aria-label="TRAIL views" role="tablist">
+        <button type="button" role="tab" id="tab-canvas" aria-controls="view-canvas" aria-selected="true" data-view="canvas"><span data-icon="workflow"></span>Canvas</button>
+        <button type="button" role="tab" id="tab-wrappers" aria-controls="view-wrappers" aria-selected="false" tabindex="-1" data-view="wrappers"><span data-icon="code"></span>Wrappers</button>
+        <button type="button" role="tab" id="tab-runs" aria-controls="view-runs" aria-selected="false" tabindex="-1" data-view="runs"><span data-icon="activity"></span>Runs</button>
+      </nav>
+      <nav class="gateway-navigation" aria-label="CanDIAPL navigation">__NAVIGATION__</nav>
+      <a class="banner-credit" href="https://www.eso.org/public/images/potw2040a/" target="_blank" rel="noopener noreferrer" title="Trails of Stars over Paranal · CC BY 4.0">Photo: ESO/F. Kamphues</a>
     </header>
-    <section class="flow" aria-label="Pipeline automation and execution">
-      <article><span class="step-number">01</span><div><h2>Generate wrappers</h2><p>Declare a tool's typed inputs and outputs. Produce reproducible task code and a connected graph.</p></div></article>
-      <span class="connector" aria-hidden="true">→</span>
-      <article><span class="step-number">02</span><div><h2>Run pipelines</h2><p>Execute approved tools when their dependencies are ready. Track each slice and its results.</p></div></article>
+    <p id="app-status" class="app-status" role="status" aria-live="polite">Loading tools…</p>
+    <section id="view-canvas" class="view canvas-view" role="tabpanel" aria-labelledby="tab-canvas">
+      <div class="canvas-toolbar">
+        <label class="pipeline-name"><span class="sr-only">Pipeline name</span><input id="pipeline-id" value="my_pipeline" maxlength="64" aria-label="Pipeline name" spellcheck="false"></label>
+        <span id="graph-status" class="graph-status" role="status">Empty canvas</span>
+        <div class="toolbar-actions">
+          <button id="undo" class="icon-button" type="button" title="Undo" aria-label="Undo" disabled><span data-icon="undo"></span></button>
+          <button id="redo" class="icon-button" type="button" title="Redo" aria-label="Redo" disabled><span data-icon="redo"></span></button>
+          <span class="toolbar-separator" aria-hidden="true"></span>
+          <button id="new-draft" class="icon-button" type="button" title="New pipeline" aria-label="New pipeline"><span data-icon="plus"></span></button>
+          <button id="import-draft" class="icon-button" type="button" title="Open pipeline JSON" aria-label="Open pipeline JSON"><span data-icon="upload"></span></button>
+          <button id="export-draft" class="icon-button" type="button" title="Save pipeline draft" aria-label="Save pipeline draft"><span data-icon="download"></span></button>
+          <button id="arrange" class="icon-button" type="button" title="Arrange tools" aria-label="Arrange tools"><span data-icon="layout"></span></button>
+          <button id="generate" type="button" disabled><span data-icon="code"></span><span>Generate</span></button>
+          <button id="run-open" class="primary" type="button" disabled><span data-icon="play"></span><span>Run</span></button>
+        </div>
+      </div>
+      <div class="canvas-layout">
+        <aside class="tool-palette" aria-label="Tools">
+          <div class="panel-heading"><h2>Tools</h2><span id="tool-count" class="muted"></span></div>
+          <label class="search-field"><span data-icon="search"></span><input id="tool-search" type="search" placeholder="Find a tool" aria-label="Find a tool" autocomplete="off"></label>
+          <div id="tool-list" class="tool-list" aria-live="polite"></div>
+          <p class="palette-hint"><span data-icon="grip"></span>Drag a tool onto the canvas.</p>
+        </aside>
+        <div id="graph-viewport" class="graph-viewport" tabindex="0" aria-label="Pipeline canvas. Drag tools to move them. Connect an output on the right to an input on the left.">
+          <div id="graph-stage" class="graph-stage"><svg id="graph-edges" class="graph-edges" aria-label="Pipeline connections"></svg><div id="graph-nodes"></div></div>
+          <div id="canvas-empty" class="canvas-empty"><span data-icon="workflow"></span><h2>Your next pipeline</h2><p>Drop a tool here, then connect its outputs to another tool’s inputs.</p></div>
+          <div class="canvas-legend"><span class="legend-port"></span>Input <span data-icon="arrow-right"></span> Output<span class="legend-wire"></span>Compatible<span class="legend-wire invalid"></span>Needs attention</div>
+        </div>
+        <aside id="inspector" class="inspector" aria-label="Selection details"><div class="inspector-empty"><span data-icon="sliders"></span><p>Select a tool or connection.</p></div></aside>
+      </div>
     </section>
-    <section class="runs" aria-labelledby="runs-heading">
-      <div class="section-heading"><div><h2 id="runs-heading">Your pipeline runs</h2><p>Inspect submitted graphs, individual slices, and completed outputs through your connected gateway.</p></div><button id="refresh" class="secondary" type="button">Refresh</button></div>
-      <p id="status" role="status" aria-live="polite">Loading your runs…</p>
+    <section id="view-wrappers" class="view wrappers-view" role="tabpanel" aria-labelledby="tab-wrappers" hidden>
+      <div class="section-heading"><div><h2>Tool wrappers</h2><p>Review ports and generate the task code.</p></div><button type="button" id="back-to-canvas"><span data-icon="workflow"></span>Canvas</button></div>
+      <div class="wrapper-layout">
+        <div class="definition-panel">
+          <div class="definition-selector"><label>Tool<select id="wrapper-tool"><option value="">Choose a canvas tool</option></select></label><button id="apply-definition" type="button" disabled><span data-icon="check"></span>Apply</button></div>
+          <p id="definition-empty" class="empty-inline">Add a tool on the canvas to edit its wrapper.</p>
+          <form id="definition-form" hidden>
+            <div class="definition-fields"><label>Name<input id="definition-name" maxlength="64" spellcheck="false" required></label><label>Execution adapter<select id="definition-adapter" required></select></label></div>
+            <label>Description<input id="definition-description" maxlength="2048" placeholder="What this tool does"></label>
+            <div id="port-editors"></div>
+            <p id="definition-status" class="inline-status" role="status"></p>
+            <div class="form-actions"><button id="generate-task" type="button"><span data-icon="code"></span>Generate wrapper</button></div>
+          </form>
+        </div>
+        <section class="generated-panel" aria-label="Generated files">
+          <div class="panel-heading"><h2>Generated files</h2><button id="generate-from-wrappers" type="button" disabled><span data-icon="code"></span>Generate pipeline</button></div>
+          <p id="generated-empty" class="empty-inline">Generated Python, pipeline and manifest files appear here.</p>
+          <div id="generated-result" hidden>
+            <div class="file-toolbar"><label><span class="sr-only">Generated file</span><select id="generated-file" aria-label="Generated file"></select></label><button id="download-generated" class="icon-button" type="button" title="Download file" aria-label="Download generated file"><span data-icon="download"></span></button></div>
+            <pre tabindex="0"><code id="generated-code"></code></pre>
+            <details class="source-details"><summary>Source fingerprint</summary><code id="generated-hash"></code></details>
+          </div>
+        </section>
+      </div>
+    </section>
+    <section id="view-runs" class="view runs-view" role="tabpanel" aria-labelledby="tab-runs" hidden>
+      <div class="section-heading"><div><h2>Your runs</h2><p>Steps, inputs and results in one place.</p></div><button id="refresh" type="button"><span data-icon="refresh"></span>Refresh</button></div>
+      <p id="status" class="inline-status" role="status" aria-live="polite">Open Runs to load your pipelines.</p>
       <div id="job-list"></div>
     </section>
-    <footer><span>Typed inputs. Connected tools. Tracked results.</span><span>Generation and execution are separate, reproducible steps.</span></footer>
   </main>
+  <dialog id="run-dialog" class="run-dialog" aria-labelledby="run-heading">
+    <div class="dialog-heading"><h2 id="run-heading">Run pipeline</h2><button id="run-close" class="icon-button" type="button" aria-label="Close run settings"><span data-icon="close"></span></button></div>
+    <form id="run-form">
+      <div class="definition-fields"><label>Run name<input id="run-name" maxlength="120" required></label><label>Items<select id="run-mode"><option value="single">One item</option><option value="bulk">Multiple items · JSON</option></select></label></div>
+      <div id="run-single"><label>Item name<input id="run-item-id" value="item-1" maxlength="128" required></label><div id="run-inputs"></div><div id="run-parameters"></div><button id="run-bulk-template" type="button"><span data-icon="copy"></span>Use as bulk template</button></div>
+      <label id="run-bulk" hidden>Run items (JSON)<textarea id="run-bulk-json" rows="12" spellcheck="false" placeholder='[{"id":"item-1","parameters":{},"inputs":{}}]'></textarea></label>
+      <p id="run-status" class="inline-status" role="status"></p>
+      <div class="form-actions"><span id="run-summary" class="muted"></span><button id="run-submit" class="primary" type="submit"><span data-icon="play"></span>Submit run</button></div>
+    </form>
+  </dialog>
+  <input id="draft-file" type="file" accept="application/json,.json" hidden>
 </body>
 </html>
