@@ -151,6 +151,22 @@ class RealPipetaskTests(unittest.TestCase):
         self.assertIn("diagnostics", generated)
         self.assertEqual([call["adapter"] for call in self.calls], ["candiapl.cutout.v1", "astrophot.joint.v1"])
 
+    def test_per_slice_conversion_is_a_real_quantum_with_its_own_state(self):
+        from trail.conversions import conversion_task_id
+        payload = self.nested_payload()
+        edge = payload["pipeline"]["connections"][-1]
+        edge["conversion"]["execution"] = "per-slice"
+        conversion_id = conversion_task_id(edge)
+        result = self.execute(payload)
+        logs = "\n".join(path.read_text() for path in self.logs)
+        self.assertEqual(result["status"], "completed", logs)
+        self.assertEqual(result["outputs"]["count"]["scaled"], 0)
+        self.assertEqual(result["outputs"][conversion_id]["convertedValue"], 0.0)
+        self.assertEqual(result["steps"][conversion_id]["status"], "completed")
+        self.assertIn("5 quanta", logs)
+        generated = next(self.root.glob("*/slice-*/attempt-*/generated_tasks.py")).read_text()
+        self.assertIn("dispatch_conversion", generated)
+
 
     def test_missing_projection_records_visible_task_error_without_calling_adapter(self):
         payload = self.nested_payload()

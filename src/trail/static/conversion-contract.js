@@ -1,4 +1,4 @@
-/* Cast offers follow developer-declared types; defaults and examples do not change contracts. */
+/* Conversion offers follow developer-declared types; defaults and examples do not change contracts. */
 import {portSchema, sameJson, schemaType, validPortSchema} from "./value-schema.js";
 import {shapeLabel} from "./type-shape.js";
 
@@ -9,16 +9,25 @@ const numeric = type => ["integer", "number"].includes(type);
 const primitive = type => ["string", "integer", "number", "boolean"].includes(type);
 const allowed = new Set(["type", "nullable", "items", "x-trail", "units", "semanticType", "mediaType", "title", "description", "$comment", "default", "examples", "$schema", "$id"]);
 const issue = (code, message) => ({code, message});
-const conversionLabel = port => {let constrained = false; try {constrained = port?.type === "number" && schemaType(portSchema(port)).type === "integer";} catch {} return shapeLabel(port) + (constrained ? " (Integer values)" : "");};
+const fileFormats = new Map([["application/fits", "fits"], ["image/fits", "fits"], ["application/x-hdf5", "hdf5"], ["application/hdf5", "hdf5"]]);
+const fileFormat = port => port?.type === "file" ? fileFormats.get(port.mediaType) || null : null;
+const conversionLabel = port => {const format = fileFormat(port); if (format) return format.toUpperCase(); let constrained = false; try {constrained = port?.type === "number" && schemaType(portSchema(port)).type === "integer";} catch {} return shapeLabel(port) + (constrained ? " (Integer values)" : "");};
 
 /** Only these small declarations are persisted; target schemas come from the ports. */
 export function conversionFields(edge) {
   const result = {};
   if (own(edge, "conversion")) {
     const value = edge.conversion;
-    if (!object(value) || Object.keys(value).some(key => !["kind", "version", "rounding"].includes(key))
-        || value.kind !== "cast" || value.version !== 1 || own(value, "rounding") && value.rounding !== "truncate") {
-      throw new Error("A converter must use the supported cast declaration.");
+    const keys = value?.kind === "cast" ? ["kind", "version", "rounding", "execution"] : value?.kind === "file-format" ? ["kind", "version", "execution", "hdf5Dataset"] : [];
+    if (!object(value) || !keys.length || Object.keys(value).some(key => !keys.includes(key))
+        || value.version !== 1 || own(value, "rounding") && value.rounding !== "truncate"
+        || own(value, "execution") && !["inline", "per-slice"].includes(value.execution)) {
+      throw new Error("Use a supported converter declaration and execution mode.");
+    }
+    if (own(value, "hdf5Dataset") && (typeof value.hdf5Dataset !== "string" || [...value.hdf5Dataset].length > 1024
+        || !value.hdf5Dataset.startsWith("/") || /[\\\\\u0000-\u001f\u007f]/.test(value.hdf5Dataset)
+        || value.hdf5Dataset.split("/").slice(1).some(part => !part || [".", ".."].includes(part)))) {
+      throw new Error("Use an absolute HDF5 dataset path, such as /science/cube, without empty, dot, or parent segments.");
     }
     result.conversion = copy(value);
   }
@@ -28,6 +37,28 @@ export function conversionFields(edge) {
   }
   if (result.conversion && result.allowNumericMismatch) throw new Error("Choose a converter or an unconverted numeric connection.");
   return result;
+}
+
+export const conversionExecution = declaration => declaration?.execution || (declaration?.kind === "file-format" ? "per-slice" : "inline");
+const identity = declaration => {const value = copy(declaration); delete value.execution; delete value.hdf5Dataset; return value;};
+
+function fileFormatOffer(output, input, strictCheck, unavailable) {
+  const sourceFormat = fileFormat(output), targetFormat = fileFormat(input);
+  if (!sourceFormat || !targetFormat || sourceFormat === targetFormat) return unavailable;
+  if ([output, input].some(port => port.semanticType && !["image", "cube", "spectrum", "mask", "psf"].includes(port.semanticType))) return unavailable;
+  const transformed = {...copy(output), mediaType: input.mediaType};
+  if (output.nestedSchema !== undefined) {
+    const schema = copy(portSchema(output));
+    if (own(schema, "mediaType")) schema.mediaType = input.mediaType;
+    if (object(schema["x-trail"]) && own(schema["x-trail"], "mediaType")) schema["x-trail"].mediaType = input.mediaType;
+    transformed.nestedSchema = schema;
+  }
+  const checked = strictCheck(transformed, input);
+  if (!checked.compatible) return {...unavailable, errors: checked.errors};
+  return {...unavailable, available: true, sourceFormat, targetFormat,
+    descriptor: {kind: "file-format", version: 1, execution: "per-slice"},
+    warnings: [issue("file_format_runtime", "Converts image data and preserves FITS headers. Unsupported or ambiguous file layouts fail at run time.")],
+  };
 }
 
 function castSchema(source, target, depth = 0) {
@@ -76,8 +107,9 @@ export function conversionOffer(output, input, strictCheck) {
     available: false, numericOnly: false, requiresTruncation: false, descriptor: null,
     sourceLabel: conversionLabel(output), targetLabel: conversionLabel(input), warnings: [], errors: [],
   };
-  if (!output || !input || !validPortSchema(output) || !validPortSchema(input)
-      || !["array", "string", "integer", "number", "boolean"].includes(output.type)
+  if (!output || !input || !validPortSchema(output) || !validPortSchema(input)) return unavailable;
+  if (output.type === "file" && input.type === "file") return fileFormatOffer(output, input, strictCheck, unavailable);
+  if (!["array", "string", "integer", "number", "boolean"].includes(output.type)
       || !["array", "string", "integer", "number", "boolean"].includes(input.type)) return unavailable;
   let plan;
   try {plan = castSchema(portSchema(output), portSchema(input));} catch {return unavailable;}
@@ -104,7 +136,8 @@ export function connectionCompatibility(output, input, edge, strictCheck) {
   try {fields = conversionFields(edge);}
   catch (error) {return {...result, compatible: false, status: "incompatible", errors: [issue("conversion_invalid", error.message)]};}
   if (fields.conversion) {
-    if (!offer.available || !sameJson(fields.conversion, offer.descriptor)) {
+    if (!offer.available || !sameJson(identity(fields.conversion), identity(offer.descriptor))
+        || own(fields.conversion, "hdf5Dataset") && (offer.sourceFormat !== "hdf5" || offer.targetFormat !== "fits")) {
       return {...result, compatible: false, status: "incompatible", errors: [issue("conversion_unavailable", "This converter no longer matches the connected types. Remove it or update the connection.")]};
     }
     return {...result, compatible: true, status: "compatible", errors: [], warnings: [...offer.warnings]};

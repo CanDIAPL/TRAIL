@@ -36,19 +36,47 @@ def dispatch_bound(adapter_id: str, parameters: dict, envelopes: dict, bindings:
     """Resolve generated bindings before the callable and record clear failures."""
     from .projections import prepare_inputs
     try:
-        inputs = prepare_inputs(envelopes, bindings)
-    except ValidationError as exc:
+        inputs = prepare_inputs(envelopes, bindings, context=parameters)
+    except Exception as exc:
         # This failed task may never reach dispatch. Keep its error visible in
         # the existing owner-scoped run monitor, rather than leaving it pending.
         if isinstance(parameters, dict) and parameters.get("taskId") and os.environ.get("TRAIL_SLICE_DIR"):
             task_id = identifier(parameters["taskId"], "Task ID")
             state_path = Path(os.environ["TRAIL_SLICE_DIR"]) / f"{task_id}.state.json"
             prior = json.loads(state_path.read_text()) if state_path.exists() else {}
-            private_json(state_path, {**prior, "adapter": adapter_id, "status": "failed",
+            private_json(state_path, {**prior, "adapter": adapter_id, "status": "cancelled" if isinstance(exc, StepCancelled) else "failed",
                                       "error": public_error(exc), "updatedAt": time.time()})
         raise
     numeric_passthrough = {binding["port"]["name"] for binding in bindings if binding.get("allowNumericMismatch") is True}
     return dispatch(adapter_id, parameters, inputs, _numeric_passthrough=numeric_passthrough)
+
+
+def dispatch_conversion(parameters: dict, envelope: dict | None, binding: dict) -> Any:
+    """Run a generated conversion quantum with its own durable task state."""
+    from .projections import prepare_inputs
+    task_id = identifier(parameters["taskId"], "Conversion task ID")
+    directory = Path(os.environ["TRAIL_SLICE_DIR"])
+    state_path = directory / f"{task_id}.state.json"
+
+    def mark(status: str, error: str | None = None):
+        prior = json.loads(state_path.read_text()) if state_path.exists() else {}
+        state = {**prior, "adapter": prior.get("adapter", "trail.conversion.v1"), "status": status,
+                 "conversion": binding["conversion"], "updatedAt": time.time()}
+        if error:
+            state["error"] = error
+        private_json(state_path, state)
+
+    mark("running")
+    try:
+        if (directory / "cancel").exists() or (directory.parent / "cancel").exists():
+            raise StepCancelled("Slice cancelled before conversion")
+        value = prepare_inputs({"sourceValue": envelope}, [binding], context=parameters)[binding["port"]["name"]]
+        private_json(directory / f"{task_id}.outputs.json", {"convertedValue": value})
+        mark("completed")
+        return value
+    except Exception as exc:
+        mark("cancelled" if isinstance(exc, StepCancelled) else "failed", public_error(exc))
+        raise
 
 
 def dispatch(adapter_id: str, parameters: dict, inputs: dict, *, _numeric_passthrough: set[str] | None = None) -> dict:

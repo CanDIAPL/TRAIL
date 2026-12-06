@@ -29,7 +29,7 @@ export function createRunMonitor({document: doc = document, root, status, refres
     const stages = el("div", "stages");
     for (const [task, state] of Object.entries(slice.steps || {})) {
       const step = el("div", "step-group");
-      step.append(el("span", "", task), badge(state.status || "pending"));
+      step.append(el("span", "", typeof state.label === "string" && state.label ? state.label : task), badge(state.status || "pending"));
       stages.append(step);
     }
     section.append(stages);

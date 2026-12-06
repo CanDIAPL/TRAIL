@@ -13,7 +13,7 @@ import copy
 from typing import Any
 
 from ..metadata import ValidationError, identifier, json_data, task_manifest
-from ..conversions import connection_diagnostics
+from ..conversions import connection_diagnostics, conversion_execution, conversion_task_id
 from ..projections import projection_contract
 
 
@@ -84,13 +84,50 @@ def _generate_task(manifest: dict, input_bindings: dict) -> dict[str, Any]:
     return {"source": text, "sha256": hashlib.sha256(text.encode()).hexdigest(), "module": "generated_tasks", "className": class_name, "manifest": manifest}
 
 
-def compile_pipeline(tasks: list[dict], allowed_adapters: set[str], *, input_bindings: dict | None = None) -> tuple[str, dict[str, Any]]:
+def _generate_conversion_task(spec: dict) -> dict[str, Any]:
+    """One real Butler quantum per slice; never preconvert the collection."""
+    task_id = spec["id"]
+    class_name = task_id[0].upper() + task_id[1:] + "Task"
+    stem = class_name.removesuffix("Task")
+    output = spec["output"]
+    optional = "" if spec["required"] else ", minimum=0"
+    text = "\n".join([
+        '"""Generated TRAIL conversion step; conversion policy is inert JSON."""',
+        "import json",
+        "import lsst.pex.config as pexConfig",
+        "import lsst.pipe.base as pipeBase",
+        "import lsst.pipe.base.connectionTypes as cT",
+        "from trail.adapters import dispatch_conversion, wrap_value",
+        "",
+        f"class {stem}Connections(pipeBase.PipelineTaskConnections, dimensions=()):",
+        f"    sourceValue = cT.Input(doc='Declared source output', name={_literal(spec['dataset'])}, storageClass='StructuredDataDict', dimensions=(){optional})",
+        f"    convertedValue = cT.Output(doc='Converted value for this slice', name={_literal(output['dataset'])}, storageClass='StructuredDataDict', dimensions=())",
+        "",
+        f"class {stem}Config(pipeBase.PipelineTaskConfig, pipelineConnections={stem}Connections):",
+        "    config_json = pexConfig.Field[str](doc='Server-bound slice identity.', default='{}')",
+        "",
+        f"class {class_name}(pipeBase.PipelineTask):",
+        f"    ConfigClass = {stem}Config",
+        f"    _DefaultName = {_literal(task_id)}",
+        f"    def run(self, sourceValue{'=None' if not spec['required'] else ''}):",
+        "        parameters = json.loads(self.config.config_json)",
+        f"        value = dispatch_conversion(parameters, sourceValue, json.loads({_literal(json.dumps(spec['binding'], sort_keys=True, allow_nan=False))}))",
+        f"        return pipeBase.Struct(convertedValue=wrap_value(value, json.loads({_literal(json.dumps(output, sort_keys=True, allow_nan=False))})))",
+        "",
+    ])
+    ast.parse(text)
+    return {"source": text, "className": class_name, "id": task_id}
+
+
+def compile_pipeline(tasks: list[dict], allowed_adapters: set[str], *, input_bindings: dict | None = None, conversion_tasks: list[dict] | None = None) -> tuple[str, dict[str, Any]]:
     compiled = [_generate_task(task_manifest({"schemaVersion": 1, "task": task}, allowed_adapters), (input_bindings or {}).get(task["id"], {})) for task in tasks]
-    if len({entry["className"] for entry in compiled}) != len(compiled):
+    conversions = [_generate_conversion_task(spec) for spec in conversion_tasks or []]
+    if len({entry["className"] for entry in compiled + conversions}) != len(compiled) + len(conversions):
         raise ValueError("Task class names must be distinct")
-    return "\n".join(entry["source"] for entry in compiled), {
+    return "\n".join(entry["source"] for entry in compiled + conversions), {
         "description": "Declared tool graph, one isolated execution slice per repository",
-        "tasks": {entry["manifest"]["id"]: {"class": f"generated_tasks.{entry['className']}"} for entry in compiled},
+        "tasks": {**{entry["manifest"]["id"]: {"class": f"generated_tasks.{entry['className']}"} for entry in compiled},
+                  **{entry["id"]: {"class": f"generated_tasks.{entry['className']}"} for entry in conversions}},
     }
 
 
@@ -127,6 +164,7 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     graph = {task_id: set() for task_id in by_id}
     normalized_edges = []
     input_bindings = {task_id: {} for task_id in by_id}
+    conversion_tasks = []
     for edge in edges:
         if not isinstance(edge, dict) or (set(edge) - {"from", "to", "conversion", "allowNumericMismatch"} or not {"from", "to"} <= edge.keys()) or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
             raise ValidationError("Each connection must name one source output and destination input")
@@ -145,10 +183,29 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
             raise ValidationError(diagnostics["errors"][0]["message"])
         producers[destination] = source
         input_["dataset"] = output["dataset"]
-        input_bindings[destination[0]][destination[1]] = {
+        binding = {
             "path": path, "projection": selected, "source": ".".join(source),
             **{key: copy.deepcopy(edge[key]) for key in ("conversion", "allowNumericMismatch") if key in edge},
         }
+        if "conversion" in edge:
+            conversion_id = conversion_task_id(edge)
+            if conversion_id in by_id:
+                raise ValidationError("A task ID collides with a generated conversion step; rename the task")
+            binding["conversionId"] = conversion_id
+            if conversion_execution(edge["conversion"]) == "per-slice":
+                dataset = identifier(conversion_id + "_value", "Conversion dataset")
+                if dataset in output_datasets:
+                    raise ValidationError("A conversion dataset name collides with a task output")
+                output_datasets.add(dataset)
+                output_port = {**copy.deepcopy(input_), "name": "convertedValue", "dataset": dataset}
+                conversion_tasks.append({"id": conversion_id, "destinationTask": destination[0],
+                                         "dataset": output["dataset"],
+                                         "required": bool(input_["required"] and input_["cardinality"] != "optional"),
+                                         "output": output_port,
+                                         "binding": {**binding, "port": output_port, "connection": "sourceValue"}})
+                input_["dataset"] = dataset
+                binding = {"path": [], "projection": copy.deepcopy(output_port), "source": conversion_id + ".convertedValue"}
+        input_bindings[destination[0]][destination[1]] = binding
         graph[source[0]].add(destination[0])
         normalized_edges.append(copy.deepcopy(edge))
     declared_external = set()
@@ -184,14 +241,15 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     for task_id in graph:
         visit(task_id)
     try:
-        source, yaml_document = compile_pipeline(tasks, allowed_adapters, input_bindings=input_bindings)
+        source, yaml_document = compile_pipeline(tasks, allowed_adapters, input_bindings=input_bindings, conversion_tasks=conversion_tasks)
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
     yaml_document["description"] = description or pipeline_id
     manifest = {"id": pipeline_id, "description": description, "tasks": tasks, "connections": normalized_edges, "externalInputs": copy.deepcopy(externals)}
     # JSON is valid YAML and quotes all user-supplied text without YAML tags.
     yaml_text = json.dumps(yaml_document, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    return {"source": source, "sha256": hashlib.sha256(source.encode()).hexdigest(), "module": "generated_tasks", "manifest": manifest, "pipelineYaml": yaml_text}
+    return {"source": source, "sha256": hashlib.sha256(source.encode()).hexdigest(), "module": "generated_tasks", "manifest": manifest, "pipelineYaml": yaml_text,
+            "conversionTasks": [{"id": spec["id"], "destinationTask": spec["destinationTask"], "output": spec["output"]} for spec in conversion_tasks]}
 
 
 class PipetaskAutomation:

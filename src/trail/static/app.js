@@ -5,6 +5,7 @@ import {createRunMonitor} from "./run-monitor.js";
 import {button, download, element, fixedPath, icon, requestJson} from "./ui.js";
 import {createMotion} from "./motion.js";
 import {arrayItemsError} from "./value-schema.js";
+import {conversionExecution, conversionFields} from "./conversion-contract.js";
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -44,7 +45,7 @@ export function createTrailApp(doc = document, browser = window) {
   canvasNotice.hidden = true; $("graph-viewport").append(canvasNotice);
   const canvas = createCanvas({
     document: doc, viewport: $("graph-viewport"), stage: $("graph-stage"), nodes: $("graph-nodes"), edges: $("graph-edges"), empty: $("canvas-empty"),
-    onSelect: select, onMove: move, onConnect: createConnection,
+    onSelect: select, onMove: move, onConnect: createConnection, onConversion: openConversionPrompt,
     onAdd: addTool, onAddPath: (reference, adding) => select({...reference, addingPath: adding}), onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
     onNotice: message => {canvasNotice.textContent = message; canvasNotice.hidden = !message;}, typeLabel: displayType,
   });
@@ -112,53 +113,91 @@ export function createTrailApp(doc = document, browser = window) {
     if (!conversionPrompt) return;
     const previous = conversionPrompt; conversionPrompt = null;
     previous.element.remove();
-    if (restoreFocus) canvas.focusInput(previous.to);
+    if (restoreFocus) previous.converter ? canvas.focusConnection(previous.key) : canvas.focusInput(previous.to);
   }
-  function chooseConversion(key, converting) {
+  function chooseConversion(key, converting, execution, hdf5Dataset = "") {
     const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index];
     if (!edge) {closeConversionPrompt(false); return;}
     const offer = edgeDiagnostics(index)?.offer;
     if (converting && !offer?.available) {closeConversionPrompt(); status("This connection no longer supports the offered conversion.", true); return;}
     const next = {...edge}; delete next.conversion; delete next.allowNumericMismatch;
-    if (converting) next.conversion = clone(offer.descriptor);
-    else if (offer?.numericOnly) next.allowNumericMismatch = true;
+    if (converting) {
+      next.conversion = clone(offer.descriptor);
+      if (execution && (execution !== conversionExecution(offer.descriptor) || edge.conversion?.execution || offer.descriptor.execution)) next.conversion.execution = execution;
+      if (hdf5Dataset) next.conversion.hdf5Dataset = hdf5Dataset;
+      conversionFields(next);
+    } else if (offer?.numericOnly) next.allowNumericMismatch = true;
     closeConversionPrompt(false);
     if (JSON.stringify(next) !== JSON.stringify(edge)) commit({...state.graph, connections: state.graph.connections.map((item, position) => position === index ? next : item)});
-    select({edge: key}); canvas.focusInput(edge.to);
-    status(converting ? "Converter added." : offer?.numericOnly ? "Connection kept. Numeric values pass unchanged at your own risk." : "Connection kept without conversion; the declared types are incompatible.");
+    select({edge: key});
+    edge.conversion && converting ? canvas.focusConnection(key) : canvas.focusInput(edge.to);
+    status(converting ? edge.conversion ? "Conversion updated." : "Converter added." : offer?.numericOnly ? "Connection kept. Numeric values pass unchanged at your own risk." : "Connection kept without conversion; the declared types are incompatible.");
+  }
+  function removeConversion(key) {
+    const edge = state.graph.connections.find(item => edgeKey(item) === key);
+    if (!edge) {closeConversionPrompt(false); return;}
+    const next = {...edge}; delete next.conversion; delete next.allowNumericMismatch;
+    closeConversionPrompt(false);
+    commit({...state.graph, connections: state.graph.connections.map(item => edgeKey(item) === key ? next : item)});
+    canvas.focusInput(edge.to); status("Converter removed. Review the connection types.");
   }
   function openConversionPrompt(key, point) {
     closeConversionPrompt(false);
-    const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index], offer = edgeDiagnostics(index)?.offer;
-    if (!edge || !offer?.available) return;
-    const panel = el("section", "conversion-prompt");
+    const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index], result = edgeDiagnostics(index), offer = result?.offer;
+    if (!edge || !offer?.available && !edge.conversion) return;
+    const editing = !!edge.conversion, panel = el("section", "conversion-prompt");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false"); panel.setAttribute("aria-labelledby", "conversion-prompt-title"); panel.setAttribute("aria-describedby", "conversion-prompt-description");
-    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", edge.conversion ? "Update converter?" : "Add a type converter?"); title.id = "conversion-prompt-title";
+    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", editing ? "Conversion" : "Add converter?"); title.id = "conversion-prompt-title";
     const close = btn("", "close", "icon-button ghost"); close.setAttribute("aria-label", "Dismiss conversion choice"); close.addEventListener("click", () => closeConversionPrompt());
     heading.append(title, close);
-    const types = el("div", "conversion-types"); types.append(el("span", "", offer.sourceLabel), icon("arrow-right", doc), el("span", "", offer.targetLabel));
-    const description = el("p", "", "Convert the declared output type before the next tool receives it."); description.id = "conversion-prompt-description";
+    const types = el("div", "conversion-types"); types.append(el("span", "", offer?.sourceLabel || "Output"), icon("arrow-right", doc), el("span", "", offer?.targetLabel || "Input"));
+    const modeLabel = el("label", "conversion-execution", "Run"), mode = el("select");
+    mode.setAttribute("aria-label", "Conversion execution"); mode.dataset.conversionExecution = "";
+    for (const [value, label] of [["inline", "In wrapper"], ["per-slice", "Separate step per slice"]]) {const option = el("option", "", label); option.value = value; mode.append(option);}
+    mode.value = conversionExecution(edge.conversion || offer?.descriptor); mode.disabled = !offer?.available; modeLabel.append(mode);
+    const description = el("p", "conversion-mode-help"); description.id = "conversion-prompt-description";
+    const describe = () => {description.textContent = mode.value === "per-slice" ? "A separate pipeline step for each slice, with its own progress and errors." : "Inside the receiving tool's wrapper, each time it runs.";};
+    describe(); mode.addEventListener("change", describe);
+    let datasetLabel = null, dataset = null;
+    if (offer?.sourceFormat === "hdf5" && offer?.targetFormat === "fits") {
+      datasetLabel = el("label", "conversion-dataset", "Dataset"); dataset = el("input");
+      dataset.type = "text"; dataset.maxLength = 2048; dataset.spellcheck = false; dataset.placeholder = "Auto, or /path/to/data";
+      dataset.setAttribute("aria-label", "HDF5 dataset (optional)"); dataset.title = "Leave blank for TRAIL's saved image layout, or a file with one numeric dataset.";
+      dataset.value = edge.conversion?.hdf5Dataset || ""; dataset.dataset.conversionDataset = ""; datasetLabel.append(dataset);
+    }
     const warnings = el("div", "conversion-prompt-warnings");
-    for (const warning of offer.warnings || []) warnings.append(el("p", "conversion-caution", warning.message));
-    if (offer.numericOnly) warnings.append(el("p", "conversion-alternative", "Keeping it unchanged leaves a yellow warning and passes the original numeric values."));
-    else warnings.append(el("p", "conversion-alternative", "Keeping it unchanged leaves an incompatible red connection."));
+    for (const warning of offer?.warnings || []) warnings.append(el("p", "conversion-caution", warning.message));
+    if (!offer?.available) warnings.append(el("p", "connection-error", "The connected types changed. Remove this converter and reconnect."));
+    if (!editing) warnings.append(el("p", "conversion-alternative", offer?.numericOnly ? "Keep unchanged: yellow warning; original numeric values pass through." : "Keep unchanged: incompatible red connection."));
     const actions = el("div", "conversion-prompt-actions");
-    const add = btn(edge.conversion ? "Update converter" : "Add converter", "plus", "primary"); add.dataset.conversionAction = "add";
-    const keep = btn("Keep without converting", null, "ghost"); keep.dataset.conversionAction = "keep";
-    add.addEventListener("click", () => chooseConversion(key, true)); keep.addEventListener("click", () => chooseConversion(key, false));
-    actions.append(add, keep); panel.append(heading, types, description, warnings, actions);
+    const add = btn(editing ? "Apply" : "Add converter", editing ? null : "plus", "primary"); add.dataset.conversionAction = "add"; add.disabled = !offer?.available;
+    const formError = el("p", "connection-error conversion-form-error"); formError.hidden = true; formError.setAttribute("role", "alert");
+    add.addEventListener("click", () => {
+      try {chooseConversion(key, true, mode.value, dataset?.value || "");}
+      catch (error) {formError.textContent = error.message; formError.hidden = false; dataset?.focus({preventScroll: true});}
+    }); actions.append(add);
+    if (editing) {
+      const remove = btn("Remove", "trash", "ghost"); remove.dataset.conversionAction = "remove";
+      remove.addEventListener("click", () => removeConversion(key)); actions.append(remove);
+    } else {
+      const keep = btn("Keep unchanged", null, "ghost"); keep.dataset.conversionAction = "keep";
+      keep.addEventListener("click", () => chooseConversion(key, false)); actions.append(keep);
+    }
+    panel.append(heading, types);
+    if (datasetLabel) panel.append(datasetLabel);
+    panel.append(modeLabel, description, warnings, formError, actions);
     panel.addEventListener("keydown", event => {if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); closeConversionPrompt();}});
     const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180};
-    const width = Math.min(344, Math.max(260, browser.innerWidth - 24));
+    const width = Math.max(0, Math.min(312, browser.innerWidth - 24));
     panel.style.width = width + "px";
     panel.style.left = Math.max(12, Math.min(browser.innerWidth - width - 12, Number.isFinite(anchor.clientX) ? anchor.clientX + 12 : 220)) + "px";
-    panel.style.top = Math.max(12, Math.min(browser.innerHeight - 300, Number.isFinite(anchor.clientY) ? anchor.clientY + 12 : 180)) + "px";
+    panel.style.top = Math.max(12, Math.min(browser.innerHeight - 280, Number.isFinite(anchor.clientY) ? anchor.clientY + 12 : 180)) + "px";
     panel.style.maxHeight = Math.max(80, browser.innerHeight - 24) + "px";
-    conversionPrompt = {element: panel, key, to: edge.to};
+    conversionPrompt = {element: panel, key, to: edge.to, converter: editing};
     doc.body.append(panel);
     const height = panel.getBoundingClientRect().height;
     panel.style.top = Math.max(12, Math.min(browser.innerHeight - height - 12, Number.parseFloat(panel.style.top))) + "px";
-    add.focus({preventScroll: true});
+    (editing ? mode.disabled ? close : mode : add).focus({preventScroll: true});
   }
   doc.addEventListener("pointerdown", event => {if (conversionPrompt && !conversionPrompt.element.contains(event.target)) closeConversionPrompt(false);});
   function currentValidation() {return state.validation || state.local || localValidation(state.graph, state.baseTypes);}
@@ -335,13 +374,12 @@ export function createTrailApp(doc = document, browser = window) {
       const types = el("div", "conversion-types"); types.append(el("span", "", offer.sourceLabel), icon("arrow-right", doc), el("span", "", offer.targetLabel)); panel.append(types);
     }
     if (edge.conversion) {
-      panel.append(el("p", "muted", "This mini-node converts values between the two declared types."));
-      const remove = btn("Remove converter", "trash", "ghost"); remove.dataset.conversionAction = "remove";
-      remove.addEventListener("click", () => {
-        const next = {...edge}; delete next.conversion; delete next.allowNumericMismatch;
-        commit({...state.graph, connections: state.graph.connections.map(item => edgeKey(item) === edgeKey(edge) ? next : item)});
-        canvas.focusInput(edge.to); status("Converter removed. Review the connection types.");
-      }); panel.append(remove);
+      panel.append(el("p", "muted", conversionExecution(edge.conversion) === "per-slice" ? "Separate step per slice" : "In receiving wrapper"));
+      const actions = el("div", "conversion-prompt-actions"), edit = btn("Edit", "sliders", "ghost"), remove = btn("Remove", "trash", "ghost");
+      edit.dataset.conversionAction = "edit"; remove.dataset.conversionAction = "remove";
+      edit.addEventListener("click", () => openConversionPrompt(edgeKey(edge)));
+      remove.addEventListener("click", () => removeConversion(edgeKey(edge)));
+      actions.append(edit, remove); panel.append(actions);
     }
     if (offer?.available && (!edge.conversion || result?.status === "incompatible")) {
       const add = btn(edge.conversion ? "Update converter" : "Add converter", "plus"); add.dataset.conversionAction = "offer";

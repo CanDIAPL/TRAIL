@@ -101,13 +101,18 @@ class JobStore:
             state = {"id": slice_id, "target": target, **state}
             state["steps"] = {}
             state["artifacts"] = []
-            for step in (task["id"] for task in request["pipeline"]["tasks"]):
+            from .conversions import conversion_steps
+            converters = {step["id"]: step for step in conversion_steps(request["pipeline"])
+                          if step["execution"] == "per-slice" or (location / f"{step['id']}.state.json").exists()}
+            for step in [*(task["id"] for task in request["pipeline"]["tasks"]), *converters]:
                 state["steps"][step] = {"status": "pending"}
                 file = location / f"{step}.state.json"
                 if file.exists():
                     stage = json.loads(file.read_text())
                     state["steps"][step] = stage
                     state["artifacts"].extend(stage.get("artifacts", []))
+                if step in converters:
+                    state["steps"][step].update(label="Conversion", **{key: value for key, value in converters[step].items() if key != "id"})
             unresolved = [step for step in state["steps"].values() if step.get("remoteCleanup") in {"unconfirmed", "requested"}]
             if unresolved:
                 state["cleanupUnconfirmed"] = True

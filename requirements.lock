@@ -12,6 +12,7 @@ Deprecated==3.0.1
 fastapi==0.141.1
 frozendict==2.5.1
 h11==0.16.0
+h5py==3.16.0
 hpgeom==1.7.1
 httpcore==1.0.9
 httpx==0.28.1

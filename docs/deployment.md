@@ -13,6 +13,14 @@
 - JSON configuration is quoted again for PEX overrides because PEX interprets override strings as literals. A real qgraph test covers the boundary.
 - The service runs as an unprivileged container with a read-only root filesystem, limited resources, and a writable private state volume.
 
+## File conversion providers
+
+The built-in FITS/HDF5 codec supports local files and an explicitly installed remote provider. Remote integrations register a reviewed `Integration.file_converter` callback. The provider resolves an owner-authorized artifact, performs conversion where the cube is stored, and returns a new artifact reference. The graph supplies the conversion policy and declared ports; it cannot supply a worker endpoint, executable, or credential. Deploy the matching provider and codec dependencies to the science worker and the orchestration runtime.
+
+For local execution, inputs are confined to the current slice directory and deployment-approved roots. Outputs are created in the current slice's `conversions` directory. Set `TRAIL_FILE_ROOTS` to a JSON array of absolute directory paths when a self-hosted deployment needs additional local input roots. The setting is deployment configuration, never a browser-supplied list. File resolution rejects traversal and symlinks, and conversions create a new output without replacing an existing file. Keep these roots limited to the data the service is authorized to access.
+
+Both **In wrapper** and **Separate step per slice** run inside the slice's execution. Separate mode creates its own generated task, dataset, progress, and failure state. Provision disk space for the original and converted artifacts, and include the installed provider in deployment health and cancellation checks.
+
 ## Service deployment
 
 The maintained container listens on port **8000** and runs as UID/GID 65532. Private state uses mode 0700 and must live on a persistent volume. Put the service behind the deployment's authenticated gateway and network access controls. Wrapper generation, graph editing, and run monitoring share the bundled single-page interface.

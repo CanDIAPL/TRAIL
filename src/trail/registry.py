@@ -20,6 +20,7 @@ class Adapter:
     outputs: tuple[dict, ...]
     cancel: Callable[..., str] | None = None
     allow_omitted_output_schema: frozenset[str] = frozenset()
+    hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class Integration:
     presets: tuple[Preset, ...] = ()
     ready: Callable[[], bool] | None = None
     health_aliases: tuple[str, ...] = ()
+    file_converter: Callable[..., Any] | None = None
 
 
 def port(name: str, *, dataset: str | None = None, description: str = "", dtype: str = "object") -> dict:
@@ -74,6 +76,8 @@ def enabled_integrations() -> tuple[Integration, ...]:
             raise RuntimeError("Installed integration returned a mismatched registration")
         if integration.ready is not None:
             _signature(integration.ready, set(), "integration readiness")
+        if integration.file_converter is not None:
+            _signature(integration.file_converter, {"parameters", "value", "source", "target", "descriptor"}, "file conversion provider")
         for alias in integration.health_aliases:
             if not isinstance(alias, str) or not IDENTIFIER.fullmatch(alias) or alias in aliases:
                 raise RuntimeError("Installed integration has an invalid or duplicate health field")
@@ -134,4 +138,4 @@ def integration_health() -> dict:
 
 
 def public_catalog() -> list[dict]:
-    return [{"id": a.id, "description": a.description, "inputs": list(a.inputs), "outputs": list(a.outputs)} for a in catalog().values()]
+    return [{"id": a.id, "description": a.description, "inputs": list(a.inputs), "outputs": list(a.outputs)} for a in catalog().values() if not a.hidden]

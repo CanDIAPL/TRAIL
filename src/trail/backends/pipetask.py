@@ -20,10 +20,14 @@ class PipetaskExecutor:
         compiled = compile_graph({"schemaVersion": 1, "pipeline": request.graph}, request.approved_adapters, backend=self.id)
         source, pipeline = compiled["source"], json.loads(compiled["pipelineYaml"])
         (request.attempt_dir / "generated_tasks.py").write_text(source, encoding="utf-8")
+        parameters = dict(request.parameters)
+        for converter in compiled.get("conversionTasks", []):
+            parameters[converter["id"]] = {**parameters[converter["destinationTask"]],
+                                           "taskId": converter["id"], "conversionId": converter["id"]}
         for task_id, config in pipeline["tasks"].items():
             # PEX override parsing interprets strings as Python literals. Escape
             # the entire JSON string so every value remains inert configuration.
-            config["config"] = {"config_json": repr(json.dumps(request.parameters[task_id], allow_nan=False))}
+            config["config"] = {"config_json": repr(json.dumps(parameters[task_id], allow_nan=False))}
         private_json(request.attempt_dir / "pipeline.json", pipeline)
         manifest = compiled["manifest"]
         ports = {(task["id"], port["name"]): port for task in manifest["tasks"] for port in task["inputs"]}
@@ -33,7 +37,8 @@ class PipetaskExecutor:
                 external.append({"dataset": ports[(task_id, name)]["dataset"], "value": value})
         private_json(request.attempt_dir / "execution.json", {
             "externalInputs": external,
-            "outputs": [{"task": task["id"], "name": port["name"], "dataset": port["dataset"]} for task in manifest["tasks"] for port in task["outputs"]],
+            "outputs": [{"task": task["id"], "name": port["name"], "dataset": port["dataset"]} for task in manifest["tasks"] for port in task["outputs"]]
+                       + [{"task": spec["id"], "name": spec["output"]["name"], "dataset": spec["output"]["dataset"]} for spec in compiled.get("conversionTasks", [])],
         })
         environment = dict(os.environ)
         environment["TRAIL_SLICE_DIR"] = str(request.slice_dir)

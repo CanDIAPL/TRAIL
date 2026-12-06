@@ -48,6 +48,8 @@ TYPE_PRESETS = [
       for dtype, label in (("float32", "Float32"), ("float64", "Float64"))],
     _preset("fits_image", "FITS image", "Astronomy", "file", "image", "application/fits"),
     _preset("fits_cube", "FITS cube", "Astronomy", "file", "cube", "application/fits"),
+    *[_preset("hdf5_" + name, "HDF5 " + label, "Astronomy", "file", name, "application/x-hdf5")
+      for name, label in (("image", "image"), ("cube", "cube"), ("spectrum", "spectrum"), ("mask", "mask"), ("psf", "PSF"))],
     _preset("fits_spectrum", "FITS spectrum", "Astronomy", "file", "spectrum", "application/fits"),
     _preset("fits_catalogue", "FITS catalogue", "Astronomy", "file", "catalogue", "application/fits"),
     _preset("csv_catalogue", "CSV catalogue", "Astronomy", "file", "catalogue", "text/csv"),

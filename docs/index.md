@@ -18,7 +18,7 @@ Applications can provide an authenticated gateway, installed execution adapters,
 - [Pipeline composition and execution](pipelines.md) explains backends, the compiler API, graph runs, and adapter registration.
 - [Nested output wiring](nested-output-wiring.md) describes selecting and connecting fields within an output.
 - [Array data types](array-contracts.md) documents recursive item types, precision, nullability, and validation.
-- [Type conversions](type-conversions.md) explains inline converters, connection colors, supported casts, and precision choices.
+- [Type conversions](type-conversions.md) explains compact converter dots, connection colors, FITS/HDF5 cubes, execution modes, and precision choices.
 - [Auto-fill and output handoffs](editor-autofill.md) covers the visual editor, authorized repository reading, and completed outputs.
 - [Deployment and security](deployment.md) documents gateway authentication, service configuration, and staging operation.
 

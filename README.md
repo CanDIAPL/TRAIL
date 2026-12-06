@@ -24,6 +24,7 @@ Read the [TRAIL documentation](https://candiapl-trail.readthedocs.io/en/latest/)
 - [Pipeline composition and execution](https://candiapl-trail.readthedocs.io/en/latest/pipelines/)
 - [Nested output wiring](https://candiapl-trail.readthedocs.io/en/latest/nested-output-wiring/)
 - [Array data types](https://candiapl-trail.readthedocs.io/en/latest/array-contracts/)
+- [Type and file conversions](https://candiapl-trail.readthedocs.io/en/latest/type-conversions/)
 - [Auto-fill and output handoffs](https://candiapl-trail.readthedocs.io/en/latest/editor-autofill/)
 - [Deployment and security](https://candiapl-trail.readthedocs.io/en/latest/deployment/)
 
@@ -31,4 +32,4 @@ The Markdown source is in [docs/](docs/index.md). Documentation builds use a sep
 
 ## License
 
-TRAIL is licensed under the [GNU General Public License, version 3](LICENSE), matching the license used by CanDIAPL's candiamazing, lass, melba, and rubin-sunrise projects.
+TRAIL is licensed under the [GNU General Public License, version 3](LICENSE).

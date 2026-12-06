@@ -39,8 +39,10 @@ def retry_job_cleanup(store, row: dict) -> None:
     from .workflows import persisted_job
     request = persisted_job(json.loads(row["request"]))
     identity = json.loads(row["identity"])
+    from .conversions import conversion_steps
+    steps = [*request["pipeline"]["tasks"], *conversion_steps(request["pipeline"])]
     for index, _ in enumerate(request["slices"]):
-        for task in request["pipeline"]["tasks"]:
+        for task in steps:
             state_path = store.root / row["id"] / f"slice-{index:05d}" / f"{task['id']}.state.json"
             if not state_path.exists():
                 continue

@@ -8,6 +8,8 @@ narrowing. Conversion errors fail the destination task before its callable runs.
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
 import re
 from typing import Any
@@ -24,6 +26,70 @@ _CAST_SCHEMA_KEYS = SUPPORTED - {"prefixItems", "properties", "required", "addit
 _DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z")
 _INTEGER = re.compile(r"[+-]?[0-9]+\Z")
 _MAX_INTEGER_DIGITS = 4300
+FILE_FORMATS = {"application/fits": "fits", "image/fits": "fits",
+                "application/x-hdf5": "hdf5", "application/hdf5": "hdf5"}
+IMAGE_SEMANTICS = {"image", "cube", "spectrum", "mask", "psf"}
+
+
+def conversion_execution(descriptor: dict) -> str:
+    """Legacy scalar casts stay inline; image-file conversions default to a step."""
+    return descriptor.get("execution", "per-slice" if descriptor.get("kind") == "file-format" else "inline")
+
+
+def conversion_task_id(edge: dict) -> str:
+    """Stable internal task name, independent of layout and runtime data."""
+    key = json.dumps({"from": edge["from"], "to": edge["to"]}, sort_keys=True, separators=(",", ":"))
+    return "trailConvert" + hashlib.sha256(key.encode()).hexdigest()[:20]
+
+
+def conversion_steps(graph: dict) -> list[dict]:
+    return [{"id": conversion_task_id(edge), "from": copy.deepcopy(edge["from"]),
+             "to": copy.deepcopy(edge["to"]), "execution": conversion_execution(edge["conversion"])}
+            for edge in graph.get("connections", []) if isinstance(edge.get("conversion"), dict)]
+
+
+def valid_hdf5_dataset(value: Any) -> bool:
+    return (type(value) is str and 1 < len(value) <= 1024 and value.startswith("/")
+            and "\\" not in value and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+            and all(part not in {"", ".", ".."} for part in value.split("/")[1:]))
+
+
+def _descriptor_matches(descriptor: Any, offer: dict) -> bool:
+    if type(descriptor) is not dict or type(descriptor.get("version")) is not int:
+        return False
+    plain = {key: value for key, value in descriptor.items() if key not in {"execution", "hdf5Dataset"}}
+    expected = {key: value for key, value in offer["descriptor"].items() if key != "execution"}
+    execution = conversion_execution(descriptor)
+    if plain != expected or type(execution) is not str or execution not in {"inline", "per-slice"}:
+        return False
+    return ("hdf5Dataset" not in descriptor or (descriptor.get("kind") == "file-format"
+            and offer.get("sourceFormat") == "hdf5" and valid_hdf5_dataset(descriptor["hdf5Dataset"])))
+
+
+def _file_offer(source: dict, target: dict) -> dict | None:
+    if source["type"] != "file" or target["type"] != "file":
+        return None
+    first, second = FILE_FORMATS.get(source.get("mediaType")), FILE_FORMATS.get(target.get("mediaType"))
+    if first is None or second is None or first == second:
+        return None
+    transformed = copy.deepcopy(source)
+    transformed["mediaType"] = target["mediaType"]
+    schema = transformed.get("nestedSchema")
+    if isinstance(schema, dict):
+        if "mediaType" in schema:
+            schema["mediaType"] = target["mediaType"]
+        if "mediaType" in schema.get("x-trail", {}):
+            schema["x-trail"]["mediaType"] = target["mediaType"]
+    errors = compatibility_errors(transformed, target)
+    if any(port.get("semanticType") and port["semanticType"] not in IMAGE_SEMANTICS for port in (source, target)):
+        errors.append(_item("file_conversion_image_required", "This converter supports image, cube, spectrum, mask, and PSF files."))
+    available = not errors
+    return {"available": available, "numericOnly": False, "requiresTruncation": False,
+            "descriptor": {"kind": "file-format", "version": 1, "execution": "per-slice"} if available else None,
+            "sourceLabel": first.upper(), "targetLabel": second.upper(),
+            "sourceFormat": first, "targetFormat": second,
+            "warnings": [_item("file_format_runtime", "Converts image data and preserves FITS headers. Unsupported or ambiguous file layouts fail at run time.")] if available else [],
+            "errors": errors}
 
 
 def _item(code: str, message: str) -> dict:
@@ -96,6 +162,9 @@ def _rewrite(source: Any, target: Any, leaves: list) -> Any:
 
 def conversion_offer(source: dict, target: dict) -> dict:
     """Offer casts using declarations alone; retain every non-type constraint."""
+    file_offer = _file_offer(source, target)
+    if file_offer is not None:
+        return file_offer
     leaves: list[tuple] = []
     transformed = copy.deepcopy(source)
     allowed_roots = (source["type"] in _PRIMITIVES and target["type"] in _PRIMITIVES
@@ -155,7 +224,7 @@ def connection_diagnostics(source: dict, target: dict, edge: dict | None = None)
         if not offer["available"]:
             errors.append(_item("conversion_unavailable", "These declared contracts do not support a type conversion."))
             errors.extend(offer["errors"])
-        elif edge["conversion"] != offer["descriptor"] or type(edge["conversion"].get("version")) is not int:
+        elif not _descriptor_matches(edge["conversion"], offer):
             errors.append(_item("conversion_invalid", "The conversion descriptor must match the declared source and destination types."))
         else:
             warnings.extend(offer["warnings"])
@@ -305,7 +374,7 @@ def _flat_cast(value: list, source_schema: dict, target_schema: dict) -> list:
     return _batch(value, _IndexPaths(), source_type, target_schema)
 
 
-def convert_value(value: Any, source: dict, target: dict, descriptor: dict, *, _source_validated=False) -> Any:
+def convert_value(value: Any, source: dict, target: dict, descriptor: dict, *, _source_validated=False, context: dict | None = None) -> Any:
     """Apply an approved declared cast to all actual leaves, or fail the task.
 
     Generated bindings have already checked the selected source contract and
@@ -319,6 +388,12 @@ def convert_value(value: Any, source: dict, target: dict, descriptor: dict, *, _
     if not _source_validated:
         json_data(value, max_bytes=4_194_304)
         validate_value(value, source)
+    if descriptor["kind"] == "file-format":
+        from .file_conversions import convert_file_value
+        converted = convert_file_value(value, source, target, descriptor, context=context)
+        json_data(converted, max_bytes=4_194_304)
+        validate_value(converted, target)
+        return converted
     source_schema, target_schema = port_schema(source), port_schema(target)
     source_kind, _ = schema_type(source_schema)
     target_kind, _ = schema_type(target_schema)

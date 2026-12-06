@@ -383,3 +383,19 @@ test('removed run detail responses cannot overwrite a later card with the same i
   card=doc.querySelector('.job');card.open=true;card.dispatch('toggle');for(let index=0;index<8;index++)await Promise.resolve();assert.match(card.textContent,/Current item/);
   finishOld(page('Obsolete item'));for(let index=0;index<8;index++)await Promise.resolve();assert.match(card.textContent,/Current item/);assert.doesNotMatch(card.textContent,/Obsolete/);instance.destroy();
 });
+
+test('conversion step progress uses the supplied readable label while ordinary tool names stay intact',async()=>{
+  const id='trailConvert0123456789abcdef0123';
+  const {doc,instance}=monitor('/api/pipeline-builder/jobs',async url=>url.endsWith('/jobs')
+    ? {jobs:[{id:'run',name:'Cube pipeline',status:'completed',counts:{completed:1}}]}
+    : {slices:[{id:'cube',status:'completed',steps:{source:{status:'completed'},[id]:{label:'FITS → HDF5',status:'completed'},target:{status:'completed'}}}],sliceOffset:0,totalSlices:1});
+  try{
+    await instance.update();
+    const card=doc.querySelector('.job');card.open=true;card.dispatch('toggle');
+    for(let index=0;index<8;index++)await Promise.resolve();
+    const steps=doc.querySelector('.stages');
+    assert.match(steps.textContent,/FITS → HDF5/);
+    assert.doesNotMatch(steps.textContent,/trailConvert/);
+    assert.match(steps.textContent,/source/);assert.match(steps.textContent,/target/);
+  }finally{instance.destroy();}
+});

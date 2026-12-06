@@ -48,6 +48,41 @@ def port(schema, depth=0, many=False):
 
 @unittest.skipUnless(NODE, "Node is needed to compare the browser classifier")
 class ConversionParityTests(unittest.TestCase):
+    def test_file_formats_execution_modes_and_dataset_selectors_match(self):
+        pairs = []
+        for first in ("application/fits", "image/fits"):
+            for second in ("application/x-hdf5", "application/hdf5"):
+                for source_media, target_media in ((first, second), (second, first)):
+                    for cardinality in ("one", "many", "optional"):
+                        source = variable({"name": "fileValue", "type": "file", "mediaType": source_media, "cardinality": cardinality, "semanticType": "cube"}, "source")
+                        target = variable({"name": "fileValue", "type": "file", "mediaType": target_media, "cardinality": cardinality, "semanticType": "cube"}, "target")
+                        pairs.append((source, target))
+                        pairs.append(({**source, "semanticType": "catalogue"}, target))
+                        pairs.append(({**source, "nullable": True}, target))
+                        pairs.append(({**source, "units": "Jy"}, {**target, "units": "m"}))
+                        left, right = copy.deepcopy(source), copy.deepcopy(target)
+                        left["nestedSchema"] = {"type": "string", "x-trail": {"type": "file", "mediaType": source_media}}
+                        right["nestedSchema"] = {"type": "string", "x-trail": {"type": "file", "mediaType": target_media}}
+                        pairs.append((left, right))
+        pairs.append((port({"type": "string"}), port({"type": "integer"})))
+        pairs.append((port({"type": "number"}), port({"type": "integer"})))
+        cases = []
+        for source, target in pairs:
+            offered = conversion_offer(source, target)["descriptor"] or {"kind": "file-format", "version": 1}
+            without_mode = {key: value for key, value in offered.items() if key != "execution"}
+            descriptors = [without_mode, {**offered, "execution": "inline"}, {**offered, "execution": "per-slice"},
+                           {**offered, "execution": "all"}, {**offered, "version": True},
+                           *[{**offered, "hdf5Dataset": path} for path in ("/data", "/cube/a", "", "/", "/../a", "/a//b", "/a\\b", "/space ", "/bad\x7f", "/" + "\U0001f30c" * 1023, "/" + "\U0001f30c" * 1024)]]
+            for edge in [{}, {"allowNumericMismatch": True}, *[{"conversion": descriptor} for descriptor in descriptors]]:
+                cases.append({"source": source, "target": target, "edge": edge})
+        completed = subprocess.run([NODE, "--input-type=module", "-e", SCRIPT], cwd=ROOT,
+                                   input=json.dumps({"cases": cases, "baseTypes": public_types()["baseTypes"]}),
+                                   text=True, capture_output=True, timeout=30, check=True)
+        browser = json.loads(completed.stdout)
+        for index, (case, actual) in enumerate(zip(cases, browser)):
+            with self.subTest(index=index, source=case["source"], target=case["target"], edge=case["edge"]):
+                self.assertEqual(actual, project(connection_diagnostics(case["source"], case["target"], case["edge"])))
+
     def test_browser_and_compiler_share_declared_edge_rules(self):
         leaves = [{"type": kind} for kind in ("string", "integer", "number", "boolean")]
         leaves += [{"type": "number", "x-trail": {"dtype": width}} for width in ("float32", "float64")]

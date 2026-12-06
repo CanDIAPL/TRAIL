@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {connectionCompatibility, conversionFields} from '../src/trail/static/conversion-contract.js';
+import {connectionCompatibility, conversionExecution, conversionFields} from '../src/trail/static/conversion-contract.js';
 import {compatiblePorts, connect, emptyGraph, graphRequest, importDraft, localValidation, renameTask} from '../src/trail/static/graph-model.js';
 import {createTrailApp} from '../src/trail/static/app.js';
 import {fixtureRuntime} from './trail-dom-fixture.mjs';
@@ -134,7 +134,7 @@ test('converter choices survive rename and export/import while invalid declarati
     {kind:'cast',version:2},
     {kind:'cast',version:1,target:{type:'string'}},
     {kind:'cast',version:1,rounding:'round'},
-  ]) assert.throws(()=>conversionFields({conversion}),/supported cast/);
+  ]) assert.throws(()=>conversionFields({conversion}),/supported converter/);
   assert.throws(()=>conversionFields({allowNumericMismatch:'yes'}),/explicit acknowledgement/);
   assert.equal(check(scalar('number'),scalar('integer'),{conversion:{kind:'cast',version:1}}).compatible,false);
   assert.equal(check(scalar('string'),scalar('integer'),{conversion:{kind:'cast',version:1,rounding:'truncate'}}).compatible,false);
@@ -179,7 +179,7 @@ function wire(runtime, pointer = false) {
 }
 const lastPipeline = runtime => JSON.parse(runtime.calls.filter(call=>call.url.endsWith('/validate-pipeline')).at(-1).options.body).pipeline;
 
-test('pointer release immediately offers a converter, accepting draws a green mini-node, and removal is reversible',async()=>{
+test('pointer release immediately offers a converter, accepting draws a green converter dot, and removal is reversible',async()=>{
   const runtime = await start(array('number','float64'),array('integer'));
   try {
     wire(runtime,true);
@@ -192,9 +192,14 @@ test('pointer release immediately offers a converter, accepting draws a green mi
     runtime.doc.querySelector('[data-conversion-action="add"]').click(); runtime.paint();
     assert.equal(runtime.doc.querySelector('.conversion-prompt'),null);
     assert.ok(runtime.doc.querySelector('.conversion-node'));
-    const chipWidth = Number(runtime.doc.querySelector('.conversion-node rect').getAttribute('width'));
+    const dot = runtime.doc.querySelector('.conversion-dot'), hit = runtime.doc.querySelector('.conversion-hit');
+    assert.equal(runtime.doc.querySelector('.conversion-node rect'),null);
+    assert.equal(runtime.doc.querySelector('.conversion-node text'),null);
+    const dotWidth = 2 * Number(dot.getAttribute('r'));
+    assert.ok(Number(hit.getAttribute('r')) >= 17, 'The compact dot retains a usable hit target.');
+    assert.ok(runtime.doc.querySelector('.conversion-ring'));
     const sourceDot = runtime.doc.querySelector('[data-direction="output"]').getBoundingClientRect(), targetDot = runtime.doc.querySelector('[data-direction="input"]').getBoundingClientRect();
-    assert.ok(chipWidth <= targetDot.left - sourceDot.right, 'The mini-node must fit the default wire gap.');
+    assert.ok(dotWidth <= targetDot.left - sourceDot.right, 'The converter dot must fit the default wire gap.');
     assert.equal(runtime.doc.querySelector('.edge').getAttribute('data-status'),'compatible');
     assert.match(runtime.doc.querySelector('.edge').getAttribute('aria-label'),/Converter added/);
     assert.equal(runtime.doc.activeElement.dataset.direction,'input');
@@ -261,4 +266,150 @@ test('unsupported declared shapes stay red without a popup, and unrelated edits 
     assert.equal(lastPipeline(runtime).connections[0].conversion,undefined);
     assert.equal(lastPipeline(runtime).connections[0].allowNumericMismatch,undefined);
   } finally {runtime.restore();}
+});
+
+
+const file = (mediaType, extra = {}) => scalar('file', undefined, {mediaType, semanticType:'cube', ...extra});
+
+test('FITS and HDF5 offers use declared formats and default to separate per-slice steps', () => {
+  for (const fits of ['application/fits','image/fits']) for (const hdf5 of ['application/x-hdf5','application/hdf5']) {
+    for (const [from,to] of [[fits,hdf5],[hdf5,fits]]) for (const cardinality of ['one','optional','many']) {
+      const source=file(from,{cardinality,defaultValue:'no-real-file-needed'}),target=file(to,{cardinality});
+      const result=check(source,target);
+      assert.equal(result.offer.available,true);
+      assert.equal(result.offer.numericOnly,false);
+      assert.deepEqual(result.offer.descriptor,{kind:'file-format',version:1,execution:'per-slice'});
+      assert.equal(result.offer.sourceLabel,from===fits?'FITS':'HDF5');
+      assert.equal(result.offer.targetLabel,to===fits?'FITS':'HDF5');
+      for (const execution of [undefined,'inline','per-slice']) {
+        const conversion={kind:'file-format',version:1,...(execution?{execution}:{})};
+        assert.equal(check(source,target,{conversion}).compatible,true);
+        assert.equal(conversionExecution(conversion),execution||'per-slice');
+      }
+      assert.equal(check(source,target,{allowNumericMismatch:true}).compatible,false);
+    }
+  }
+  assert.equal(conversionExecution({kind:'cast',version:1}),'inline');
+  const cast=check(scalar('string'),scalar('integer'),{conversion:{kind:'cast',version:1,execution:'per-slice'}});
+  assert.equal(cast.compatible,true);
+});
+
+test('file converters preserve declarations beyond the format and never invent missing structure', () => {
+  const from=file('application/fits'),to=file('application/x-hdf5');
+  for(const [source,target] of [
+    [{...from,semanticType:'catalogue'},{...to,semanticType:'catalogue'}],
+    [{...from,semanticType:'moc'},{...to,semanticType:'moc'}],
+    [{...from,semanticType:'image'},to],
+    [{...from,units:'Jy'},{...to,units:'K'}],
+    [{...from,nullable:true},to],
+    [{...from,required:false},to],
+    [{...from,cardinality:'many'},to],
+    [{...from,cardinality:'unknown'},to],
+    [{...from,type:'string'},to],
+    [{...from,mediaType:'application/octet-stream'},to],
+    [{...from,mediaType:'constructor'},to],
+    [{...from,mediaType:'__proto__'},to],
+    [from,{...to,nestedSchema:{type:'string'}}],
+    [from,{...to,nestedSchema:{type:'object',properties:{uri:{type:'string'}},required:['uri']}}],
+  ]) assert.equal(check(source,target).offer.available,false,JSON.stringify([source,target]));
+  const source={...from,nestedSchema:{type:'string',mediaType:from.mediaType,'x-trail':{type:'file',mediaType:from.mediaType,semanticType:'cube'}}};
+  const target={...to,nestedSchema:{type:'string',mediaType:to.mediaType,'x-trail':{type:'file',mediaType:to.mediaType,semanticType:'cube'}}};
+  assert.equal(check(source,target).offer.available,true);
+  assert.equal(source.nestedSchema.mediaType,'application/fits','Offering a converter cannot mutate the developer contract.');
+  assert.equal(source.nestedSchema['x-trail'].mediaType,'application/fits');
+});
+
+test('dataset selection is accepted only on HDF5 to FITS and cannot change the executable or target contract', () => {
+  const reverse={kind:'file-format',version:1,hdf5Dataset:'/science/cube',execution:'inline'};
+  assert.equal(check(file('application/hdf5'),file('application/fits'),{conversion:reverse}).compatible,true);
+  assert.equal(check(file('application/fits'),file('application/hdf5'),{conversion:reverse}).compatible,false);
+  for(const hdf5Dataset of ['', '/', 'science/cube', '/a//b', '/a/../b', '/a/./b', '/a/', '/a\\b', '/a\n']) {
+    assert.throws(()=>conversionFields({conversion:{kind:'file-format',version:1,hdf5Dataset}}),/HDF5 dataset path/);
+  }
+  for(const conversion of [
+    {kind:'file-format',version:1,rounding:'truncate'},
+    {kind:'file-format',version:1,execution:'before-slices'},
+    {kind:'file-format',version:1,adapter:'arbitrary'},
+    {kind:'cast',version:1,hdf5Dataset:'/cube'},
+  ]) assert.throws(()=>conversionFields({conversion}),/supported converter/);
+  const unicodePath='/'+'\u{1F30C}'.repeat(1023);
+  assert.equal(conversionFields({conversion:{...reverse,hdf5Dataset:unicodePath}}).conversion.hdf5Dataset,unicodePath);
+  assert.throws(()=>conversionFields({conversion:{...reverse,hdf5Dataset:unicodePath+'x'}}),/HDF5 dataset path/);
+  assert.throws(()=>conversionFields({conversion:{...reverse,hdf5Dataset:'/cube\\u007f'}}),/HDF5 dataset path/);
+  const path='/science/cube with spaces ';
+  assert.equal(conversionFields({conversion:{...reverse,hdf5Dataset:path}}).conversion.hdf5Dataset,path);
+});
+
+test('file selection and execution mode survive rename, save, and import', () => {
+  for(const execution of ['inline','per-slice']) {
+    let graph=makeGraph(file('application/hdf5'),file('application/fits'));
+    const conversion={kind:'file-format',version:1,execution,hdf5Dataset:'/science/cube'};
+    graph.connections[0].conversion=conversion;
+    graph=renameTask(graph,'target','renamed');
+    const restored=importDraft(graphRequest(graph)).graph;
+    assert.deepEqual(restored.connections[0].conversion,conversion);
+    assert.equal(localValidation(restored).valid,true);
+  }
+});
+
+test('clicking the converter dot opens compact details; execution changes persist through undo and redo', async () => {
+  const runtime=await start(array('string'),array('integer'));
+  try {
+    wire(runtime);
+    runtime.doc.querySelector('[data-conversion-action="add"]').click(); runtime.paint();
+    runtime.doc.querySelector('.conversion-node').click(); runtime.paint();
+    const panel=runtime.doc.querySelector('.conversion-prompt'),mode=panel.querySelector('[data-conversion-execution]');
+    assert.ok(panel); assert.equal(mode.value,'inline'); assert.equal(runtime.doc.activeElement,mode);
+    assert.match(panel.textContent,/Array\[String\]/); assert.match(panel.textContent,/Array\[Integer\]/);
+    mode.value='per-slice'; mode.dispatch('change');
+    assert.match(panel.querySelector('.conversion-mode-help').textContent,/separate pipeline step for each slice/i);
+    panel.querySelector('[data-conversion-action="add"]').click(); await runtime.timers();
+    assert.deepEqual(lastPipeline(runtime).connections[0].conversion,{kind:'cast',version:1,execution:'per-slice'});
+    runtime.doc.getElementById('undo').click();await runtime.timers();
+    assert.deepEqual(lastPipeline(runtime).connections[0].conversion,{kind:'cast',version:1});
+    runtime.doc.getElementById('redo').click();await runtime.timers();
+    assert.equal(lastPipeline(runtime).connections[0].conversion.execution,'per-slice');
+    runtime.doc.querySelector('.edge').dispatch('keydown',{key:'Enter'});runtime.paint();
+    assert.equal(runtime.doc.querySelector('[data-conversion-execution]').value,'per-slice');
+    runtime.doc.querySelector('.conversion-prompt').dispatch('keydown',{key:'Escape'});runtime.paint();
+    assert.equal(runtime.doc.querySelector('.conversion-prompt'),null);
+    assert.ok(runtime.doc.activeElement.classList.contains('edge'),'Escape returns focus to the converter connection.');
+    runtime.doc.querySelector('.edge').dispatch('keydown',{key:' '});runtime.paint();
+    runtime.doc.querySelector('.conversion-prompt [data-conversion-action="remove"]').click();runtime.paint();
+    assert.equal(runtime.doc.querySelector('.conversion-node'),null);
+    assert.equal(runtime.doc.querySelector('.edge').getAttribute('data-status'),'incompatible');
+  } finally {runtime.restore();}
+});
+
+test('FITS conversion prompts default per slice, and reverse conversion offers an optional exact dataset path',async()=>{
+  for(const [from,to] of [['application/fits','application/hdf5'],['application/hdf5','application/fits']]) {
+    const runtime=await start(file(from),file(to));
+    try {
+      runtime.browser.innerWidth=320;runtime.browser.innerHeight=620;
+      wire(runtime);
+      const panel=runtime.doc.querySelector('.conversion-prompt'),mode=panel.querySelector('[data-conversion-execution]');
+      assert.ok(panel);assert.equal(mode.value,'per-slice');
+      assert.ok(Number.parseFloat(panel.style.width)+Number.parseFloat(panel.style.left)<=runtime.browser.innerWidth-12);
+      assert.equal(panel.querySelectorAll('select').length,1);
+      const dataset=panel.querySelector('[data-conversion-dataset]');
+      if(from==='application/hdf5') {
+        assert.ok(dataset);assert.equal(dataset.value,'');
+        dataset.value='/science/../cube';panel.querySelector('[data-conversion-action="add"]').click();
+        assert.ok(runtime.doc.querySelector('.conversion-prompt'));
+        assert.equal(panel.querySelector('.conversion-form-error').hidden,false);
+        assert.equal(runtime.doc.querySelector('.conversion-node'),null);
+        dataset.value='/science/cube with spaces ';
+      } else assert.equal(dataset,null);
+      panel.querySelector('[data-conversion-action="add"]').click();await runtime.timers();
+      const conversion=lastPipeline(runtime).connections[0].conversion;
+      assert.equal(conversion.kind,'file-format');assert.equal(conversion.execution,'per-slice');
+      assert.equal(conversion.hdf5Dataset,from==='application/hdf5'?'/science/cube with spaces ':undefined);
+      assert.equal(runtime.doc.querySelector('.edge').getAttribute('data-status'),'compatible');
+      runtime.doc.querySelector('.conversion-node').click();runtime.paint();
+      if(from==='application/hdf5')assert.equal(runtime.doc.querySelector('[data-conversion-dataset]').value,'/science/cube with spaces ');
+      runtime.doc.querySelector('[data-conversion-execution]').value='inline';
+      runtime.doc.querySelector('.conversion-prompt [data-conversion-action="add"]').click();await runtime.timers();
+      assert.equal(lastPipeline(runtime).connections[0].conversion.execution,'inline');
+    }finally{runtime.restore();}
+  }
 });

@@ -178,7 +178,7 @@ def _validate_selected(value: Any, port: dict, label: str) -> None:
         raise ValidationError(f"Selected output {label}: {exc}") from exc
 
 
-def prepare_inputs(envelopes: dict, bindings: list[dict]) -> dict:
+def prepare_inputs(envelopes: dict, bindings: list[dict], *, context: dict | None = None) -> dict:
     """Unwrap each shared root once, then validate every adapter argument.
 
     Generated connections are deduplicated by dataset, so Butler also reads the
@@ -217,7 +217,8 @@ def prepare_inputs(envelopes: dict, bindings: list[dict]) -> dict:
             if "conversion" in binding:
                 if "allowNumericMismatch" in binding:
                     raise ValidationError("Choose a converter or acknowledge a numeric mismatch, not both.")
-                value = convert_value(value, binding["projection"], port, binding["conversion"], _source_validated=True)
+                conversion_context = {**(context or {}), "conversionId": binding.get("conversionId", (context or {}).get("conversionId"))}
+                value = convert_value(value, binding["projection"], port, binding["conversion"], _source_validated=True, context=conversion_context)
             else:
                 diagnostics = connection_diagnostics(binding["projection"], port, binding)
                 if not diagnostics["compatible"]:
