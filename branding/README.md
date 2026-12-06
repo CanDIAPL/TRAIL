@@ -4,24 +4,24 @@
 
 The emblem connects a telescope and an image-detector aperture with a winding
 route that flows into a spiral galaxy. The same forms are retained in the icon,
-wordmarks, full-name layouts and favicon. There are no apple or star motifs.
+wordmarks, full-name layouts, and favicon. There are no apple or star motifs.
 
 ## Choose an asset
 
 | Use | File or folder |
 | --- | --- |
-| Browser favicon | `favicon.ico` — 16, 32, 48 and 64 px in one file |
+| Browser favicon | `favicon.ico` — 16, 32, 48, and 64 px in one file |
 | Square icon | `icons/trail-icon-<size>.png` |
 | Icon and TRAIL name, light surface | `wordmarks/trail-wordmark-light-<width>.png` |
 | Icon and TRAIL name, dark surface | `wordmarks/trail-wordmark-dark-<width>.png` |
-| Icon, name and full expansion, light surface | `full-name/trail-full-light-<width>.png` |
-| Icon, name and full expansion, dark surface | `full-name/trail-full-dark-<width>.png` |
+| Icon, name, and full expansion, light surface | `full-name/trail-full-light-<width>.png` |
+| Icon, name, and full expansion, dark surface | `full-name/trail-full-dark-<width>.png` |
 | Original generated artwork | `masters/` |
 | Light/dark and actual-size comparison | Open `preview.html` in a browser |
 | Exact dimensions and file checksums | `asset-manifest.json` |
 
-Square exports: **16, 24, 32, 48, 64, 96, 128, 180, 192, 256, 512 and 1024 px**.
-Wordmark widths: **400, 800 and 1600 px**. Full-name widths: **640, 1280 and
+Square exports: **16, 24, 32, 48, 64, 96, 128, 180, 192, 256, 512, and 1024 px**.
+Wordmark widths: **400, 800, and 1600 px**. Full-name widths: **640, 1280, and
 1920 px**. The original square master is 1254 × 1254 px; the rectangular
 masters are 2172 × 724 px.
 
@@ -60,6 +60,6 @@ accessible name such as `TRAIL home`.
 ## Rebuild the size exports
 
 With Pillow installed, run `python branding/export.py` from the repository root.
-This also updates the application wordmark, icon and favicon copies in
+This also updates the application wordmark, icon, and favicon copies in
 `src/trail/static`. The five PNG masters are the source artwork; the generated
 size exports can be reproduced from them.

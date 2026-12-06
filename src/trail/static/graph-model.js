@@ -198,7 +198,7 @@ export function taskFromTool(graph, tool, installedAdapters = []) {
 }
 
 export function renameTask(graph, previous, next) {
-  if (!validIdentifier(next)) throw new Error("Use a name starting with a letter, followed by letters, digits or underscores.");
+  if (!validIdentifier(next)) throw new Error("Use a name starting with a letter, followed by letters, digits, or underscores.");
   if (previous !== next && graph.tasks.some(task => task.id === next)) throw new Error("That tool name is already used in this pipeline.");
   return {
     ...graph,

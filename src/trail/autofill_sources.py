@@ -96,7 +96,7 @@ def source_errors():
 def source_revision(value, bound_repository: str | None) -> SourceRevision:
     json_data(value, max_bytes=4096)
     if not isinstance(value, dict) or value.get("schemaVersion") != 1 or set(value) - {"schemaVersion", "repository", "commit", "subdirectory"}:
-        raise ValidationError("Autofill requires schemaVersion, repository and an immutable commit")
+        raise ValidationError("Autofill requires schemaVersion, repository, and an immutable commit")
     repository, commit, directory = value.get("repository"), value.get("commit"), value.get("subdirectory", "")
     if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository) or repository.split("/")[1] in {".", ".."}:
         raise ValidationError("repository must be a GitHub owner/repository name")

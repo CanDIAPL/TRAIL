@@ -425,7 +425,7 @@ export function createTrailApp(doc = document, browser = window) {
       const details = el("details", "run-settings"); details.open = true; details.append(el("summary", "", task.id));
       const label = el("label", "", "Settings (JSON)");
       const input = el("textarea"); input.rows = 3; input.maxLength = 65536; input.dataset.task = task.id; input.placeholder = "{}"; input.setAttribute("aria-label", `${task.id} settings`); label.append(input);
-      if (["candiapl.cutout.v1", "astrophot.joint.v1"].includes(task.adapter)) label.append(el("small", "", "Supply target, cutout and astrophot settings from your SILKEN setup."));
+      if (["candiapl.cutout.v1", "astrophot.joint.v1"].includes(task.adapter)) label.append(el("small", "", "Supply target, cutout, and astrophot settings from your SILKEN setup."));
       else label.append(el("small", "", "Enter {} when no settings are needed."));
       details.append(label); $("run-parameters").append(details);
     }
@@ -457,7 +457,7 @@ export function createTrailApp(doc = document, browser = window) {
       for (const slice of slices) for (const task of state.graph.tasks) {
         if (["candiapl.cutout.v1", "astrophot.joint.v1"].includes(task.adapter)) {
           const settings = slice.parameters[task.id] || {};
-          if (["target", "cutout", "astrophot"].some(key => !settings[key] || typeof settings[key] !== "object" || Array.isArray(settings[key]))) throw new Error(`${task.id} needs target, cutout and astrophot settings.`);
+          if (["target", "cutout", "astrophot"].some(key => !settings[key] || typeof settings[key] !== "object" || Array.isArray(settings[key]))) throw new Error(`${task.id} needs target, cutout, and astrophot settings.`);
         }
       }
       const name = $("run-name").value.trim(); if (!name) throw new Error("Give this run a name.");
@@ -588,7 +588,7 @@ export function createTrailApp(doc = document, browser = window) {
   browser.addEventListener("focus", refreshSession); browser.addEventListener("pageshow", refreshSession); doc.addEventListener("visibilitychange", refreshSession);
   if (sessionPath) setInterval(refreshSession, 15000);
   commit(state.graph, {record: false});
-  if (!apiPath) {status("An authenticated gateway is needed to load tools, generate wrappers and view private runs."); renderPalette();}
+  if (!apiPath) {status("An authenticated gateway is needed to load tools, generate wrappers, and view private runs."); renderPalette();}
   else if (sessionPath) refreshSession();
   else {state.account = "gateway"; loadTools();}
   return {switchView, refresh: loadTools};

@@ -120,7 +120,7 @@ def validate_job(value: Any) -> dict:
             raise ValidationError("Pipeline preset is not enabled on this server")
         return preset.prepare(request=value, entries=entries)
     if not isinstance(value, dict) or set(value) - {"schemaVersion", "pipeline", "name", "slices"} or value.get("schemaVersion") != 1:
-        raise ValidationError("Expected schemaVersion 1, a declared pipeline graph and slices")
+        raise ValidationError("Expected schemaVersion 1, a declared pipeline graph, and slices")
     compiled = compile_graph({"schemaVersion": 1, "pipeline": enrich_registered_output_schemas(value.get("pipeline"), entries)}, set(entries))
     graph = compiled["manifest"]
     validate_registered_contracts(graph, entries)
@@ -136,7 +136,7 @@ def validate_job(value: Any) -> dict:
     normalized, ids = [], set()
     for index, slice_ in enumerate(slices):
         if not isinstance(slice_, dict) or set(slice_) - {"id", "parameters", "inputs"}:
-            raise ValidationError("A slice accepts only id, per-task parameters and external inputs")
+            raise ValidationError("A slice accepts only id, per-task parameters, and external inputs")
         id_ = slice_.get("id", f"item-{index + 1}")
         if not isinstance(id_, str) or not 1 <= len(id_) <= 128 or id_ in ids or any(ord(c) < 32 for c in id_):
             raise ValidationError("Slice IDs must be unique bounded strings")

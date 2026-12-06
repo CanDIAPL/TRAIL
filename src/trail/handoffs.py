@@ -129,7 +129,7 @@ class HandoffStore:
         if row is None:
             raise HandoffError()
         if not isinstance(selection, dict) or selection.get("schemaVersion") != 1 or set(selection) - {"schemaVersion", "sliceId", "taskId", "outputName", "artifactId"}:
-            raise ValidationError("Select a completed slice, task and output")
+            raise ValidationError("Select a completed slice, task, and output")
         slice_id = selection.get("sliceId")
         if not isinstance(slice_id, str) or not re.fullmatch(r"slice-[0-9]{5}", slice_id):
             raise ValidationError("Select a valid slice ID")
