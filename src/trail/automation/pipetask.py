@@ -13,7 +13,7 @@ import copy
 from typing import Any
 
 from ..metadata import ValidationError, identifier, json_data, task_manifest
-from ..type_catalog import compatibility_errors
+from ..conversions import connection_diagnostics
 from ..projections import projection_contract
 
 
@@ -128,7 +128,7 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
     normalized_edges = []
     input_bindings = {task_id: {} for task_id in by_id}
     for edge in edges:
-        if not isinstance(edge, dict) or set(edge) != {"from", "to"} or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+        if not isinstance(edge, dict) or (set(edge) - {"from", "to", "conversion", "allowNumericMismatch"} or not {"from", "to"} <= edge.keys()) or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
             raise ValidationError("Each connection must name one source output and destination input")
         source = (identifier(edge["from"]["task"], "Source task"), identifier(edge["from"]["output"], "Source output"))
         destination = (identifier(edge["to"]["task"], "Destination task"), identifier(edge["to"]["input"], "Destination input"))
@@ -140,12 +140,15 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
         if destination in producers:
             raise ValidationError("An input can receive only one connection")
         path, selected = projection_contract(output, edge["from"])
-        errors = compatibility_errors(selected, input_)
-        if errors:
-            raise ValidationError(errors[0]["message"])
+        diagnostics = connection_diagnostics(selected, input_, edge)
+        if not diagnostics["compatible"]:
+            raise ValidationError(diagnostics["errors"][0]["message"])
         producers[destination] = source
         input_["dataset"] = output["dataset"]
-        input_bindings[destination[0]][destination[1]] = {"path": path, "projection": selected, "source": ".".join(source)}
+        input_bindings[destination[0]][destination[1]] = {
+            "path": path, "projection": selected, "source": ".".join(source),
+            **{key: copy.deepcopy(edge[key]) for key in ("conversion", "allowNumericMismatch") if key in edge},
+        }
         graph[source[0]].add(destination[0])
         normalized_edges.append(copy.deepcopy(edge))
     declared_external = set()

@@ -17,7 +17,7 @@ from trail.workflows import validate_registered_contracts, validate_value
 
 def graph(source=None, target=None):
     source = source or {"type": "integer"}
-    target = target or {"type": "number"}
+    target = target or {"type": "integer"}
     tasks = [
         {"id": "first", "adapter": "test.source.v1", "inputs": [], "outputs": [{"name": "result", **source}]},
         {"id": "second", "adapter": "test.sink.v1", "inputs": [{"name": "value", **target}], "outputs": [{"name": "result", "type": "object"}]},
@@ -43,9 +43,9 @@ class TypedEditorTests(unittest.TestCase):
         payload["types"][0]["port"]["type"] = "bad"
         self.assertEqual(public_types()["types"][0]["port"]["type"], "string")
 
-    def test_directional_compatibility_is_the_same_in_validation_and_compiler(self):
+    def test_validation_and_compiler_agree_on_connections(self):
         cases = [
-            ({"type": "integer"}, {"type": "number"}, True),
+            ({"type": "integer"}, {"type": "number"}, False),
             ({"type": "number"}, {"type": "integer"}, False),
             ({"type": "argv"}, {"type": "array", "nestedSchema": {"type": "array", "items": {"type": "string"}}}, True),
             ({"type": "array", "nestedSchema": {"type": "array", "items": {"type": "string"}}}, {"type": "argv"}, False),

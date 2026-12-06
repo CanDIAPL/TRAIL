@@ -21,7 +21,7 @@ export function createTrailApp(doc = document, browser = window) {
   };
   const history = [], future = [], drafts = new Map();
   const validationRequest = latestRequest(), compilationRequest = latestRequest(), catalogueRequest = latestRequest(), sessionRequest = latestRequest();
-  let validationTimer, sessionBusy = false, moveSnapshot = null, statusOwner = null;
+  let validationTimer, sessionBusy = false, moveSnapshot = null, statusOwner = null, conversionPrompt = null;
   const status = (message = "", error = false, owner = null) => {statusOwner = owner; $("app-status").textContent = message; $("app-status").className = "app-status" + (error ? " error" : "");};
   const inline = (id, message = "", error = false) => {$(id).textContent = message; $(id).className = "inline-status" + (error ? " error" : "");};
   for (const placeholder of doc.querySelectorAll("[data-icon]")) placeholder.replaceWith(icon(placeholder.dataset.icon, doc));
@@ -44,10 +44,7 @@ export function createTrailApp(doc = document, browser = window) {
   canvasNotice.hidden = true; $("graph-viewport").append(canvasNotice);
   const canvas = createCanvas({
     document: doc, viewport: $("graph-viewport"), stage: $("graph-stage"), nodes: $("graph-nodes"), edges: $("graph-edges"), empty: $("canvas-empty"),
-    onSelect: select, onMove: move, onConnect: (from, to) => {
-      try {commit(connect(state.graph, from, to)); select({edge: edgeKey({from, to})}); status("");}
-      catch (error) {status(error.message, true);}
-    },
+    onSelect: select, onMove: move, onConnect: createConnection,
     onAdd: addTool, onAddPath: (reference, adding) => select({...reference, addingPath: adding}), onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
     onNotice: message => {canvasNotice.textContent = message; canvasNotice.hidden = !message;}, typeLabel: displayType,
   });
@@ -67,6 +64,7 @@ export function createTrailApp(doc = document, browser = window) {
   }
   function commit(next, {positions = state.positions, outputPaths = state.outputPaths, record = true} = {}) {
     const incomplete = graphArrayError(next); if (incomplete) throw new Error(incomplete);
+    closeConversionPrompt(false);
     if (record) remember();
     state.graph = next; state.positions = positions; state.outputPaths = outputPaths.filter(from => next.tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output))); state.revision++;
     state.validation = null; state.compiling = false;
@@ -97,18 +95,86 @@ export function createTrailApp(doc = document, browser = window) {
       status("");
     } catch (error) {status(error.message, true);}
   }
-  function select(value) {state.selected = value; canvas.select(value); renderInspector();}
+  function select(value) {if (conversionPrompt && value?.edge !== conversionPrompt.key) closeConversionPrompt(false); state.selected = value; canvas.select(value); renderInspector();}
+  function edgeDiagnostics(index) {
+    const local = state.local?.connections?.find(item => item.index === index);
+    const result = currentValidation().connections?.find(item => item.index === index) || local;
+    return result ? {...result, offer: result.offer || local?.offer} : null;
+  }
+  function createConnection(from, to, point) {
+    try {
+      const key = edgeKey({from, to});
+      commit(connect(state.graph, from, to)); select({edge: key}); status("");
+      openConversionPrompt(key, point);
+    } catch (error) {status(error.message, true);}
+  }
+  function closeConversionPrompt(restoreFocus = true) {
+    if (!conversionPrompt) return;
+    const previous = conversionPrompt; conversionPrompt = null;
+    previous.element.remove();
+    if (restoreFocus) canvas.focusInput(previous.to);
+  }
+  function chooseConversion(key, converting) {
+    const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index];
+    if (!edge) {closeConversionPrompt(false); return;}
+    const offer = edgeDiagnostics(index)?.offer;
+    if (converting && !offer?.available) {closeConversionPrompt(); status("This connection no longer supports the offered conversion.", true); return;}
+    const next = {...edge}; delete next.conversion; delete next.allowNumericMismatch;
+    if (converting) next.conversion = clone(offer.descriptor);
+    else if (offer?.numericOnly) next.allowNumericMismatch = true;
+    closeConversionPrompt(false);
+    if (JSON.stringify(next) !== JSON.stringify(edge)) commit({...state.graph, connections: state.graph.connections.map((item, position) => position === index ? next : item)});
+    select({edge: key}); canvas.focusInput(edge.to);
+    status(converting ? "Converter added." : offer?.numericOnly ? "Connection kept. Numeric values pass unchanged at your own risk." : "Connection kept without conversion; the declared types are incompatible.");
+  }
+  function openConversionPrompt(key, point) {
+    closeConversionPrompt(false);
+    const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index], offer = edgeDiagnostics(index)?.offer;
+    if (!edge || !offer?.available) return;
+    const panel = el("section", "conversion-prompt");
+    panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false"); panel.setAttribute("aria-labelledby", "conversion-prompt-title"); panel.setAttribute("aria-describedby", "conversion-prompt-description");
+    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", edge.conversion ? "Update converter?" : "Add a type converter?"); title.id = "conversion-prompt-title";
+    const close = btn("", "close", "icon-button ghost"); close.setAttribute("aria-label", "Dismiss conversion choice"); close.addEventListener("click", () => closeConversionPrompt());
+    heading.append(title, close);
+    const types = el("div", "conversion-types"); types.append(el("span", "", offer.sourceLabel), icon("arrow-right", doc), el("span", "", offer.targetLabel));
+    const description = el("p", "", "Convert the declared output type before the next tool receives it."); description.id = "conversion-prompt-description";
+    const warnings = el("div", "conversion-prompt-warnings");
+    for (const warning of offer.warnings || []) warnings.append(el("p", "conversion-caution", warning.message));
+    if (offer.numericOnly) warnings.append(el("p", "conversion-alternative", "Keeping it unchanged leaves a yellow warning and passes the original numeric values."));
+    else warnings.append(el("p", "conversion-alternative", "Keeping it unchanged leaves an incompatible red connection."));
+    const actions = el("div", "conversion-prompt-actions");
+    const add = btn(edge.conversion ? "Update converter" : "Add converter", "plus", "primary"); add.dataset.conversionAction = "add";
+    const keep = btn("Keep without converting", null, "ghost"); keep.dataset.conversionAction = "keep";
+    add.addEventListener("click", () => chooseConversion(key, true)); keep.addEventListener("click", () => chooseConversion(key, false));
+    actions.append(add, keep); panel.append(heading, types, description, warnings, actions);
+    panel.addEventListener("keydown", event => {if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); closeConversionPrompt();}});
+    const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180};
+    const width = Math.min(344, Math.max(260, browser.innerWidth - 24));
+    panel.style.width = width + "px";
+    panel.style.left = Math.max(12, Math.min(browser.innerWidth - width - 12, Number.isFinite(anchor.clientX) ? anchor.clientX + 12 : 220)) + "px";
+    panel.style.top = Math.max(12, Math.min(browser.innerHeight - 300, Number.isFinite(anchor.clientY) ? anchor.clientY + 12 : 180)) + "px";
+    panel.style.maxHeight = Math.max(80, browser.innerHeight - 24) + "px";
+    conversionPrompt = {element: panel, key, to: edge.to};
+    doc.body.append(panel);
+    const height = panel.getBoundingClientRect().height;
+    panel.style.top = Math.max(12, Math.min(browser.innerHeight - height - 12, Number.parseFloat(panel.style.top))) + "px";
+    add.focus({preventScroll: true});
+  }
+  doc.addEventListener("pointerdown", event => {if (conversionPrompt && !conversionPrompt.element.contains(event.target)) closeConversionPrompt(false);});
   function currentValidation() {return state.validation || state.local || localValidation(state.graph, state.baseTypes);}
   function updateControls() {
     const validation = currentValidation();
-    const badEdges = validation.connections?.filter(edge => !edge.compatible).length || 0;
+    const badEdges = validation.connections?.filter(edge => edge.status === "incompatible" || !edge.status && !edge.compatible).length || 0;
+    const decisions = validation.connections?.filter(edge => edge.status === "warning" && !edge.compatible).length || 0;
+    const warnings = validation.connections?.filter(edge => edge.status === "warning" && edge.compatible).length || 0;
     const label = $("graph-status");
     label.className = "graph-status";
     if (!state.graph.tasks.length) label.textContent = "Empty canvas";
     else if (badEdges) {label.textContent = `${badEdges} incompatible ${badEdges === 1 ? "link" : "links"}`; label.classList.add("invalid");}
+    else if (decisions) {label.textContent = `${decisions} numeric ${decisions === 1 ? "decision" : "decisions"} needed`; label.classList.add("warning");}
     else if (state.validating) label.textContent = "Checking graph…";
-    else if (state.validation?.valid && state.validation?.runnable) {label.textContent = "Ready to run"; label.classList.add("valid");}
-    else if (state.validation?.valid) {label.textContent = "Valid draft · runtime unavailable"; label.classList.add("valid");}
+    else if (state.validation?.valid && state.validation?.runnable) {label.textContent = warnings ? `Ready · ${warnings} numeric ${warnings === 1 ? "warning" : "warnings"}` : "Ready to run"; label.classList.add(warnings ? "warning" : "valid");}
+    else if (state.validation?.valid) {label.textContent = warnings ? `Valid draft · ${warnings} numeric ${warnings === 1 ? "warning" : "warnings"}` : "Valid draft · runtime unavailable"; label.classList.add(warnings ? "warning" : "valid");}
     else label.textContent = validation.errors?.[0]?.message || "Graph needs attention";
     label.title = [...(validation.errors || []), ...(validation.warnings || [])].map(error => error.message).filter(Boolean).join("\n");
     label.dataset.valid = String(!!state.validation?.valid); label.dataset.runnable = String(!!state.validation?.runnable);
@@ -169,7 +235,7 @@ export function createTrailApp(doc = document, browser = window) {
     select.value = binding ? outputKey(binding.from) : state.graph.externalInputs.some(input => input.task === task.id && input.input === port.name) ? "external" : "";
     select.addEventListener("change", () => {
       if (select.value === "external") commit(externalInput(state.graph, task.id, port.name, true));
-      else if (select.value) {const from = choices.get(select.value); if (from) commit(connect(state.graph, from, {task: task.id, input: port.name}));}
+      else if (select.value) {const from = choices.get(select.value); if (from) createConnection(from, {task: task.id, input: port.name});}
       else commit({...externalInput(state.graph, task.id, port.name, false), connections: state.graph.connections.filter(edge => edge.to.task !== task.id || edge.to.input !== port.name)});
     });
     label.append(select); return label;
@@ -253,8 +319,34 @@ export function createTrailApp(doc = document, browser = window) {
 
   function connectionFeedback(result) {
     const panel = el("div", "connection-feedback");
-    if (result?.compatible) panel.append(el("p", "connection-valid", "Compatible"));
-    else for (const error of result?.errors || []) panel.append(el("p", "connection-error", shortError(error)));
+    panel.setAttribute("role", "status");
+    if (result?.status === "warning") panel.append(el("p", "connection-warning", result.compatible ? "Numeric types differ · passed unchanged" : "Choose how to handle different numeric types."));
+    else if (result?.compatible) panel.append(el("p", "connection-valid", "Declared types compatible"));
+    for (const error of result?.errors || []) if (error.code !== "numeric_mismatch_ack_required") panel.append(el("p", "connection-error", shortError(error)));
+    for (const warning of result?.warnings || []) if (warning.code !== "numeric_mismatch") panel.append(el("p", "connection-warning", warning.message));
+    if (result?.status === "warning" && result.compatible) panel.append(el("p", "connection-warning", "Values pass unchanged at your own risk."));
+    return panel;
+  }
+  function conversionControls(edge, result) {
+    const panel = el("div", "connection-converter"), offer = result?.offer;
+    if (!edge.conversion && !offer?.available) return panel;
+    panel.append(el("h3", "", edge.conversion ? "Data converter" : "Type conversion"));
+    if (offer) {
+      const types = el("div", "conversion-types"); types.append(el("span", "", offer.sourceLabel), icon("arrow-right", doc), el("span", "", offer.targetLabel)); panel.append(types);
+    }
+    if (edge.conversion) {
+      panel.append(el("p", "muted", "This mini-node converts values between the two declared types."));
+      const remove = btn("Remove converter", "trash", "ghost"); remove.dataset.conversionAction = "remove";
+      remove.addEventListener("click", () => {
+        const next = {...edge}; delete next.conversion; delete next.allowNumericMismatch;
+        commit({...state.graph, connections: state.graph.connections.map(item => edgeKey(item) === edgeKey(edge) ? next : item)});
+        canvas.focusInput(edge.to); status("Converter removed. Review the connection types.");
+      }); panel.append(remove);
+    }
+    if (offer?.available && (!edge.conversion || result?.status === "incompatible")) {
+      const add = btn(edge.conversion ? "Update converter" : "Add converter", "plus"); add.dataset.conversionAction = "offer";
+      add.addEventListener("click", () => openConversionPrompt(edgeKey(edge))); panel.append(add);
+    }
     return panel;
   }
   function refreshInspectorValidation() {
@@ -264,7 +356,9 @@ export function createTrailApp(doc = document, browser = window) {
     if (inspector.querySelector(".output-path-editor")) {
       if (state.selected?.edge) {
         const index = state.graph.connections.findIndex(edge => edgeKey(edge) === state.selected.edge);
-        inspector.querySelector(".connection-feedback")?.replaceWith(connectionFeedback(currentValidation().connections?.find(item => item.index === index)));
+        const result = edgeDiagnostics(index), edge = state.graph.connections[index];
+        inspector.querySelector(".connection-feedback")?.replaceWith(connectionFeedback(result));
+        if (edge) inspector.querySelector(".connection-converter")?.replaceWith(conversionControls(edge, result));
       }
       return;
     }
@@ -277,8 +371,8 @@ export function createTrailApp(doc = document, browser = window) {
       if (!edge) return;
       root.append(el("h2", "", "Connection"));
       const details = el("div", "connection-details"); details.append(el("span", "", outputLabel(edge.from)), icon("arrow-right", doc), el("span", "", `${edge.to.task}.${edge.to.input}`)); root.append(details);
-      const result = currentValidation().connections?.find(item => item.index === index);
-      root.append(connectionFeedback(result));
+      const result = edgeDiagnostics(index);
+      root.append(connectionFeedback(result), conversionControls(edge, result));
       root.append(pathEditor(edge.from, {edgeIndex: index}));
       const disconnect = btn("Disconnect", "trash", "danger"); disconnect.addEventListener("click", () => commit({...state.graph, connections: state.graph.connections.filter((edge, position) => position !== index)})); root.append(disconnect);
       return;

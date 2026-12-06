@@ -1,8 +1,10 @@
-# Nested output wiring in TRAIL 0.0.3
+# Nested output wiring in TRAIL
 
 A connection selects a value relative to one named output port. The whole output
 continues to work, and the same output can feed several independent selections.
-No extra extraction adapter or processing task is required.
+No extra extraction adapter or processing task is required. A supported
+[converter](type-conversions.md) can be added to the connection after selecting
+the field, without changing its source path.
 
 ## Serialized connection contract
 
@@ -20,6 +22,14 @@ No extra extraction adapter or processing task is required.
 This illustrative connection selects a numeric field from the declared object
 in the [worked example](#worked-object-selection). The task names are graph
 identifiers; an executable graph still needs matching, installed adapters.
+
+The optional `conversion` descriptor applies to this selected value, including
+corresponding leaves of a selected array. Alternatively, `allowNumericMismatch`
+records an explicit decision to keep a numeric mismatch unchanged. These fields
+are mutually exclusive, and neither changes the meaning of `path` or bypasses
+units, semantics, media types, cardinality, or nullability constraints. See
+[type conversions](type-conversions.md#saved-graph-representation) for the exact
+saved representation.
 
 `path` is optional. An omitted path or `[]` selects the whole output. A `projection` declaration is
 not allowed on a whole-output connection.
@@ -99,14 +109,17 @@ even when selected arguments are primitive values. Cardinality `many` is a list
 inside one envelope; it is not a set of Butler datasets.
 
 The generated wrapper reads and unwraps that root once per consuming task. It
-extracts each value independently, validates the selected and destination
-contracts, and supplies isolated copies to the installed callable. Literal
-user objects that themselves contain `schemaVersion` and `value` are not
-unwrapped again. No producer value is mutated by extraction or another argument.
+extracts each value independently, validates the source contract, applies any
+explicit converter, and checks the destination contract before supplying an
+isolated argument to the installed callable. An acknowledged yellow connection
+permits its numeric mismatch while retaining the other checks. Literal user
+objects that themselves contain `schemaVersion` and `value` are not unwrapped
+again. No producer value is mutated by extraction, conversion, or another argument.
 
-The persisted graph keeps the original connection paths. The normal execution
-backend recompiles those paths before saving and executing the quantum graph.
-Missing paths and incompatible values fail before the downstream adapter runs;
+The persisted graph keeps the original connection paths and any conversion or
+numeric acknowledgement. The normal execution backend recompiles those bindings
+before saving and executing the quantum graph. Missing paths, failed casts, and
+values that violate the binding's contract fail before the downstream adapter runs;
 the existing owner-scoped step record contains the sanitized source/path error.
 
 An installed adapter may explicitly allow a newly added output schema to be

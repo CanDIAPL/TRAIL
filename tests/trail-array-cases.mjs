@@ -91,6 +91,9 @@ test('typed whole arrays and numeric leaf projections survive rename and graph r
   ]};
   graph = connect(graph, {task: 'source', output: 'value'}, {task: 'sink', input: 'whole'});
   graph = connect(graph, {task: 'source', output: 'value', path: [0]}, {task: 'sink', input: 'leaf'});
+  assert.equal(localValidation(graph, types.baseTypes).valid, false);
+  assert.ok(localValidation(graph, types.baseTypes).connections.every(edge => edge.status === 'warning'));
+  graph.connections = graph.connections.map(edge => ({...edge, allowNumericMismatch:true}));
   assert.equal(localValidation(graph, types.baseTypes).valid, true);
   const selected = resolveOutput(graph.tasks[0].outputs[0], graph.connections[1].from); assert.equal(selected.port.nestedSchema['x-trail'].dtype, 'float32'); assert.equal(Object.hasOwn(selected.port, 'dtype'), false);
   graph = renameTask(graph, 'source', 'renamed'); const restored = importDraft(JSON.parse(JSON.stringify(graphRequest(graph)))).graph; assert.deepEqual(restored, graph);

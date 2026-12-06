@@ -7,7 +7,7 @@ from typing import Any
 
 from .compiler import compile_graph
 from .metadata import ADAPTER_ID, ValidationError, identifier, json_data, task_manifest
-from .type_catalog import compatibility_errors
+from .conversions import connection_diagnostics
 from .projections import projection_contract
 from .workflows import enrich_registered_output_schemas, validate_registered_contracts
 
@@ -24,7 +24,7 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
     if not isinstance(raw_tasks, list) or len(raw_tasks) > 16 or not isinstance(edges, list) or len(edges) > 64:
         raise ValidationError("Pipelines support at most 16 tasks and 64 connections")
     issues, warnings, tasks = [], [], {}
-    results = [{"index": index, "compatible": True, "errors": []} for index in range(len(edges))]
+    results = [{"index": index, "compatible": True, "status": "compatible", "errors": [], "warnings": []} for index in range(len(edges))]
 
     def issue(code, message, **location):
         value = {"code": code, "message": message, **location}
@@ -32,6 +32,7 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
         if "connection" in location:
             edge = results[location["connection"]]
             edge["compatible"] = False
+            edge["status"] = "incompatible"
             edge["errors"].append({"code": code, "message": message})
 
     for index, raw in enumerate(raw_tasks):
@@ -55,7 +56,7 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
     graph = {task: set() for task in tasks}
     for index, edge in enumerate(edges):
         try:
-            if not isinstance(edge, dict) or set(edge) != {"from", "to"} or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+            if not isinstance(edge, dict) or (set(edge) - {"from", "to", "conversion", "allowNumericMismatch"} or not {"from", "to"} <= edge.keys()) or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
                 raise ValidationError("Each connection must name one source output and destination input")
             source = (identifier(edge["from"]["task"], "Source task"), identifier(edge["from"]["output"], "Source output"))
             target = (identifier(edge["to"]["task"], "Destination task"), identifier(edge["to"]["input"], "Destination input"))
@@ -66,8 +67,12 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
         except ValidationError as exc:
             issue("connection_invalid", str(exc), connection=index)
             continue
-        for error in compatibility_errors(selected, input_):
+        diagnostics = connection_diagnostics(selected, input_, edge)
+        results[index].update({key: value for key, value in diagnostics.items() if key != "errors"})
+        for error in diagnostics["errors"]:
             issue(error["code"], error["message"], connection=index)
+        results[index]["status"] = diagnostics["status"]
+        warnings.extend({**warning, "connection": index} for warning in diagnostics["warnings"])
         producers[target].append(index)
         links[index] = (source[0], target[0])
         graph[source[0]].add(target[0])

@@ -237,20 +237,21 @@ class GeneratedArrayButlerTests(unittest.TestCase):
     def test_one_root_feeds_whole_typed_matrix_and_float_leaf_with_real_butler(self):
         from lsst.daf.butler import Butler, DatasetType
         from lsst.pipe.base.testUtils import makeQuantum, runTestQuantum
-        root = {"matrix": [[0.5, -0.0], []], "count": 0}
-        schema = {"type": "object", "properties": {"matrix": {"type": "array", "items": {"type": "array", "items": number("float32")}}, "count": {"type": "integer"}}}
+        root = {"matrix": [[0.5, -0.0], []], "count": 0, "labels": ["0", "2", "9007199254740993"]}
+        schema = {"type": "object", "properties": {"matrix": {"type": "array", "items": {"type": "array", "items": number("float32")}}, "count": {"type": "integer"}, "labels": {"type": "array", "items": {"type": "string"}}}}
         whole = field("whole", {"type": "object"})
         matrix = field("matrix", array({"type": "array", "items": number("float64")}))
         pixel = field("pixel", {"type": "number", "nestedSchema": number("float64")})
+        integers = field("integers", array({"type": "integer"}))
         seen = []
         def produce(parameters):
             return {"payload": copy.deepcopy(root)}
-        def consume(parameters, whole, matrix, pixel):
-            seen.append(copy.deepcopy({"whole": whole, "matrix": matrix, "pixel": pixel}))
+        def consume(parameters, whole, matrix, pixel, integers):
+            seen.append(copy.deepcopy({"whole": whole, "matrix": matrix, "pixel": pixel, "integers": integers}))
             return {"result": matrix}
         first = {"id": "producer", "adapter": "test.producer.v1", "inputs": [], "outputs": [field("payload", {"type": "object", "nestedSchema": schema})]}
-        second = {"id": "consumer", "adapter": "test.consumer.v1", "inputs": [whole, matrix, pixel], "outputs": [field("result", array({"type": "array", "items": number("float64")}))]}
-        edges = [{"from": {"task": "producer", "output": "payload", **({"path": path} if path else {})}, "to": {"task": "consumer", "input": name}} for name, path in (("whole", []), ("matrix", ["matrix"]), ("pixel", ["matrix", 0, 0]))]
+        second = {"id": "consumer", "adapter": "test.consumer.v1", "inputs": [whole, matrix, pixel, integers], "outputs": [field("result", array({"type": "array", "items": number("float64")}))]}
+        edges = [{"from": {"task": "producer", "output": "payload", **({"path": path} if path else {})}, "to": {"task": "consumer", "input": name}, **({"conversion": {"kind": "cast", "version": 1}} if path else {})} for name, path in (("whole", []), ("matrix", ["matrix"]), ("pixel", ["matrix", 0, 0]), ("integers", ["labels"]))]
         request = {"schemaVersion": 1, "pipeline": {"id": "arrays", "tasks": [first, second], "connections": edges}}
         entries = {first["adapter"]: Adapter(first["adapter"], produce, "Fixture producer", (), tuple(first["outputs"])), second["adapter"]: Adapter(second["adapter"], consume, "Fixture consumer", tuple(second["inputs"]), tuple(second["outputs"]))}
         compiled = compile_graph(request, set(entries))
@@ -268,7 +269,7 @@ class GeneratedArrayButlerTests(unittest.TestCase):
             with patch.object(butler, "get", wraps=butler.get) as reads, patch("trail.adapters.unwrap_value", wraps=unwrap_value) as unwrap:
                 runTestQuantum(consumer, butler, quantum, mockRun=False)
                 self.assertEqual((reads.call_count, unwrap.call_count), (1, 1))
-            self.assertEqual(seen, [{"whole": root, "matrix": root["matrix"], "pixel": 0.5}])
+            self.assertEqual(seen, [{"whole": root, "matrix": root["matrix"], "pixel": 0.5, "integers": [0, 2, 9007199254740993]}])
             self.assertEqual(unwrap_value(butler.get("consumer_result", {})), root["matrix"])
             self.assertEqual(math.copysign(1, seen[0]["matrix"][0][1]), -1)
 

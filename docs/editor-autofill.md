@@ -1,6 +1,6 @@
 # Typed editor, static-source autofill, and output handoffs
 
-The schema remains version 1. TRAIL 0.0.3 keeps generation separate from execution: installed adapters are the only executable tools, and the service recompiles every submitted graph. A registered tool can supply typed metadata for composition and review; it needs a deliberately installed adapter before it can run.
+The schema remains version 1. TRAIL keeps generation separate from execution: installed adapters are the only executable tools, and the service recompiles every submitted graph. A registered tool can supply typed metadata for composition and review; it needs a deliberately installed adapter before it can run.
 
 ## Port catalogue and authoritative graph validation
 
@@ -8,7 +8,11 @@ The schema remains version 1. TRAIL 0.0.3 keeps generation separate from executi
 
 General base types are string, integer, number, boolean, object, array, argv, file, directory, table, json, and any. A named preset can add units, semantic labels, media types, or nested structure to a base type. These are data descriptions; selecting one does not install a decoder or execution adapter. An argv port contains a list of arguments as data; it does not grant shell execution.
 
-Connections run from outputs to inputs. Equal base types work; the catalogue also exposes directed widening such as integer to number and argv to array. A constrained input requires the output to guarantee its semantic type, media type, units, and nested structure. Homogeneous array items compare recursively, including Float32 to Float64 widening without conversion; object and tuple constraints remain conservative. There is no implicit numeric, file, or unit conversion. Unknown cardinality remains invalid; an optional output cannot satisfy a required nonoptional input. The browser can color a wire immediately, but the server is authoritative.
+Connections run from outputs to inputs and use the developers' declared contracts. Matching types connect directly; existing directed compatibility such as argv to array remains available. A constrained input requires the output to guarantee its semantic type, media type, units, and nested structure. Homogeneous array items compare recursively; object and tuple constraints remain conservative. Unknown cardinality remains invalid; an optional output cannot satisfy a required nonoptional input. The browser can color a wire immediately, but the server is authoritative.
+
+When a supported type conversion is available, releasing a new connection opens a small prompt with **Add converter** and **Keep without converting**. An accepted converter appears on the line and makes it green. Explicitly keeping a differing numeric declaration makes the line yellow, including Integer to Number and Float32 to Float64. Other type mismatches remain red without their required converter. Escape dismisses the prompt without accepting either choice. Existing connections and converter nodes open the connection inspector, where a converter can be added or removed.
+
+No implicit cast occurs, and the editor does not inspect actual tool data to choose a color. The converter applies the declared cast during execution; invalid values produce ordinary runtime errors. File decoding, unit conversion, and structural transformations require their own declared tools. See [type conversions](type-conversions.md) for supported pairs, precision choices, and saved graph fields.
 
 `POST /api/validate-pipeline` receives the same graph as `POST /api/compile-pipeline` and returns:
 
@@ -23,7 +27,7 @@ Connections run from outputs to inputs. Equal base types work; the catalogue als
 }
 ```
 
-Every submitted connection retains its index, including duplicate bindings and cycles. `valid` means that the real compiler accepts the graph; `runnable` additionally requires every task to match an installed adapter's full contract. Neither validation nor generation executes a task. The editor retains invalid connections for correction and blocks generation or submission until current authoritative validation permits the action. The job endpoint independently repeats the checks.
+Every submitted connection retains its index, including duplicate bindings and cycles. `valid` means that the real compiler accepts the graph; `runnable` additionally requires every task to match an installed adapter's full contract. Neither validation nor generation executes a task. The editor retains invalid connections for correction and blocks generation or submission until current authoritative validation permits the action. An acknowledged yellow numeric mismatch is a warning and does not block an otherwise valid graph. The job endpoint independently repeats the checks.
 
 ## Copilot autofill
 

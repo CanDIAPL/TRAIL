@@ -2,6 +2,7 @@ import {button, element, icon, svg} from "./ui.js";
 import {edgeKey, outputKey, outputLabel, outputChildren, resolveOutput, formatOutputPath} from "./graph-model.js";
 
 const shortErrors = {
+  numeric_mismatch_ack_required: "Choose how to handle numeric types", numeric_mismatch: "Numeric types differ", conversion_unavailable: "Converter needs updating", conversion_invalid: "Invalid converter",
   type_mismatch: "Incompatible types", semanticType_mismatch: "Incompatible data kinds", semantic_mismatch: "Incompatible data kinds",
   mediaType_mismatch: "Different file formats", media_mismatch: "Different file formats", units_mismatch: "Different units",
   nestedSchema_mismatch: "Different schemas", cardinality_mismatch: "Different counts", cardinality_unknown: "Count unspecified",
@@ -12,7 +13,7 @@ export const shortError = error => shortErrors[error?.code] || String(error?.mes
 
 export function createCanvas({document: doc = document, viewport, stage, nodes, edges, empty, onSelect, onMove, onConnect, onAdd, onDisconnect, onNotice, onAddPath = () => {}, typeLabel}) {
   let graph = {tasks: [], connections: [], externalInputs: []}, positions = {}, validation = {connections: []}, extraOutputs = [];
-  let selected = null, wire = null, drag = null, frame = 0;
+  let selected = null, wire = null, drag = null, frame = 0, ignoreReleaseClick = false;
   const nodeElements = new Map(), portElements = new Map(), expanded = new Set(), knownRoots = new Set(), knownPaths = new Set(), searches = new Map(), rowLimits = new Map();
   const samePrefix = (path, prefix) => prefix.length <= path.length && prefix.every((token, index) => token === path[index]);
   const rootKey = (task, output) => outputKey({task, output});
@@ -51,15 +52,44 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       const to = anchor(connection.to.task, "input", connection.to.input);
       if (!from || !to) return;
       const result = validation.connections?.find(item => item.index === index);
-      const invalid = result && !result.compatible;
-      const key = edgeKey(connection);
-      const group = svg("g", {class: "edge" + (invalid ? " invalid" : result ? "" : " pending") + (selected?.edge === key ? " selected" : ""), tabindex: 0, role: "button", "aria-label": `${outputLabel(connection.from)} to ${connection.to.task}.${connection.to.input}${invalid ? ": " + shortError(result.errors?.[0]) : ": compatible"}`, "data-connection-index": index, "data-compatible": result ? String(result.compatible) : "pending"}, doc);
-      const d = path(from, to);
+      const state = result?.status || (result ? result.compatible ? "compatible" : "incompatible" : "pending");
+      const invalid = state === "incompatible", warning = state === "warning";
+      const key = edgeKey(connection), offer = result?.offer;
+      const description = invalid ? shortError(result.errors?.[0]) : warning ? connection.allowNumericMismatch ? "Numeric types differ; passed unchanged" : "Choose how to handle numeric types" : state === "pending" ? "Checking connection" : connection.conversion ? "Converter added; declared types compatible" : "Compatible";
+      const group = svg("g", {class: "edge" + (invalid ? " invalid" : warning ? " warning" : state === "pending" ? " pending" : "") + (selected?.edge === key ? " selected" : ""), tabindex: 0, role: "button", "aria-label": `${outputLabel(connection.from)} to ${connection.to.task}.${connection.to.input}: ${description}${connection.conversion && offer ? ". " + offer.sourceLabel + " to " + offer.targetLabel : ""}`, "data-connection-index": index, "data-compatible": result ? String(result.compatible) : "pending", "data-status": state}, doc);
+      const gap = to.x - from.x, midpoint = {x: (from.x + to.x) / 2, y: (from.y + to.y) / 2};
+      let d = path(from, to);
+      // A close or backwards connection needs a short detour to keep its control outside the tool cards.
+      if (gap < 58 && (connection.conversion || invalid || warning)) {
+        const sourceTop = positions[connection.from.task]?.y || 24, targetTop = positions[connection.to.task]?.y || 24;
+        const top = Math.min(sourceTop, targetTop);
+        midpoint.y = top >= 58 ? top - 28 : Math.max(sourceTop + (nodeElements.get(connection.from.task)?.getBoundingClientRect().height || 130), targetTop + (nodeElements.get(connection.to.task)?.getBoundingClientRect().height || 130)) + 28;
+        d = path(from, midpoint) + " " + path(midpoint, to);
+      }
+      const available = Math.max(24, gap - 22);
       group.append(svg("path", {d, class: "edge-hit"}, doc), svg("path", {d, class: "edge-path"}, doc));
-      if (invalid || connection.from.path?.length) {
-        const label = svg("text", {x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 11}, doc);
-        const text = invalid ? shortError(result.errors?.[0]) : connection.from.output + formatOutputPath(connection.from.path);
-        label.textContent = text.length > 58 ? text.slice(0, 55) + "…" : text; group.append(label);
+      const title = svg("title", {}, doc); title.textContent = description + (connection.conversion && offer ? ": " + offer.sourceLabel + " → " + offer.targetLabel + ". Select to edit or remove the converter." : ". Select to inspect this connection."); group.append(title);
+      if (connection.conversion) {
+        group.setAttribute("data-conversion", "cast");
+        const full = offer ? offer.sourceLabel + " → " + offer.targetLabel : "Data converter";
+        const label = full.length > 34 ? full.slice(0, 31) + "…" : full;
+        const desired = Math.max(108, Math.min(232, label.length * 6.3 + 28)), compact = available < desired;
+        const width = compact ? 40 : desired;
+        const chip = svg("g", {class: "conversion-node" + (compact ? " compact" : "")}, doc);
+        chip.append(svg("rect", {x: midpoint.x - width / 2, y: midpoint.y - 16, width, height: 32, rx: 8}, doc));
+        const text = svg("text", {x: midpoint.x, y: midpoint.y + (compact ? 6 : 4)}, doc); text.textContent = compact ? "⇄" : label; chip.append(text);
+        group.append(chip);
+        if (invalid) {const error = svg("text", {x: midpoint.x, y: midpoint.y - 26}, doc); error.textContent = shortError(result.errors?.[0]); group.append(error);}
+      } else if (invalid || warning || connection.from.path?.length) {
+        const text = invalid ? shortError(result.errors?.[0]) : warning ? connection.allowNumericMismatch ? "Numeric types differ · unchanged" : "Numeric types differ · choose conversion" : connection.from.output + formatOutputPath(connection.from.path);
+        if ((invalid || warning) && available < text.length * 6 + 16) {
+          const badge = svg("g", {class: "connection-badge"}, doc);
+          badge.append(svg("rect", {x: midpoint.x - 12, y: midpoint.y - 12, width: 24, height: 24, rx: 12}, doc));
+          const mark = svg("text", {x: midpoint.x, y: midpoint.y + 4}, doc); mark.textContent = "!"; badge.append(mark); group.append(badge);
+        } else if (available >= 70) {
+          const label = svg("text", {x: midpoint.x, y: midpoint.y - 11}, doc), limit = Math.min(58, Math.floor(available / 6));
+          label.textContent = text.length > limit ? text.slice(0, limit - 1) + "…" : text; group.append(label);
+        }
       }
       group.addEventListener("click", event => {event.stopPropagation(); onSelect({edge: key});});
       group.addEventListener("keydown", event => {
@@ -87,11 +117,13 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     onNotice("Choose an input, or drag to its dot. Escape cancels.");
     queueDraw();
   }
-  function finishWire(task, name) {
+  function finishWire(task, name, event) {
     if (!wire) return;
     const from = wire.from;
+    if (event?.type === "pointerup") {ignoreReleaseClick = true; requestAnimationFrame(() => {ignoreReleaseClick = false;});}
     clearWire();
-    onConnect(from, {task, input: name});
+    const rect = portElements.get(`in:${task}:${name}`)?.getBoundingClientRect();
+    onConnect(from, {task, input: name}, {clientX: Number.isFinite(event?.clientX) ? event.clientX : rect?.left, clientY: Number.isFinite(event?.clientY) ? event.clientY : rect?.bottom});
   }
 
   function portDot(task, port, direction, reference = {task: task.id, output: port.name}) {
@@ -109,7 +141,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       dot.addEventListener("click", event => {if (event.detail === 0) beginWire(reference);});
       portElements.set("out:" + outputKey(reference), dot);
     } else {
-      dot.addEventListener("click", event => {event.stopPropagation(); if (wire) finishWire(task.id, port.name); else onSelect({task: task.id, port: port.name});});
+      dot.addEventListener("click", event => {event.stopPropagation(); if (wire) finishWire(task.id, port.name, event); else onSelect({task: task.id, port: port.name});});
       portElements.set(`in:${task.id}:${port.name}`, dot);
     }
     return dot;
@@ -282,7 +314,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     }
     if (wire) {
       const target = doc.elementFromPoint(event.clientX, event.clientY)?.closest('[data-direction="input"]');
-      if (target) finishWire(target.dataset.task, target.dataset.port);
+      if (target) finishWire(target.dataset.task, target.dataset.port, event);
       else if (wire.moved) {clearWire(); onNotice("");}
     }
   }
@@ -293,7 +325,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     drag = null; clearWire();
   });
   viewport.addEventListener("keydown", event => {if (event.key === "Escape") {clearWire(); onNotice("");}});
-  viewport.addEventListener("click", event => {if ([viewport, stage, nodes, edges].includes(event.target)) {clearWire(); onSelect(null);}});
+  viewport.addEventListener("click", event => {if ([viewport, stage, nodes, edges].includes(event.target)) {if (ignoreReleaseClick) {ignoreReleaseClick = false; return;} clearWire(); onSelect(null);}});
   viewport.addEventListener("dragover", event => {if (event.dataTransfer?.types.includes("application/x-trail-tool")) {event.preventDefault(); event.dataTransfer.dropEffect = "copy"; viewport.classList.add("drag-over");}});
   viewport.addEventListener("dragleave", event => {if (!viewport.contains(event.relatedTarget)) viewport.classList.remove("drag-over");});
   viewport.addEventListener("drop", event => {
@@ -326,6 +358,8 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     select(value) {selected = value; for (const [id, node] of nodeElements) node.classList.toggle("selected", selected?.task === id); queueDraw();},
     move(task, value) {positions[task] = value; const node = nodeElements.get(task); if (node) node.style.transform = `translate(${value.x}px, ${value.y}px)`; bounds(); queueDraw();},
     focus(task) {nodeElements.get(task)?.querySelector(".node-heading")?.focus({preventScroll: true});},
+    focusInput(reference) {portElements.get(`in:${reference.task}:${reference.input}`)?.focus({preventScroll: true});},
+    connectionAnchor(reference) {const rect = portElements.get(`in:${reference.task}:${reference.input}`)?.getBoundingClientRect(); return rect ? {clientX: rect.left, clientY: rect.bottom} : null;},
     cancel: clearWire,
   };
 }

@@ -47,10 +47,11 @@ def dispatch_bound(adapter_id: str, parameters: dict, envelopes: dict, bindings:
             private_json(state_path, {**prior, "adapter": adapter_id, "status": "failed",
                                       "error": public_error(exc), "updatedAt": time.time()})
         raise
-    return dispatch(adapter_id, parameters, inputs)
+    numeric_passthrough = {binding["port"]["name"] for binding in bindings if binding.get("allowNumericMismatch") is True}
+    return dispatch(adapter_id, parameters, inputs, _numeric_passthrough=numeric_passthrough)
 
 
-def dispatch(adapter_id: str, parameters: dict, inputs: dict) -> dict:
+def dispatch(adapter_id: str, parameters: dict, inputs: dict, *, _numeric_passthrough: set[str] | None = None) -> dict:
     from .registry import approved_callable, catalog
     from .workflows import validate_value
     if not isinstance(parameters, dict) or not isinstance(inputs, dict):
@@ -63,7 +64,12 @@ def dispatch(adapter_id: str, parameters: dict, inputs: dict) -> dict:
         raise ValidationError("Task inputs do not match the approved adapter")
     approved_callable(entry.callable, declared)
     for port in entry.inputs:
-        validate_value(inputs[port["name"]], variable(port, "Installed input"))
+        installed = variable(port, "Installed input")
+        if port["name"] in (_numeric_passthrough or set()):
+            from .conversions import validate_numeric_passthrough
+            validate_numeric_passthrough(inputs[port["name"]], installed)
+        else:
+            validate_value(inputs[port["name"]], installed)
     state_path = None
     if parameters.get("taskId") and os.environ.get("TRAIL_SLICE_DIR"):
         task_id = identifier(parameters["taskId"], "Task ID")

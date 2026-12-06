@@ -113,12 +113,12 @@ class GraphTests(unittest.TestCase):
         self.request = {"schemaVersion": 1, "pipeline": {"id": "demo", "tasks": [
             {"id": "first", "adapter": "test.v1", "inputs": [], "outputs": [{"name": "number", "type": "integer"}]},
             {"id": "second", "adapter": "test.v1", "inputs": [{"name": "number", "type": "number"}], "outputs": [{"name": "result", "type": "number"}]},
-        ], "connections": [{"from": {"task": "first", "output": "number"}, "to": {"task": "second", "input": "number"}}]}}
+        ], "connections": [{"from": {"task": "first", "output": "number"}, "to": {"task": "second", "input": "number"}, "conversion": {"kind": "cast", "version": 1}}]}}
 
     def compile(self):
         return compile_graph(self.request, {"test.v1"})
 
-    def test_graph_derives_dataset_and_accepts_integer_to_number(self):
+    def test_graph_derives_dataset_and_accepts_explicit_integer_to_number(self):
         result = self.compile()
         self.assertEqual(result["manifest"]["tasks"][1]["inputs"][0]["dataset"], "first_number")
         self.assertIn("generated_tasks.SecondTask", result["pipelineYaml"])
@@ -143,7 +143,7 @@ class GraphTests(unittest.TestCase):
             self.compile()
 
     def test_type_units_and_cardinality_mismatches_rejected(self):
-        for field, value in [("type", "string"), ("cardinality", "many"), ("units", "arcsec")]:
+        for field, value in [("type", "object"), ("cardinality", "many"), ("units", "arcsec")]:
             self.setUp()
             self.request["pipeline"]["tasks"][0]["outputs"][0]["units"] = "degrees"
             self.request["pipeline"]["tasks"][1]["inputs"][0][field] = value

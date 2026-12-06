@@ -134,7 +134,7 @@ class RealPipetaskTests(unittest.TestCase):
         numeric = entries["example.numeric.scale.v1"]
         for task_id, path, dtype in (("metric", ["parameters", "chi2_ndf"], "number"), ("count", ["diagnostics", "counts", 0], "integer")):
             graph["tasks"].append({"id": task_id, "adapter": numeric.id, "inputs": list(numeric.inputs), "outputs": list(numeric.outputs)})
-            graph["connections"].append({"from": {"task": "astrophot", "output": "fit", "path": path, "projection": {"type": dtype}}, "to": {"task": task_id, "input": "value"}})
+            graph["connections"].append({"from": {"task": "astrophot", "output": "fit", "path": path, "projection": {"type": dtype}}, "to": {"task": task_id, "input": "value"}, **({"conversion": {"kind": "cast", "version": 1}} if dtype == "integer" else {})})
         source_slice = expanded["slices"][0]
         parameters = {task_id: {**expanded["sharedParameters"].get(task_id, {}), **source_slice["parameters"].get(task_id, {}), "factor": 3} for task_id in ("cutout", "astrophot", "metric", "count")}
         return {"schemaVersion": 1, "pipeline": graph, "slices": [{"id": "nested-worker", "parameters": parameters}]}

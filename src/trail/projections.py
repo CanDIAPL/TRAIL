@@ -185,6 +185,8 @@ def prepare_inputs(envelopes: dict, bindings: list[dict]) -> dict:
     root once. Copies isolate destination arguments from producer/other branches.
     """
     from .adapters import unwrap_value
+    from .conversions import connection_diagnostics, convert_value, validate_numeric_passthrough
+    from .workflows import validate_value
     roots, values = {}, {}
     for binding in bindings:
         port, connection = binding["port"], binding["connection"]
@@ -199,12 +201,33 @@ def prepare_inputs(envelopes: dict, bindings: list[dict]) -> dict:
                 raise ValidationError(f"Selected output {label} has no root dataset")
             value = select_value(root, path, label=binding["source"])
             _validate_selected(value, binding["projection"], label)
-            _validate_selected(value, port, label)
         else:
             value = copy.deepcopy(port.get("defaultValue")) if root is _UNKNOWN else root
-            from .workflows import validate_value
             if root is not _UNKNOWN and "projection" in binding:
                 validate_value(value, binding["projection"])
+        if "conversion" in binding or "allowNumericMismatch" in binding:
+            if root is _UNKNOWN:
+                # A missing optional dataset retains the destination's existing
+                # default behavior; that default already has the target type.
+                validate_value(value, port)
+                values[port["name"]] = copy.deepcopy(value)
+                continue
+            if "projection" not in binding:
+                raise ValidationError("A numeric mismatch or conversion needs a connected source contract")
+            if "conversion" in binding:
+                if "allowNumericMismatch" in binding:
+                    raise ValidationError("Choose a converter or acknowledge a numeric mismatch, not both.")
+                value = convert_value(value, binding["projection"], port, binding["conversion"], _source_validated=True)
+            else:
+                diagnostics = connection_diagnostics(binding["projection"], port, binding)
+                if not diagnostics["compatible"]:
+                    raise ValidationError(diagnostics["errors"][0]["message"])
+                # Presence/null checks were already enforced on the selected
+                # source; the compiler preserves destination nullability.
+                validate_numeric_passthrough(value, port)
+        elif path:
+            _validate_selected(value, port, label)
+        else:
             validate_value(value, port)
         values[port["name"]] = copy.deepcopy(value)
     return values

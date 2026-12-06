@@ -1,3 +1,4 @@
+import {connectionCompatibility, conversionFields} from "./conversion-contract.js";
 /* Data-only graph editing. View coordinates never enter compiler or run requests. */
 import {arrayItemsError, compatibleSchemasForPorts, explicitJsonType, portSchema, schemaValueMatches, validSchema, validPortSchema} from "./value-schema.js";
 export const LIMITS = Object.freeze({tasks: 16, connections: 64, ports: 32});
@@ -204,7 +205,7 @@ export function renameTask(graph, previous, next) {
     ...graph,
     tasks: graph.tasks.map(task => task.id === previous ? {...task, id: next} : task),
     connections: graph.connections.map(edge => ({
-      from: {...edge.from, task: edge.from.task === previous ? next : edge.from.task},
+      ...edge, from: {...edge.from, task: edge.from.task === previous ? next : edge.from.task},
       to: {...edge.to, task: edge.to.task === previous ? next : edge.to.task},
     })),
     externalInputs: graph.externalInputs.map(input => input.task === previous ? {...input, task: next} : input),
@@ -303,10 +304,10 @@ export function localValidation(graph, baseTypes = []) {
     const output = tasks.get(edge.from.task)?.outputs.find(port => port.name === edge.from.output);
     const input = tasks.get(edge.to.task)?.inputs.find(port => port.name === edge.to.input);
     const selected = resolveOutput(output, edge.from);
-    const result = selected.errors.length ? {compatible: false, errors: [...selected.errors]} : compatiblePorts(selected.port, input, baseTypes);
+    const result = selected.errors.length ? {compatible: false, status: "incompatible", errors: [...selected.errors], warnings: []} : connectionCompatibility(selected.port, input, edge, (source, target) => compatiblePorts(source, target, baseTypes));
     if ((incoming.get(portKey(edge.to.task, edge.to.input)) || 0) > 1) result.errors.push(problem("duplicate_binding", "Input already connected"));
     if (reaches(edge.to.task, edge.from.task)) result.errors.push(problem("cycle", "Connection makes a loop"));
-    return {index, compatible: !result.errors.length, errors: result.errors};
+    return {...result, index, compatible: !result.errors.length, status: result.errors.some(error => error.code !== "numeric_mismatch_ack_required") ? "incompatible" : result.status};
   });
   const external = new Set(graph.externalInputs.map(item => portKey(item.task, item.input)));
   for (const task of graph.tasks) {
@@ -321,7 +322,7 @@ export function localValidation(graph, baseTypes = []) {
       if (input.required !== false && input.cardinality !== "optional" && !incoming.has(key) && !external.has(key)) errors.push(problem("missing_input", `${task.id}.${input.name} needs a connection or run input.`, {task: task.id, port: input.name}));
     }
   }
-  return {valid: !errors.length && connections.every(edge => edge.compatible), connections, errors, warnings: []};
+  return {valid: !errors.length && connections.every(edge => edge.compatible), connections, errors, warnings: connections.flatMap(edge => (edge.warnings || []).map(warning => ({...warning, connection: edge.index})))};
 }
 
 export function graphRequest(graph) {
@@ -365,7 +366,7 @@ export function importDraft(value) {
   });
   const connections = pipeline.connections.map(edge => {
     if (!edge || !validIdentifier(edge.from?.task) || !validIdentifier(edge.from?.output) || !validIdentifier(edge.to?.task) || !validIdentifier(edge.to?.input)) throw new Error("A connection has an invalid port reference.");
-    return {from: outputReference(edge.from), to: {task: edge.to.task, input: edge.to.input}};
+    return {from: outputReference(edge.from), to: {task: edge.to.task, input: edge.to.input}, ...conversionFields(edge)};
   });
   const externalInputs = (pipeline.externalInputs || []).map(input => {
     if (!validIdentifier(input?.task) || !validIdentifier(input?.input)) throw new Error("A run input has an invalid reference.");
