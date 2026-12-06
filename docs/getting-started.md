@@ -11,11 +11,11 @@ python -m venv .venv
 .venv/bin/python -m unittest discover -s tests -v
 ~~~
 
-The integration tests create actual Butler repositories, save real two-quantum graphs, and execute them with pipetask. A separately installed numeric adapter runs a two-step graph over two slices with no enabled SILKEN integration or callback settings. Additional tests explicitly enable SILKEN and use a clearly marked HTTP science-worker double to prove cutout dependency and cleanup behavior. Those tests do not claim a real CANFAR session or scientific fit; staging verification additionally exercises the real tools and their user interfaces.
+The integration tests create actual Butler repositories, save real two-quantum graphs, and execute them with pipetask. A separately installed numeric adapter runs a two-step graph over two slices without a remote service. Additional fixtures use HTTP worker doubles to check dependency ordering, cancellation, and cleanup. These checks exercise local fixtures; they do not submit work to a deployed remote service.
 
 ### Commit versions
 
-TRAIL uses the same Husky commit-prefix convention as SILKEN and MMP. Install the developer hooks once with Node.js 18 or newer:
+TRAIL uses a Husky commit-prefix convention. Install the developer hooks once with Node.js 18 or newer:
 
 ~~~bash
 npm ci
@@ -28,7 +28,7 @@ The private npm package supplies developer hooks. The application is installed a
 | Commit subject | Version change |
 | --- | --- |
 | `patch: Fix a defect` | `0.0.1` → `0.0.2` |
-| `minor(science): Add a capability` | `0.0.1` → `0.1.0` |
+| `minor(pipeline): Add a capability` | `0.0.1` → `0.1.0` |
 | `major: Change a contract` | `0.0.1` → `1.0.0` |
 | Other prefixes | Keep the current version |
 
@@ -36,7 +36,7 @@ Prefixes are case-insensitive and may include a scope. After the commit, Husky u
 
 An ordinary amend or reused commit message does not increment again. Set `CC_FORCE_VERSION_BUMP=1` to request an increment during an amend, `SKIP_VERSION_BUMP=1` to preserve an explicit release version, or `HUSKY=0` to disable hooks for an automated operation. `git commit --no-verify` alone does not disable Git's post-commit hook. If version files have pending edits, the hook reports the skipped bump and leaves those edits intact.
 
-The initial release was **0.0.1**. The current **0.0.3** source brings the visual pipeline workspace, nested output selection, recursively typed arrays, typed AstroPhot artifact paths, and repository Auto-fill with request-scoped connected-GitHub access together. Creating a commit does not create a release tag or deploy the service; staging activation remains a separate action.
+The initial release was **0.0.1**. The current **0.0.3** source brings the visual pipeline workspace, nested output selection, recursively typed arrays, and repository Auto-fill with request-scoped connected-GitHub access together. Creating a commit does not create a release tag or deploy the service; staging activation remains a separate action.
 
 ## Building the documentation
 

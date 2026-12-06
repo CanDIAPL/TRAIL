@@ -1,12 +1,12 @@
 # Typed editor, static-source autofill, and output handoffs
 
-The schema remains version 1. TRAIL 0.0.3 keeps generation separate from execution: installed adapters are the only executable tools, and the service recompiles every submitted graph. The initial astronomy runtime uses the existing Cutout and AstroPhot adapters. Other registered tools can supply typed metadata for composition and review; they need a deliberately installed adapter before they can run.
+The schema remains version 1. TRAIL 0.0.3 keeps generation separate from execution: installed adapters are the only executable tools, and the service recompiles every submitted graph. A registered tool can supply typed metadata for composition and review; it needs a deliberately installed adapter before it can run.
 
 ## Port catalogue and authoritative graph validation
 
-`GET /api/types` returns 33 presets: 12 general values, two explicit float precisions, and 19 astronomy formats or concepts. Each preset contains `id`, `label`, `category`, `baseType`, and a `port` object to copy into a declaration. A name and preset are sufficient for ordinary input/output registration; Array… additionally carries `requiresItems` and remains an incomplete draft until its recursive items are chosen. No bare Array can be saved or executed. Units, semantic type, and media type remain optional constraints. See [array contracts](array-contracts.md) for concrete item types, deliberate JSON/Any items, and precision.
+`GET /api/types` returns the installed port catalogue, including general values, explicit float precisions, and named domain-specific presets. Each preset contains `id`, `label`, `category`, `baseType`, and a `port` object to copy into a declaration. A name and preset are sufficient for ordinary input/output registration; Array… additionally carries `requiresItems` and remains an incomplete draft until its recursive items are chosen. No bare Array can be saved or executed. Units, semantic type, and media type remain optional constraints. See [array contracts](array-contracts.md) for concrete item types, deliberate JSON/Any items, and precision.
 
-General base types are string, integer, number, boolean, object, array, argv, file, directory, table, json, and any. Astronomy presets cover FITS images, cubes, spectra, and catalogues; CSV, VOTable, Parquet, and JSON catalogues; light curves, sky coordinates, regions, MOCs, fit results, time series, quantities, WCS, masks, and PSFs. These are data descriptions. An argv port contains a list of arguments as data; it does not grant shell execution.
+General base types are string, integer, number, boolean, object, array, argv, file, directory, table, json, and any. A named preset can add units, semantic labels, media types, or nested structure to a base type. These are data descriptions; selecting one does not install a decoder or execution adapter. An argv port contains a list of arguments as data; it does not grant shell execution.
 
 Connections run from outputs to inputs. Equal base types work; the catalogue also exposes directed widening such as integer to number and argv to array. A constrained input requires the output to guarantee its semantic type, media type, units, and nested structure. Homogeneous array items compare recursively, including Float32 to Float64 widening without conversion; object and tuple constraints remain conservative. There is no implicit numeric, file, or unit conversion. Unknown cardinality remains invalid; an optional output cannot satisfy a required nonoptional input. The browser can color a wire immediately, but the server is authoritative.
 
@@ -40,9 +40,9 @@ The trusted gateway must authenticate the user, authorize owner/editor access to
 }
 ```
 
-No URL, access token, executable, import path, or provider endpoint is accepted in this JSON body. Public GitHub source is fetched anonymously. For a connected user's private repository, the authenticated MMP gateway sends paired `X-CanDIAPL-GitHub-Token` and `X-CanDIAPL-GitHub-Repository-Id` headers with its existing service and owner headers. MMP resolves the persisted connection and registered repository server-side; browser-supplied access headers are never forwarded. The numeric repository ID must match GitHub's current identity for the bound owner/name. Each request gets a separate source reader and short-lived credential; no deployment-wide private repository allowlist or repository token grants user access. The personal Copilot credential remains separate and is never used to read repositories.
+No URL, access token, executable, import path, or provider endpoint is accepted in this JSON body. Public GitHub source is fetched anonymously. For a connected user's private repository, the authenticated gateway sends paired `X-CanDIAPL-GitHub-Token` and `X-CanDIAPL-GitHub-Repository-Id` headers with its existing service and owner headers. The gateway resolves the persisted connection and registered repository server-side; browser-supplied access headers are never forwarded. The numeric repository ID must match GitHub's current identity for the bound owner/name. Each request gets a separate source reader and short-lived credential; no deployment-wide private repository allowlist or repository token grants user access. The personal Copilot credential remains separate and is never used to read repositories.
 
-Before a cached result or an in-flight operation can be reused, the reader checks the repository's current identity, visibility, and ability to read the exact immutable commit with the supplied credential. GitHub metadata permission alone is not enough. A new or shared long analysis rechecks access before returning its result. MMP must also recheck the connected-account generation after awaiting TRAIL, so disconnecting or replacing the account during inference blocks delivery. Revoked access fails with fixed error text; no upstream response, credential, or private path is echoed. All GitHub requests use the fixed `https://api.github.com` origin and refuse redirects. Credentials are neither persisted nor sent to Copilot.
+Before a cached result or an in-flight operation can be reused, the reader checks the repository's current identity, visibility, and ability to read the exact immutable commit with the supplied credential. GitHub metadata permission alone is not enough. A new or shared long analysis rechecks access before returning its result. The gateway must also recheck the connected-account generation after awaiting TRAIL, so disconnecting or replacing the account during inference blocks delivery. Revoked access fails with fixed error text; no upstream response, credential, or private path is echoed. All GitHub requests use the fixed `https://api.github.com` origin and refuse redirects. Credentials are neither persisted nor sent to Copilot.
 
 The source reader verifies the immutable commit, its tree, and each selected Git blob. It selects static source and documentation across supported languages, without checkout, imports, package installation, hooks, or code execution. Each analysis reads at most 24 text files, 32 KiB per file, and 256 KiB total; recursive metadata responses are limited to 4 MiB. Symlinks, submodules, known credential filenames, vendored dependencies, and data trees are excluded. The response identifies bounded coverage and omissions. This is a source sample, not a claim to have inspected every repository file.
 
@@ -60,26 +60,34 @@ Validated suggestions are cached by authenticated owner, canonical repository ID
 
 The current inference contract is `trail-port-autofill-strict-arrays-v3`, returned in status and results. It renews analysis once for repositories whose cached suggestions predate strict item/dtype inference; subsequent matching requests reuse the new result. The prompt chooses one documented headless CLI/API when available, identifies that interface in warnings/evidence, and never mixes its file/JSON arguments with internal native Python objects. Array items, rank, cardinality, and explicit float precision must follow inspected source declarations; untyped ndarrays, empty examples, and internal casts do not establish an input dtype. Incomplete Array ports are omitted with a review warning, while other valid suggestions and their evidence are retained. They are never persisted as bare arrays or silently changed to Any/JSON.
 
-## Completed outputs and SILKEN
+## Completed outputs and viewer handoffs
 
-Each job detail slice exposes `outputOptions` containing server-selected `taskId`, `outputName`, `artifactId`, label, kind, availability, and an unavailable reason. These options contain no artifact paths. A completed task can expose outputs even when a downstream task or its parent job failed. Running or failed tasks cannot issue output handoffs. Historical cutout records without a verified shared file path remain unavailable until a trusted runtime refresh supplies the actual path.
+Job details retain each task's state and declared outputs. A completed task can expose its outputs even when a downstream task or its parent job failed. This lets a user inspect intermediate results without rerunning completed work.
 
-The browser selects an offered output using:
+The run monitor can also show `outputOptions` containing server-selected `taskId`, `outputName`, `artifactId`, label, kind, availability, and an unavailable reason. These options contain no artifact paths. A viewer action requires a supported file descriptor from a trusted completed record and a configured receiving application. A valid JSON output, file reference, or completed task alone does not guarantee that a viewer action is available.
+
+The authenticated gateway requests a handoff with:
 
 ```text
 POST /api/jobs/{jobId}/handoffs
 ```
 
-```json
-{"schemaVersion":1,"sliceId":"slice-00000","taskId":"fit","outputName":"fit","artifactId":"<64 lowercase hex characters from outputOptions>"}
-```
+The request body contains these fields, selected from the current owned job and its offered outputs:
 
-The response is `201` with `{schemaVersion:1,id,expiresAt,kind}`. The ID is random, opaque, and owner-bound; expiry is 900 seconds. Multiple file outputs require explicit artifact selection. The service reads only trusted completed records and accepts no browser-provided path or URL. Supported plottable kinds are image and table; multidimensional FITS data follows SILKEN's cube-review flow. Opaque fit-result JSON is not itself treated as a file.
+| Field | Value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `sliceId` | The completed slice's identifier |
+| `taskId` | The offered output's task identifier |
+| `outputName` | The offered output's declared port name |
+| `artifactId` | The opaque artifact identifier supplied in `outputOptions` |
 
-The receiving SILKEN gateway resolves `GET /api/handoffs/silken/{id}` using its service bearer and the same authenticated issuer/subject. Resolution rechecks task completion and descriptor identity and can be retried until expiry. The response contains the selected server-side ARC path and bounded metadata. SILKEN independently validates the authenticated owner's filesystem access and imports the file through its existing storage API before attaching it to the current workspace. The browser navigates only to the fixed `/workspace/app/index.html?trail_import=<id>` receiver; it cannot redirect the receiver to another URL or choose an arbitrary file path.
+When several artifacts are offered, selection must identify one explicitly. The service returns HTTP `201` with `{schemaVersion:1,id,expiresAt,kind}`. The handoff expires after 900 seconds. Running or failed tasks cannot issue handoffs, and an output marked unavailable cannot be made available by inventing an identifier or supplying a path.
+
+Where that integration is configured, handoff identifiers are short-lived, opaque, and owner-bound. The service rechecks task completion and the selected descriptor, and the receiving application must independently authorize file access. Browser requests cannot supply an arbitrary artifact path or destination URL. Receiver-specific routes, storage conventions, and accepted file formats belong in that integration's documentation.
 
 ## Runtime credential configuration
 
-The dedicated GitHub repository secret is named `TRAIL_COPILOT_TOKEN`. Credential materialization is an explicit deployment action through the protected staging operator; PR/test workflows never receive it. The Arbutus Compose file mounts `/opt/trail-staging/secrets/copilot-token` read-only as `/run/secrets/trail-copilot-token`. The host file must exist, contain the dedicated token, and be readable only by the runtime UID/GID 65532 (for example mode 0400). `TRAIL_COPILOT_TOKEN_FILE` points at that mount. Never pass this credential as a Docker build argument or bake it into source, image layers, or generated wrappers.
+Auto-fill uses a dedicated Copilot credential supplied at runtime. `TRAIL_COPILOT_TOKEN_FILE` points to a read-only secret mount; the file must exist and be readable only by the runtime account, such as UID/GID 65532 in the maintained container. Credential materialization is a deployment action, and PR/test workflows do not receive the credential. Never pass it as a Docker build argument or bake it into source, image layers, or generated wrappers.
 
-Local deployments may omit Copilot configuration and still compile/run installed tools. If they enable it, they must install the locked helper dependencies and mount their own runtime secret. The generic Compose example does not automatically mount a personal credential. Private repository reading requires the user's connected GitHub account and the trusted MMP request headers described above; it has no global repository-credential fallback.
+Local deployments may omit Copilot configuration and still compile/run installed tools. If they enable it, they must install the locked helper dependencies and mount their own runtime secret. The generic Compose example does not automatically mount a personal credential. Private repository reading requires the user's connected GitHub account and the trusted gateway headers described above; it has no global repository-credential fallback.

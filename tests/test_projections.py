@@ -238,7 +238,7 @@ class InstalledSchemaCompatibilityTests(unittest.TestCase):
         # Exact historical fixture has no fit nestedSchema, unlike a graph freshly
         # generated from today's catalog. Its whole-root contract remains valid.
         from pathlib import Path
-        old = json.loads((Path(__file__).parents[1] / "examples/astrophot-pipeline.json").read_text())
+        old = json.loads((Path(__file__).parent / "fixtures/legacy-astrophot-pipeline.json").read_text())
         request = old if "pipeline" in old else {"schemaVersion": 1, "pipeline": old}
         self.assertNotIn("nestedSchema", request["pipeline"]["tasks"][1]["outputs"][0])
         compiled = compile_graph(request, set(entries))

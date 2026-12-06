@@ -1,8 +1,13 @@
 # Dedicated TRAIL staging service
 
 This directory provisions and deploys the generic pipeline service on its own
-Arbutus instance. It is separate from SILKEN's science workers and MMP's web
-application. The canonical public route is `/launch/trail/` on the staging portal.
+Arbutus instance. The orchestration service runs independently of
+workload-specific workers and front-end applications. The canonical public
+route is `/launch/trail/` on the staging portal.
+
+The instructions below describe that managed staging environment. For another
+deployment, start with the [generic deployment guide](../../docs/deployment.md)
+and configure only the adapters and providers it needs.
 
 The VM, SSH alias, and protected operator directory use `trail-staging`. Runtime data lives under `/opt/trail-staging/state`; the container mounts it at `/var/lib/trail`. GitHub source lives at `CanDIAPL/TRAIL`.
 
@@ -32,7 +37,8 @@ python deploy/arbutus/provision.py --credentials <protected-file> --jump-ssh-con
 protected operator directory, then installs only the documented `TRAIL_`
 settings on this VM and MMP staging. Existing different tokens are never silently
 rotated. Secrets cross SSH stdin and are written as root-owned 0600 files; values
-are not logged. CADC credentials are held by SILKEN, not this service.
+are not logged. Integration-specific user credentials remain with the services
+that authorize access to the underlying data.
 
 ```text
 python deploy/arbutus/install-runtime.py --config-directory <trail-staging-directory> --mmp-ssh-config <existing-staging-config>
@@ -43,8 +49,10 @@ The deployer requires a clean committed tree, transfers a Git archive, verifies
 its SHA256, checks the dedicated hostname, and serializes activation. It builds
 an image with staging and source-revision labels, pins its image ID in Compose,
 and requires health to confirm the exact commit, available execution backend,
-and configured callback. A failed activation restores the previous release when
-one exists. State is a persistent 0700 bind mount owned by UID/GID 65532. The
+and configured integration readiness. This managed-staging helper additionally
+requires the compatibility field `callbacksConfigured` to be `true`; that gate
+is specific to the configured staging environment. A failed activation restores
+the previous release when one exists. State is a persistent 0700 bind mount owned by UID/GID 65532. The
 container has a read-only root, dropped capabilities, and bounded resources.
 
 Autofill additionally uses the dedicated `TRAIL_COPILOT_TOKEN` GitHub repository
@@ -73,11 +81,12 @@ register the owned instance and staging route. The launch payload is:
 {"environment":"staging","slug":"trail","upstream":"<private-ip>:8000"}
 ```
 
-MMP and SILKEN call the fixed HTTPS launch prefix through the shared edge.
+Authenticated gateways call the fixed HTTPS launch prefix through the shared edge.
 Authorization and verified owner headers are preserved; redirects are forbidden.
 No extra security group or broad inbound rule is needed. The MMP staging catalog
 seed is maintained in the MMP repository and runs after this service is healthy.
 
-MMP receives `TRAIL_UPSTREAM` and the API token. SILKEN receives
-`TRAIL_BASE_URL`, the API token, and the separate callback token. The service's
-fixed callback base is `https://staging.portal.candiapl.ca/workspace`.
+The MMP gateway receives `TRAIL_UPSTREAM` and the API token. Worker endpoints,
+integration credentials, and receiver-specific output conventions are maintained
+with the relevant provider. Job submissions cannot choose those endpoints or
+supply service credentials.

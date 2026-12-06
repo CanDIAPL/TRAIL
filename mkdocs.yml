@@ -45,6 +45,5 @@ nav:
       - Nested output wiring: nested-output-wiring.md
       - Array data types: array-contracts.md
       - Auto-fill and output handoffs: editor-autofill.md
-  - Astronomy integration: astronomy-integration.md
   - Deployment and security: deployment.md
   - License: license.md

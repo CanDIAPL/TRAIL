@@ -11,7 +11,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libstdc++6 ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=copilot /usr/local/bin/node /usr/local/bin/node
-COPY requirements.lock pyproject.toml ./
+COPY requirements.lock pyproject.toml LICENSE ./
 RUN pip install --no-cache-dir -r requirements.lock
 COPY src ./src
 COPY --from=copilot /opt/trail-copilot/node_modules ./src/trail/copilot/node_modules

@@ -2,20 +2,24 @@
 
 A connection selects a value relative to one named output port. The whole output
 continues to work, and the same output can feed several independent selections.
-No extra extraction adapter or science task is required.
+No extra extraction adapter or processing task is required.
 
 ## Serialized connection contract
 
 ```json
 {
   "from": {
-    "task": "astrophot",
-    "output": "fit",
-    "path": ["artifacts", "images", 0, "path"]
+    "task": "producer",
+    "output": "result",
+    "path": ["records", 0, "value"]
   },
-  "to": {"task": "imageTool", "input": "image"}
+  "to": {"task": "consumer", "input": "value"}
 }
 ```
+
+This illustrative connection selects a numeric field from the declared object
+in the [worked example](#worked-object-selection). The task names are graph
+identifiers; an executable graph still needs matching, installed adapters.
 
 `path` is optional. An omitted path or `[]` selects the whole output. A `projection` declaration is
 not allowed on a whole-output connection.
@@ -47,10 +51,10 @@ An unknown selection requires a declared expectation:
 ```json
 {
   "from": {
-    "task": "producer", "output": "result", "path": ["dynamic", "flux"],
-    "projection": {"type": "number", "units": "Jy"}
+    "task": "producer", "output": "result", "path": ["dynamic", "score"],
+    "projection": {"type": "number"}
   },
-  "to": {"task": "consumer", "input": "flux"}
+  "to": {"task": "consumer", "input": "score"}
 }
 ```
 
@@ -75,7 +79,7 @@ A schema node can state a portable TRAIL type separately from physical JSON:
 {
   "type": "string",
   "x-trail": {
-    "type": "file", "semanticType": "image", "mediaType": "application/fits"
+    "type": "file", "mediaType": "text/csv"
   }
 }
 ```
@@ -109,35 +113,60 @@ An installed adapter may explicitly allow a newly added output schema to be
 omitted by historical graph declarations. Only that additive omission is
 accepted. Run validation fills it from the current installed schema; input
 schemas, base types, cardinalities, nullable settings, and explicitly supplied
-schemas remain checked. This lets old whole-fit graphs continue while keeping
+schemas remain checked. This lets old whole-output graphs continue while keeping
 new known-path selections tied to server metadata.
 
-## AstroPhot fields and existing products
+## Worked object selection
 
-The fit object retains `step_id`, the TRAIL-added `stepId`, `target`, `converged`,
-`message`, `chi2_ndf`, and `provenance`. Nullable summary values remain nullable.
-The `target` object exposes its real coordinate fields; arbitrary provenance
-fields can be selected with an explicit declaration when their schema is unknown.
+Consider an adapter whose `result` output is the following object:
 
-TRAIL adds these groups from the same completed authenticated step response:
+```json
+{
+  "records": [{"value": 1.5, "label": "first"}],
+  "summary": {"count": 1}
+}
+```
 
-| Selection | Value and type |
-| --- | --- |
-| `[]` | Complete fit object |
-| `["target"]` | Coordinate object |
-| `["target","ra"]` | Number in degrees |
-| `["artifacts","images"]` | Array of actual image descriptors |
-| `["artifacts","images",0]` | FITS image file descriptor |
-| `["artifacts","images",0,"path"]` | Actual ARC FITS image path |
-| `["artifacts","tables",0]` | CSV catalogue file descriptor |
-| `["artifacts","tables",0,"path"]` | Actual ARC parameter CSV path |
+Its output port has type `object` and declares this `nestedSchema`:
 
-Grouping preserves each descriptor's existing fields. Paths and declared formats
-are checked before the new groups are published; malformed or missing descriptor
-paths fail clearly. No new science request, artifact request, or file read is
-introduced. Parameter rows are not invented: they remain in the real CSV and any
-table data already present in the response. Historical persisted fit values may
-lack the new groups, and requesting a missing historical path reports its absence.
+```json
+{
+  "type": "object",
+  "properties": {
+    "records": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {"value": {"type": "number"}, "label": {"type": "string"}},
+        "required": ["value", "label"]
+      }
+    },
+    "summary": {
+      "type": "object",
+      "properties": {"count": {"type": "integer"}},
+      "required": ["count"]
+    }
+  },
+  "required": ["records", "summary"]
+}
+```
+
+The array's item type and every selected field are explicit. TRAIL can infer
+these connections from the declaration:
+
+| Selection | Selected value | Port type |
+| --- | --- | --- |
+| `[]` | Complete result | Object |
+| `["records"]` | `[{"value":1.5,"label":"first"}]` | Array with the declared object items |
+| `["records",0]` | `{"value":1.5,"label":"first"}` | Object |
+| `["records",0,"value"]` | `1.5` | Number |
+| `["records",0,"label"]` | `"first"` | String |
+| `["summary","count"]` | `1` | Integer |
+
+The consumer's input must accept the selected contract. Selecting index 0
+requires that element to exist when the producer finishes; the array declaration
+does not promise a nonempty result. An empty `records` array therefore causes
+that selection to fail clearly. Selecting the complete array remains valid.
 
 ## Verification
 
@@ -145,9 +174,8 @@ The normal Python test entry includes a generated real-Butler/runQuantum fixture
 one stored root feeds its whole object and ten independent nested values, with
 one physical read and one unwrap. It checks array indexes, several depths,
 literal keys, false/zero/null, missing paths, type failures, and producer isolation.
-Another fixture stores a graph, recompiles it in the maintained subprocess
-worker, saves a real qgraph, and executes nested bindings through installed
-adapters using a local HTTP science-worker double. A missing-path case checks
-the actual visible failed step record before the downstream callable executes.
-Shared browser/Python selector cases and the fit schema fixture prevent contract
-drift. These are offline fixtures and do not submit scientific runs.
+Additional fixtures store a graph, recompile it in the maintained subprocess
+worker, and exercise nested bindings through installed adapters. A missing-path
+case checks the visible failed step record before the downstream callable
+executes. Shared browser/Python selector cases check the same contract in both
+interfaces. These are local fixtures and do not submit work to a deployed service.
