@@ -1,0 +1,2 @@
+# Documentation-only dependency; the readthedocs theme is bundled.
+mkdocs==1.6.1

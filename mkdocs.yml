@@ -1,0 +1,50 @@
+site_name: TRAIL
+site_description: Task Routing, Automation, and Integration Layer
+site_url: !ENV [READTHEDOCS_CANONICAL_URL, "https://candiapl-trail.readthedocs.io/en/latest/"]
+repo_url: https://github.com/CanDIAPL/TRAIL
+repo_name: CanDIAPL/TRAIL
+edit_uri: edit/staging/docs/
+docs_dir: docs
+site_dir: site
+strict: true
+
+theme:
+  name: readthedocs
+  navigation_depth: 3
+  include_homepage_in_sidebar: true
+  titles_only: false
+
+plugins:
+  - search
+
+markdown_extensions:
+  - tables
+  - fenced_code
+  - toc:
+      permalink: true
+
+exclude_docs: |
+  /requirements.in
+  /requirements.txt
+
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+
+nav:
+  - Overview: index.md
+  - Getting started: getting-started.md
+  - Pipeline guide:
+      - Composition and execution: pipelines.md
+      - Nested output wiring: nested-output-wiring.md
+      - Array data types: array-contracts.md
+      - Auto-fill and output handoffs: editor-autofill.md
+  - Astronomy integration: astronomy-integration.md
+  - Deployment and security: deployment.md
+  - License: license.md

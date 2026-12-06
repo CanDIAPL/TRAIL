@@ -8,3 +8,23 @@ dist/
 state/
 test-results/
 node_modules/
+
+# Local documentation builds
+.venv-docs/
+site/
+
+# Local credentials; keep intentional example and template files visible.
+.secrets/
+.env.*
+!.env.example
+!.env.template
+!.env.sample
+!.env.*.example
+!.env.*.template
+!.env.*.sample
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519

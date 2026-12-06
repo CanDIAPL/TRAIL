@@ -7,6 +7,8 @@ name = "candiapl-trail"
 version = "0.0.3"
 description = "Task Routing, Automation, and Integration Layer: generic pipeline orchestration with typed task generation and deterministic automation"
 requires-python = ">=3.12"
+license = { file = "LICENSE" }
+classifiers = ["License :: OSI Approved :: GNU General Public License v3 (GPLv3)"]
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1"]
 
 [project.optional-dependencies]
