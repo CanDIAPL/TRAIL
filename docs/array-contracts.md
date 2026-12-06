@@ -1,4 +1,4 @@
-# Recursive array contracts in TRAIL 0.0.2
+# Recursive array contracts in TRAIL 0.0.3
 
 The manifest schema remains version 1. Item types use the existing `nestedSchema` field, without changing dataset identities, adapters or the value envelope.
 

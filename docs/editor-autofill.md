@@ -1,6 +1,6 @@
 # Typed editor, static-source autofill and output handoffs
 
-The schema remains version 1. TRAIL 0.0.2 keeps generation separate from execution: installed adapters are the only executable tools, and the service recompiles every submitted graph. The initial astronomy runtime uses the existing Cutout and AstroPhot adapters. Other registered tools can supply typed metadata for composition and review; they need a deliberately installed adapter before they can run.
+The schema remains version 1. TRAIL 0.0.3 keeps generation separate from execution: installed adapters are the only executable tools, and the service recompiles every submitted graph. The initial astronomy runtime uses the existing Cutout and AstroPhot adapters. Other registered tools can supply typed metadata for composition and review; they need a deliberately installed adapter before they can run.
 
 ## Port catalogue and authoritative graph validation
 

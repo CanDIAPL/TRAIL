@@ -60,7 +60,7 @@ Prefixes are case-insensitive and may include a scope. After the commit, Husky u
 
 An ordinary amend or reused commit message does not increment again. Set `CC_FORCE_VERSION_BUMP=1` to request an increment during an amend, `SKIP_VERSION_BUMP=1` to preserve an explicit release version, or `HUSKY=0` to disable hooks for an automated operation. `git commit --no-verify` alone does not disable Git's post-commit hook. If version files have pending edits, the hook reports the skipped bump and leaves those edits intact.
 
-The initial release was **0.0.1**. The current **0.0.2** source adds nested output selection and typed AstroPhot artifact paths. Creating a commit does not create a release tag or deploy the service; staging activation remains a separate action.
+The initial release was **0.0.1**. The current **0.0.3** source brings the visual pipeline workspace, nested output selection, recursively typed arrays, typed AstroPhot artifact paths and repository Auto-fill with request-scoped connected-GitHub access together. Creating a commit does not create a release tag or deploy the service; staging activation remains a separate action.
 
 ## Compiler API
 

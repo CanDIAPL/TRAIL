@@ -1,4 +1,4 @@
-# Nested output wiring in TRAIL 0.0.2
+# Nested output wiring in TRAIL 0.0.3
 
 A connection selects a value relative to one named output port. The whole output
 continues to work, and the same output can feed several independent selections.
@@ -17,8 +17,7 @@ No extra extraction adapter or science task is required.
 }
 ```
 
-`path` is optional. An omitted path or `[]` selects the whole output, exactly as
-in schema-version-1 graphs created before 0.0.2. A `projection` declaration is
+`path` is optional. An omitted path or `[]` selects the whole output. A `projection` declaration is
 not allowed on a whole-output connection.
 
 Each string token is a literal, own object key. Each integer token is a list
