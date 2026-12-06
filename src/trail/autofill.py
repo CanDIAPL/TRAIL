@@ -98,7 +98,7 @@ def validate_suggestion(value: dict, source: dict) -> dict:
             result[kind].append(port)
     invocation = value["invocation"]
     if not isinstance(invocation, dict) or set(invocation) != {"mode"} or not isinstance(invocation["mode"], str) or invocation["mode"] not in {"json", "argv", "files", "unknown"}:
-        raise SuggestionValidationError("invocation_shape", "invocation", "Autofill invocation must describe JSON, argv, files or unknown")
+        raise SuggestionValidationError("invocation_shape", "invocation", "Autofill invocation must describe JSON, argv, files, or unknown")
     evidence, warnings = value["evidence"], value["warnings"]
     if not isinstance(evidence, list) or len(evidence) > 64:
         raise SuggestionValidationError("evidence_collection", "evidence", "Autofill evidence exceeds the supported bounds")
