@@ -198,7 +198,11 @@ def cancel_step(*, state: dict, identity: dict) -> str:
     return result.get("status")
 
 
-def _start_step(url, token, headers, body):
+class _SubmissionRejected(ValidationError):
+    """A definitive client-error response confirms that creation was refused."""
+
+
+def _start_step(url, token, headers, body, *, ambiguous=False):
     for attempt in range(3):
         try:
             return upstream_json(url, "/api/trail/service/steps", token=token, owner_headers=headers, body=body, method="POST")
@@ -220,10 +224,13 @@ def _start_step(url, token, headers, body):
                 except (ValueError, OSError):
                     code = None
                 message = messages.get(code) if isinstance(code, str) else None
-                raise ValidationError(message or "The published tool could not start. Check its approved revision and registry connection.") from exc
+                error_type = ValidationError if ambiguous or code == "idempotency_conflict" else _SubmissionRejected
+                raise error_type(message or "The published tool could not start. Check its approved revision and registry connection.") from exc
+            ambiguous = True
             if attempt == 2:
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError):
+            ambiguous = True
             if attempt == 2:
                 raise
         time.sleep(min(2 ** attempt, 4))
@@ -261,7 +268,8 @@ def _run_tool(entry: dict, parameters: dict, inputs: dict) -> dict:
         raise ValidationError("The headless execution service is not configured")
     prior = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     step_id = prior.get("id")
-    if step_id and (prior.get("requestHash") != request_hash or not _STEP.fullmatch(str(step_id))):
+    if ((prior.get("requestHash") is not None and prior["requestHash"] != request_hash)
+            or (step_id and not _STEP.fullmatch(str(step_id)))):
         raise ValidationError("Recorded tool execution does not match this approved request")
     base_state = {"adapter": entry["id"], "cleanupAdapter": CLEANUP_ADAPTER,
                   "tool": reference, "requestHash": request_hash, "idempotencyKey": body["idempotencyKey"]}
@@ -269,18 +277,20 @@ def _run_tool(entry: dict, parameters: dict, inputs: dict) -> dict:
         pending = {**base_state, "submission": body, "status": "pending", "startedAt": time.time()}
         private_json(state_path, pending)
         try:
-            created = _start_step(url, token, headers, body)
-        except ValidationError:
+            created = _start_step(url, token, headers, body, ambiguous=isinstance(prior.get("submission"), dict))
+            step_id = created.get("id") if isinstance(created, dict) else None
+            if type(step_id) is not str or not _STEP.fullmatch(step_id):
+                raise ValidationError("Headless execution returned an invalid worker ID")
+        except _SubmissionRejected:
             private_json(state_path, {**base_state, "status": "failed", "updatedAt": time.time()})
             raise
         except Exception:
+            # Redirect, oversized, malformed, or incomplete responses can follow
+            # an accepted POST. Only a definitive refusal may discard the key.
             private_json(state_path, {**pending, "status": "failed", "remoteCleanup": "unconfirmed",
                                       "cleanupError": "Submission could not be confirmed. Retry remote cleanup before replacing this job.",
                                       "updatedAt": time.time()})
             raise
-        step_id = created.get("id")
-        if type(step_id) is not str or not _STEP.fullmatch(step_id):
-            raise ValidationError("Headless execution returned an invalid worker ID")
         private_json(state_path, {**base_state, "id": step_id, "status": "pending", "startedAt": time.time()})
     endpoint = "/api/trail/service/steps/" + step_id
     deadline = time.monotonic() + min(86400, max(60, int(os.environ.get("TRAIL_STEP_TIMEOUT_SECONDS", "21600"))))

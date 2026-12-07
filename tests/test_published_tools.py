@@ -137,6 +137,79 @@ class PublishedToolTests(unittest.TestCase):
             with self.assertRaisesRegex(ValidationError, "different approved request"):
                 published._run_tool(self.record, self.parameters, {**self.inputs, "iterations": 2})
 
+    def test_malformed_submission_responses_retain_retryable_cleanup(self):
+        state_path = self.directory / "analysis.state.json"
+        for response in (None, [], {}, {"id": "not-an-owned-tool"}):
+            with self.subTest(response=response):
+                state_path.unlink(missing_ok=True)
+                with patch("trail.registry.catalog", return_value={self.entry.id: self.entry}), patch.object(
+                    published, "upstream_json", return_value=response
+                ) as callback:
+                    with self.assertRaisesRegex(ValidationError, "invalid worker ID"):
+                        dispatch(self.entry.id, self.parameters, self.inputs)
+                self.assertEqual(callback.call_count, 1)
+                state = json.loads(state_path.read_text())
+                self.assertEqual(state["remoteCleanup"], "unconfirmed")
+                self.assertEqual(state["status"], "failed")
+                self.assertEqual(state["submission"]["idempotencyKey"], state["idempotencyKey"])
+                self.assertEqual(state["submission"]["inputs"], self.inputs)
+
+    def test_post_response_validation_is_not_a_definitive_rejection(self):
+        state_path = self.directory / "analysis.state.json"
+        for message in ("Upstream redirects are forbidden", "Upstream JSON response is too large"):
+            with self.subTest(message=message):
+                state_path.unlink(missing_ok=True)
+                with patch.object(published, "upstream_json", side_effect=ValidationError(message)):
+                    with self.assertRaises(ValidationError):
+                        published._run_tool(self.record, self.parameters, self.inputs)
+                state = json.loads(state_path.read_text())
+                self.assertEqual(state["remoteCleanup"], "unconfirmed")
+                self.assertIn("submission", state)
+                with patch.object(published, "upstream_json", return_value={"found": False}):
+                    self.assertEqual(published.cancel_step(state=state, identity=self.parameters["identity"]), "pending")
+
+    def test_later_refusal_cannot_erase_an_earlier_uncertain_submission(self):
+        refusal = urllib.error.HTTPError("https://worker.example", 401, "refused", {},
+                                         io.BytesIO(b'{"error":"session_expired"}'))
+        with patch.object(published, "upstream_json", side_effect=[
+            urllib.error.URLError("response lost"), refusal,
+        ]) as callback, patch.object(published.time, "sleep"):
+            with self.assertRaises(ValidationError):
+                published._run_tool(self.record, self.parameters, self.inputs)
+        state = json.loads((self.directory / "analysis.state.json").read_text())
+        self.assertEqual(state["remoteCleanup"], "unconfirmed")
+        self.assertEqual(callback.call_count, 2)
+        self.assertEqual(callback.call_args_list[0].kwargs["body"], callback.call_args_list[1].kwargs["body"])
+        self.assertIn("submission", state)
+
+    def test_an_uncertain_key_cannot_be_reused_with_changed_inputs(self):
+        with patch.object(published, "upstream_json", side_effect=urllib.error.URLError("response lost")), patch.object(published.time, "sleep"):
+            with self.assertRaises(urllib.error.URLError):
+                published._run_tool(self.record, self.parameters, self.inputs)
+        state_path = self.directory / "analysis.state.json"
+        before = state_path.read_bytes()
+        with patch.object(published, "upstream_json") as callback:
+            with self.assertRaisesRegex(ValidationError, "does not match"):
+                published._run_tool(self.record, self.parameters, {**self.inputs, "iterations": 2})
+        callback.assert_not_called()
+        self.assertEqual(state_path.read_bytes(), before)
+
+    def test_a_resumed_uncertain_submission_keeps_its_cleanup_record(self):
+        with patch.object(published, "upstream_json", return_value={}):
+            with self.assertRaises(ValidationError):
+                published._run_tool(self.record, self.parameters, self.inputs)
+        path = self.directory / "analysis.state.json"
+        before = json.loads(path.read_text())
+        refusal = urllib.error.HTTPError("https://worker.example", 401, "refused", {},
+                                         io.BytesIO(b'{"error":"session_expired"}'))
+        with patch.object(published, "upstream_json", side_effect=refusal):
+            with self.assertRaises(ValidationError):
+                published._run_tool(self.record, self.parameters, self.inputs)
+        after = json.loads(path.read_text())
+        self.assertEqual(after["remoteCleanup"], "unconfirmed")
+        self.assertEqual(after["submission"], before["submission"])
+        self.assertEqual(after["idempotencyKey"], before["idempotencyKey"])
+
     def test_transport_retry_retains_exact_idempotency_and_unconfirmed_cleanup(self):
         with patch.object(published, "upstream_json", side_effect=urllib.error.URLError("network")), patch.object(published.time, "sleep"):
             with self.assertRaises(urllib.error.URLError):
