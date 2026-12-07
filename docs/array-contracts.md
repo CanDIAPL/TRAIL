@@ -23,7 +23,7 @@ Bare arrays are invalid on either side of a connection. A concrete item type may
 
 Each level of `items` adds an array dimension. `cardinality` separately describes multiplicity of the whole port value: one list argument uses `one`, while `many` wraps those declared values in another list. The editor does not silently change saved cardinality. An optional connection and a nullable value are different concepts. `type:["integer","null"]` allows null items; nullable on the outer port does not allow null elements in an otherwise nonnullable item schema.
 
-An empty list is valid for any complete homogeneous item contract because it contains no invalid item. It does not establish an item type for a declaration. Nested empty arrays follow the same rule.
+An empty list is valid for a complete homogeneous item contract unless an explicit `minItems` constraint requires one or more elements. It does not establish an item type for a declaration. Nested empty arrays follow the same rule.
 
 ## Runtime checks and precision
 
@@ -37,7 +37,7 @@ These are checks of parsed JSON values, not a promise to preserve arbitrary deci
 
 ## Bounded schema support
 
-Supported runtime structure is `type`, one type plus `null`, `nullable`, recursive `items`, explicit `prefixItems`, `properties`, `required`, and `additionalProperties`, with the existing semantic/unit annotations and numeric `x-trail.dtype`. Existing port/request byte and nesting limits apply. Boolean property schemas retain their ordinary meaning, but boolean or empty schemas are not item-type selections. A closed tuple uses nonempty concrete `prefixItems` plus `items:false`; list-valued legacy `items` is rejected. Malformed item structures and unsupported numeric dtype names fail metadata validation.
+Supported runtime structure is `type`, explicit primitive unions (for example, `type:["integer","string"]`), one type plus `null`, `nullable`, recursive `items`, explicit `prefixItems`, `properties`, `required`, `additionalProperties`, `minItems`, `maxItems`, `minLength`, and `maxLength`, with the existing semantic/unit annotations and numeric `x-trail.dtype`. Length bounds must be integers between 0 and 1,000,000; a minimum cannot exceed its maximum. String lengths count Unicode code points. Existing port/request byte and nesting limits apply. Boolean property schemas retain their ordinary meaning, but boolean or empty schemas are not item-type selections. A closed tuple uses nonempty concrete `prefixItems` plus `items:false`; list-valued legacy `items` is rejected. Malformed item structures and unsupported numeric dtype names fail metadata validation.
 
 Object/property constraints and explicit tuple schemas retain conservative exact compatibility where a wider guarantee is not implemented. Advanced/opaque schemas are never flattened into a homogeneous item type. Their schema-bearing branches and definitions are still checked for missing Array items; `examples` and `default` remain ordinary data. If execution needs an unsupported constraint, it fails clearly and requires an explicit supported contract. No reference URL is fetched, no schema code runs, and no new tool becomes executable through type metadata. Existing completed-run records remain readable; these declaration checks do not rewrite historical job state.
 

@@ -4,8 +4,8 @@
 
 - Metadata identifiers are bounded, ASCII, and checked against Python keywords, task attributes, and compiler-local names.
 - Descriptions/defaults are encoded as Python AST/string literals; inputs cannot insert statements.
-- Neither source generation nor execution accepts Python source, shell commands, import paths, pickle files, or serialized code.
-- Executable adapters come from a deployment-controlled registry. The compiler's adapter ID is not a Python import path.
+- Browser graphs cannot supply Python source, shell commands, import paths, pickle files, or serialized code. A published container's literal command is reviewed catalogue metadata and runs only inside that headless image.
+- Executable adapters come from installed extensions or approved headless definitions read from a deployment-selected catalogue. The compiler's adapter ID is not a Python import path.
 - Installed extensions use the candiapl.trail.adapters package entry-point group, return reviewed Adapter objects, and pass explicit signature introspection. Installing such a package is an administrator/deployment action, not a browser API.
 - Generated code imports only fixed libraries and the trusted dispatch layer. The runner uses argument-array subprocess calls with shell=False.
 - Job storage is private, owner-scoped, and persistent. Exact identities derive from a verified service credential plus issuer/subject; changing untrusted headers without that credential cannot access jobs.
@@ -38,3 +38,15 @@ Configure a 32+ character `TRAIL_API_TOKEN` through the deployment secret mechan
 The activation health check at `/healthz` returns `status`, `version`, `build_commit`, `executor`, `pipetaskAvailable`, and readiness for explicitly enabled `integrations`. Require status `ok`, the expected source SHA, an available execution backend, and readiness for every enabled provider. A deployment with no enabled integrations has an empty readiness map. Set TRAIL_BUILD_COMMIT from the source revision during deployment. /api/build-info exposes the same revision under commit.
 
 The repository also contains the maintained Arbutus staging runbook under `deploy/arbutus/`. Its infrastructure and gateway choices are specific to that environment; review them before operating a different deployment.
+
+## Published headless containers
+
+Enable the installed `published` integration alongside the other providers required by your deployment, and set `TRAIL_PUBLISHED_REGISTRY_URL` to the fixed HTTPS endpoint that serves approved tools. The MMP endpoint is `/api/pipeline-builder/registry`. The endpoint contains public execution metadata and canonical ports; it never contains registry credentials. Redirects, credential-bearing URLs, oversized responses, and malformed records are rejected.
+
+The editor may reuse discovery reads for five seconds. Validation, submission, and task dispatch refresh the approved catalogue. Each adapter ID identifies the publication and its approved revision, and remote submission also carries the catalogue's contract hash. The execution service and science worker independently resolve that reference before creating a new run. A browser-supplied image, command, or runnable flag cannot authorize execution. An unavailable catalogue removes its tools from new execution decisions while installed tools and existing-job cleanup remain usable.
+
+Use the fixed, owner-authenticated callback service configured by `TRAIL_CALLBACK_URL` and `TRAIL_CALLBACK_TOKEN`. Registry credentials are retrieved from the user's protected connection for the image's exact registry host. They belong only in the provider's image-pull authentication, never in graph parameters, environment variables, commands, public metadata, or task artifacts. The provider's trusted-registry policy still applies to public images and private images.
+
+Each tool runs in an owned work directory. Input manifests, wrapper control files, and completion receipts remain outside that directory; declared output paths and globs are confined to it. The remote lifecycle retains its original owner, image, approved snapshot, idempotency key, and provider ID. A repeated submission resolves the same existing job, and cancellation remains available after the tool is withdrawn. An ambiguous submission is kept unresolved until an owner-scoped lookup or cancellation confirms its outcome; it is never replaced automatically under a new key.
+
+See [Publish a headless tool](published-tools.md) for the developer form and binding contract.

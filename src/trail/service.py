@@ -148,7 +148,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         links = []
         if tools_path:
             links.append(f'<a class="secondary" href="{html.escape(tools_path, quote=True)}">All tools</a>')
-        return (static_root / "index.html").read_text(encoding="utf-8").replace("__BASE__", prefix).replace("__NAVIGATION__", "".join(links)).replace("__JOBS_PATH__", html.escape(jobs_path, quote=True)).replace("__API_PATH__", html.escape(api_path, quote=True)).replace("__SESSION_PATH__", html.escape(session_path, quote=True)).replace("__OUTPUT_PATH__", html.escape(output_path, quote=True))
+        return (static_root / "index.html").read_text(encoding="utf-8").replace("__VERSION__", html.escape(__version__, quote=True)).replace("__BASE__", prefix).replace("__NAVIGATION__", "".join(links)).replace("__JOBS_PATH__", html.escape(jobs_path, quote=True)).replace("__API_PATH__", html.escape(api_path, quote=True)).replace("__SESSION_PATH__", html.escape(session_path, quote=True)).replace("__OUTPUT_PATH__", html.escape(output_path, quote=True))
 
     for prefix in launch_paths:
         app.add_api_route(prefix, landing, response_class=HTMLResponse, methods=["GET"])
@@ -167,7 +167,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     @app.post("/api/validate-pipeline")
     async def validate_pipeline_(request: Request):
         identity(request)
-        return validate_pipeline(await body(request), catalog())
+        return validate_pipeline(await body(request), catalog(refresh_published=True))
 
     @app.get("/api/autofill/status")
     async def autofill_status(request: Request):
@@ -185,12 +185,12 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     @app.post("/api/compile")
     async def compile_(request: Request):
         identity(request)
-        return compile_task(await body(request), set(catalog()))
+        return compile_task(await body(request), set(catalog(refresh_published=True)))
 
     @app.post("/api/compile-pipeline")
     async def compile_pipeline_(request: Request):
         identity(request)
-        payload, entries = await body(request), catalog()
+        payload, entries = await body(request), catalog(refresh_published=True)
         if isinstance(payload, dict) and "pipeline" in payload:
             payload = {**payload, "pipeline": enrich_registered_output_schemas(payload["pipeline"], entries)}
         return compile_graph(payload, set(entries))

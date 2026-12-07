@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "candiapl-trail"
-version = "0.0.5"
+version = "0.0.6"
 description = "Task Routing, Automation, and Integration Layer: generic pipeline orchestration with typed task generation and deterministic automation"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
@@ -20,6 +20,7 @@ trail = "trail.cli:main"
 
 [project.entry-points."candiapl.trail.integrations"]
 silken = "trail.integrations.silken:register"
+published = "trail.integrations.published:register"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -21,6 +21,10 @@ class Adapter:
     cancel: Callable[..., str] | None = None
     allow_omitted_output_schema: frozenset[str] = frozenset()
     hidden: bool = False
+    label: str | None = None
+    publication_id: str | None = None
+    revision_id: str | None = None
+    contract_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,7 +103,10 @@ def _add_adapter(adapters: dict[str, Adapter], adapter: Adapter) -> None:
     adapters[adapter.id] = adapter
 
 
-def catalog() -> dict[str, Adapter]:
+def catalog(*, refresh_published: bool = False) -> dict[str, Adapter]:
+    if refresh_published and "published" in {name.strip() for name in os.environ.get("TRAIL_INTEGRATIONS", "").split(",")}:
+        from .integrations.published import refresh_registry
+        refresh_registry()
     adapters: dict[str, Adapter] = {}
     for integration in enabled_integrations():
         for adapter in integration.adapters:
@@ -138,4 +145,7 @@ def integration_health() -> dict:
 
 
 def public_catalog() -> list[dict]:
-    return [{"id": a.id, "description": a.description, "inputs": list(a.inputs), "outputs": list(a.outputs)} for a in catalog().values() if not a.hidden]
+    return [{"id": a.id, "description": a.description, "inputs": list(a.inputs), "outputs": list(a.outputs),
+             **({"label": a.label} if a.label else {}),
+             **({"publicationId": a.publication_id, "revisionId": a.revision_id, "contractHash": a.contract_hash} if a.publication_id else {})}
+            for a in catalog().values() if not a.hidden]

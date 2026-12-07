@@ -1,0 +1,163 @@
+{
+  "id": "mmp.11111111-1111-4111-8111-111111111111.22222222-2222-4222-8222-222222222222",
+  "publicationId": "11111111-1111-4111-8111-111111111111",
+  "revisionId": "22222222-2222-4222-8222-222222222222",
+  "slug": "headless-contract-fixture",
+  "label": "Headless contract fixture",
+  "description": "Test-only immutable contract; not an installed or published science tool.",
+  "inputs": [
+    {
+      "name": "science",
+      "type": "file",
+      "required": true,
+      "cardinality": "one",
+      "description": "Fixture-only declared science",
+      "mediaType": "application/fits"
+    },
+    {
+      "name": "bands",
+      "type": "array",
+      "required": true,
+      "cardinality": "one",
+      "description": "Fixture-only declared bands",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "iterations",
+      "type": "integer",
+      "required": false,
+      "cardinality": "optional",
+      "description": "Fixture-only declared iterations",
+      "defaultValue": 25
+    },
+    {
+      "name": "mask",
+      "type": "file",
+      "required": false,
+      "cardinality": "optional",
+      "description": "Fixture-only declared mask",
+      "mediaType": "application/fits"
+    },
+    {
+      "name": "verbose",
+      "type": "boolean",
+      "required": false,
+      "cardinality": "optional",
+      "description": "Fixture-only declared verbose",
+      "defaultValue": false
+    }
+  ],
+  "outputs": [
+    {
+      "name": "model",
+      "type": "file",
+      "required": true,
+      "cardinality": "one",
+      "description": "Fixture-only declared model",
+      "mediaType": "application/fits"
+    },
+    {
+      "name": "summary",
+      "type": "object",
+      "required": true,
+      "cardinality": "one",
+      "description": "Fixture-only declared summary",
+      "nestedSchema": {
+        "type": "object",
+        "properties": {
+          "chiSquared": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    {
+      "name": "artifacts",
+      "type": "file",
+      "required": false,
+      "cardinality": "many",
+      "description": "Fixture-only declared artifacts",
+      "mediaType": "application/fits"
+    }
+  ],
+  "execution": {
+    "schemaVersion": 1,
+    "kind": "canfar-headless",
+    "image": "images.canfar.net/candiapl/fixture@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "registryAccess": "public",
+    "command": [
+      "python",
+      "/opt/example/run.py",
+      {
+        "input": "science",
+        "format": "value",
+        "option": "--science"
+      },
+      {
+        "input": "bands",
+        "format": "repeat",
+        "option": "--band"
+      },
+      {
+        "input": "iterations",
+        "format": "value",
+        "option": "--iterations"
+      },
+      {
+        "input": "mask",
+        "format": "value",
+        "option": "--mask"
+      },
+      {
+        "input": "verbose",
+        "format": "flag",
+        "option": "--verbose"
+      },
+      "--inputs",
+      {
+        "inputsFile": true
+      },
+      "--output-dir",
+      {
+        "outputDirectory": true
+      }
+    ],
+    "environment": {
+      "MODE": "fixture",
+      "MAX_ITERATIONS": {
+        "input": "iterations",
+        "format": "value"
+      }
+    },
+    "outputs": [
+      {
+        "port": "model",
+        "kind": "file",
+        "path": "model.fits"
+      },
+      {
+        "port": "summary",
+        "kind": "json",
+        "path": "results.json",
+        "pointer": "/summary"
+      },
+      {
+        "port": "artifacts",
+        "kind": "file",
+        "path": "artifacts/*.fits"
+      }
+    ]
+  },
+  "runtime": {
+    "mode": "canfar",
+    "cpus": 1,
+    "minimumMemoryMiB": 1024,
+    "gpus": 0
+  },
+  "contractHash": "15245e6bb6c28fc76ffc4077e98d447e25987504d3a9953a27eef18e33f43400"
+}

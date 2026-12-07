@@ -1,4 +1,5 @@
 import copy
+import html
 import os
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from trail import __version__
 from trail.jobs import validate_job
 from trail.metadata import ValidationError
 from trail.service import create_app
@@ -127,6 +129,31 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(wordmark.headers["content-type"], "image/png")
             self.assertTrue(wordmark.content.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(self.client.get("/assets/app.js").status_code, 200)
+
+    def test_landing_badge_uses_the_deployed_version_on_every_entry_route(self):
+        routes = [
+            ("/", {}),
+            ("/launch/trail", {}),
+            ("/launch/trail/", {}),
+            ("/launch/version-test", {}),
+            ("/launch/version-test/", {}),
+            ("/", {"X-Forwarded-Prefix": "/launch/trail"}),
+            ("/", {"X-Forwarded-Prefix": "/launch/version-test"}),
+        ]
+        for version in (__version__, "9.8.7+next", '9.8.7+<preview>"&'):
+            with self.subTest(version=version), patch("trail.service.__version__", version), patch.dict(os.environ, {"TRAIL_BASE_PATH": "/launch/version-test"}):
+                app = create_app(root=Path(self.temp.name) / "version-test", token=self.token, start_workers=False)
+                with TestClient(app) as client:
+                    self.assertEqual(client.get("/api/build-info").json()["version"], version)
+                    self.assertEqual(client.get("/healthz").json()["version"], version)
+                    expected_badge = f'<span class="version">{html.escape(version, quote=True)}</span>'
+                    for route, headers in routes:
+                        with self.subTest(route=route, headers=headers):
+                            page = client.get(route, headers=headers, follow_redirects=False)
+                            self.assertEqual(page.status_code, 200)
+                            self.assertIn(expected_badge, page.text)
+                            self.assertNotIn("__VERSION__", page.text)
+                            self.assertEqual(page.headers["cache-control"], "no-store")
 
     def test_proxy_prefix_selects_only_recognized_assets_and_never_authenticates(self):
         for prefix in ("/launch/trail",):

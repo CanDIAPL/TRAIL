@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import contextlib
 import json
 import os
 import re
@@ -121,8 +122,14 @@ class HandoffStore:
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS handoffs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires REAL NOT NULL, created REAL NOT NULL, selection TEXT NOT NULL, descriptor TEXT NOT NULL)")
 
+    @contextlib.contextmanager
     def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
+        db = sqlite3.connect(self.path, timeout=10)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
 
     def _select(self, owner, job_id, selection):
         row = self.store.row(owner, job_id)

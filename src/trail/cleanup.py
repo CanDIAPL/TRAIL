@@ -13,10 +13,10 @@ from .security import private_json
 def cancel_remote_step(state_path: Path, identity: dict, *, status: str | None = None) -> bool:
     """Keep the remote ID and explicit outcome even if cancellation cannot reach it."""
     state = json.loads(state_path.read_text())
-    if not state.get("id"):
+    if not state.get("id") and not (state.get("cleanupAdapter") and isinstance(state.get("submission"), dict)):
         return True
     try:
-        adapter = catalog().get(state.get("adapter"))
+        adapter = catalog().get(state.get("cleanupAdapter") or state.get("adapter"))
         if adapter is None or adapter.cancel is None:
             raise RuntimeError("Cleanup handler is not enabled for this remote step")
         phase = adapter.cancel(state=state, identity=identity)

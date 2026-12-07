@@ -20,7 +20,8 @@ JSON_TYPE_UNION = ["null", "boolean", "integer", "number", "string", "object", "
 FLOAT_DTYPES = {"float32": 32, "float64": 64}
 ANNOTATIONS = {"title", "description", "$comment", "default", "examples", "$schema", "$id"}
 SUPPORTED = {"type", "nullable", "items", "prefixItems", "properties", "required",
-             "additionalProperties", "x-trail", "units", "semanticType", "mediaType"} | ANNOTATIONS
+             "additionalProperties", "x-trail", "units", "semanticType", "mediaType",
+             "minItems", "maxItems", "minLength", "maxLength"} | ANNOTATIONS
 TRAIL_FIELDS = {"type", "nullable", "units", "semanticType", "mediaType", "dtype"}
 
 
@@ -101,6 +102,12 @@ def check_schema(schema: Any, path: str = "nestedSchema", *, item=False, force_a
         types = declared if type(declared) is list else [declared]
         if not types or any(type(item) is not str or item not in JSON_TYPES for item in types) or len(set(types)) != len(types):
             raise SchemaError(f"{path}.type must name JSON types")
+    for minimum, maximum in (("minItems", "maxItems"), ("minLength", "maxLength")):
+        for key in (minimum, maximum):
+            if key in schema and (type(schema[key]) is not int or not 0 <= schema[key] <= 1_000_000):
+                raise SchemaError(f"{path}.{key} must be a bounded nonnegative integer")
+        if minimum in schema and maximum in schema and schema[minimum] > schema[maximum]:
+            raise SchemaError(f"{path}.{minimum} must not exceed {maximum}")
     if "nullable" in schema and type(schema["nullable"]) is not bool:
         raise SchemaError(f"{path}.nullable must be boolean")
     if "x-trail" in schema:
@@ -226,8 +233,6 @@ def validate_schema_value(value: Any, schema: Any, path: str = "$", *, _checked=
     if unsupported:
         raise SchemaError(f"{path} has unsupported schema constraint {sorted(unsupported)[0]}; use an explicit supported contract")
     dtype, nullable = schema_type(schema)
-    if "type" in schema and dtype is None:
-        raise SchemaError(f"{path} has an unsupported union schema; no implicit type choice is allowed")
     if value is None and (nullable or schema.get("x-trail", {}).get("nullable") is True):
         return
     matches = {
@@ -235,10 +240,25 @@ def validate_schema_value(value: Any, schema: Any, path: str = "$", *, _checked=
         "number": type(value) in (int, float), "boolean": type(value) is bool,
         "object": type(value) is dict, "array": type(value) is list, "null": value is None,
     }
-    if dtype and not matches[dtype]:
+    if "type" in schema and dtype is None:
+        alternatives = schema["type"]
+        primitives = {"string", "integer", "number", "boolean", "null"}
+        if (type(alternatives) is not list or len(alternatives) < 2
+                or any(kind not in primitives for kind in alternatives)):
+            raise SchemaError(f"{path} has an unsupported union schema; no implicit type choice is allowed")
+        if not any(matches[kind] for kind in alternatives):
+            raise SchemaError(f"{path} does not match its declared {' or '.join(alternatives)} types")
+    elif dtype and not matches[dtype]:
         raise SchemaError(f"{path} does not match its declared {dtype} type")
     if type(value) is float and not math.isfinite(value):
         raise SchemaError(f"{path} must be finite")
+    bounds = ("minLength", "maxLength") if type(value) is str else ("minItems", "maxItems") if type(value) is list else None
+    if bounds:
+        minimum, maximum = bounds
+        if minimum in schema and len(value) < schema[minimum]:
+            raise SchemaError(f"{path} is shorter than its declared {minimum}")
+        if maximum in schema and len(value) > schema[maximum]:
+            raise SchemaError(f"{path} exceeds its declared {maximum}")
     precision = schema.get("x-trail", {}).get("dtype")
     if precision:
         _precision(value, precision, path)
@@ -287,6 +307,11 @@ def schema_compatibility_error(source: Any, target: Any, path: str = "$") -> str
         return f"{path} has unspecified or incompatible item type; expected {target_type}"
     if source_null and not target_null:
         return f"{path} allows null but its destination item does not"
+    for minimum, maximum in (("minItems", "maxItems"), ("minLength", "maxLength")):
+        if minimum in target and source.get(minimum, 0) < target[minimum]:
+            return f"{path} does not guarantee the destination's {minimum}"
+        if maximum in target and (maximum not in source or source[maximum] > target[maximum]):
+            return f"{path} does not guarantee the destination's {maximum}"
     source_annotation, target_annotation = source.get("x-trail", {}), target.get("x-trail", {})
     expected_precision = target_annotation.get("dtype")
     actual_precision = source_annotation.get("dtype")

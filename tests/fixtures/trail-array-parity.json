@@ -268,6 +268,28 @@
         "prefixItems": [],
         "items": false
       }
+    },
+    "boundedInteger": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 2,
+        "items": {
+          "type": "integer"
+        }
+      }
+    },
+    "oneCharacter": {
+      "type": "array",
+      "nestedSchema": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1
+        }
+      }
     }
   },
   "compatibility": [
@@ -522,6 +544,30 @@
       "source": "trueItems",
       "target": "json",
       "valid": false
+    },
+    {
+      "label": "bounded array -> integer array",
+      "source": "boundedInteger",
+      "target": "integer",
+      "valid": true
+    },
+    {
+      "label": "unbounded array -> bounded array",
+      "source": "integer",
+      "target": "boundedInteger",
+      "valid": false
+    },
+    {
+      "label": "one-character string -> string",
+      "source": "oneCharacter",
+      "target": "string",
+      "valid": true
+    },
+    {
+      "label": "string -> one-character string",
+      "source": "string",
+      "target": "oneCharacter",
+      "valid": false
     }
   ],
   "runtime": [
@@ -635,7 +681,7 @@
       "port": "float32",
       "value": [
         0,
-        -0.0,
+        0,
         0.5,
         16777216
       ],
@@ -671,7 +717,7 @@
       "value": [
         0.1,
         1.5,
-        -0.0
+        0
       ],
       "valid": true
     },
@@ -780,7 +826,7 @@
       "value": [
         1
       ],
-      "valid": false
+      "valid": true
     },
     {
       "label": "ref [1]",
@@ -880,6 +926,97 @@
       "label": "emptyTuple []",
       "port": "emptyTuple",
       "value": [],
+      "valid": false
+    },
+    {
+      "label": "scalar union preserves numbers and strings",
+      "port": "union",
+      "value": [
+        1,
+        "1",
+        "SCI"
+      ],
+      "valid": true
+    },
+    {
+      "label": "scalar union rejects undeclared boolean",
+      "port": "union",
+      "value": [
+        true
+      ],
+      "valid": false
+    },
+    {
+      "label": "scalar union rejects undeclared null",
+      "port": "union",
+      "value": [
+        null
+      ],
+      "valid": false
+    },
+    {
+      "label": "scalar union rejects undeclared object",
+      "port": "union",
+      "value": [
+        {}
+      ],
+      "valid": false
+    },
+    {
+      "label": "bounded array at lower length",
+      "port": "boundedInteger",
+      "value": [
+        1
+      ],
+      "valid": true
+    },
+    {
+      "label": "bounded array at upper length",
+      "port": "boundedInteger",
+      "value": [
+        1,
+        2
+      ],
+      "valid": true
+    },
+    {
+      "label": "bounded array rejects empty",
+      "port": "boundedInteger",
+      "value": [],
+      "valid": false
+    },
+    {
+      "label": "bounded array rejects excess",
+      "port": "boundedInteger",
+      "value": [
+        1,
+        2,
+        3
+      ],
+      "valid": false
+    },
+    {
+      "label": "string length counts Unicode codepoints",
+      "port": "oneCharacter",
+      "value": [
+        "🌌"
+      ],
+      "valid": true
+    },
+    {
+      "label": "string length rejects empty",
+      "port": "oneCharacter",
+      "value": [
+        ""
+      ],
+      "valid": false
+    },
+    {
+      "label": "string length rejects two codepoints",
+      "port": "oneCharacter",
+      "value": [
+        "ab"
+      ],
       "valid": false
     }
   ],

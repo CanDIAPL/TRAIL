@@ -135,8 +135,14 @@ class SuggestionCache:
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS suggestions (key TEXT PRIMARY KEY, owner TEXT NOT NULL, created REAL NOT NULL, accessed REAL NOT NULL, payload TEXT NOT NULL)")
 
+    @contextlib.contextmanager
     def connect(self):
-        return sqlite3.connect(self.path, timeout=10)
+        db = sqlite3.connect(self.path, timeout=10)
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
 
     def get(self, owner: str, key: str):
         with self.connect() as db:

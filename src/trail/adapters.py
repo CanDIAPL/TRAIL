@@ -84,7 +84,7 @@ def dispatch(adapter_id: str, parameters: dict, inputs: dict, *, _numeric_passth
     from .workflows import validate_value
     if not isinstance(parameters, dict) or not isinstance(inputs, dict):
         raise ValidationError("Task parameters and inputs must be JSON objects")
-    entry = catalog().get(adapter_id)
+    entry = catalog(refresh_published=True).get(adapter_id)
     if entry is None:
         raise ValidationError("Adapter is not registered")
     declared = [field["name"] for field in entry.inputs]

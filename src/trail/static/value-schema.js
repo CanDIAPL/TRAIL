@@ -3,7 +3,7 @@ const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const jsonTypes = ["object", "array", "string", "integer", "number", "boolean", "null"];
 const annotations = ["title", "description", "$comment", "default", "examples", "$schema", "$id"];
-const supported = new Set(["type", "nullable", "items", "prefixItems", "properties", "required", "additionalProperties", "x-trail", "units", "semanticType", "mediaType", ...annotations]);
+const supported = new Set(["type", "nullable", "items", "prefixItems", "properties", "required", "additionalProperties", "x-trail", "units", "semanticType", "mediaType", "minItems", "maxItems", "minLength", "maxLength", ...annotations]);
 const trailFields = ["type", "nullable", "units", "semanticType", "mediaType", "dtype"];
 const opaque = ["$ref", "$dynamicRef", "anyOf", "oneOf", "allOf", "not", "if", "then", "else"];
 const schemaMaps = ["properties", "patternProperties", "dependentSchemas", "$defs", "definitions"];
@@ -32,6 +32,10 @@ export function validSchema(schema, depth = 0, item = false, forceArray = false)
   if (explicitJsonType(schema)) return true;
   if (item && (empty(schema) || !own(schema, "type") && !schemaType(schema).type)) return false;
   if (own(schema, "type")) {const values = Array.isArray(schema.type) ? schema.type : [schema.type]; if (!values.length || values.some(type => !jsonTypes.includes(type)) || new Set(values).size !== values.length) return false;}
+  for (const [minimum, maximum] of [["minItems", "maxItems"], ["minLength", "maxLength"]]) {
+    for (const key of [minimum, maximum]) if (own(schema, key) && (!Number.isSafeInteger(schema[key]) || schema[key] < 0 || schema[key] > 1000000)) return false;
+    if (own(schema, minimum) && own(schema, maximum) && schema[minimum] > schema[maximum]) return false;
+  }
   if (own(schema, "nullable") && typeof schema.nullable !== "boolean") return false;
   if (own(schema, "x-trail")) {
     const annotation = schema["x-trail"];
@@ -120,6 +124,10 @@ export function schemasCompatible(source, target) {
   if (to.type === null && target.type != null) return sameJson(source, target);
   if (to.type && (!from.type || from.type !== to.type && !(from.type === "integer" && to.type === "number"))) return false;
   if (from.nullable && !to.nullable) return false;
+  for (const [minimum, maximum] of [["minItems", "maxItems"], ["minLength", "maxLength"]]) {
+    if (own(target, minimum) && (source[minimum] ?? 0) < target[minimum]) return false;
+    if (own(target, maximum) && (!own(source, maximum) || source[maximum] > target[maximum])) return false;
+  }
   const actual = object(source["x-trail"]) ? source["x-trail"] : {}, expected = object(target["x-trail"]) ? target["x-trail"] : {};
   if (expected.dtype && actual.dtype !== expected.dtype && !(actual.dtype === "float32" && expected.dtype === "float64")) return false;
   if (Object.keys(expected).some(key => !["dtype", "nullable"].includes(key) && actual[key] !== expected[key])) return false;
@@ -143,10 +151,18 @@ export function schemaValueMatches(value, schema, depth = 0) {
   if (schema === true || empty(schema)) return true;
   if (schema === false || !object(schema) || Object.keys(schema).some(key => !supported.has(key))) return false;
   const kind = schemaType(schema);
-  if (own(schema, "type") && kind.type === null) return false;
   if (value === null && (kind.nullable || object(schema["x-trail"]) && schema["x-trail"].nullable === true)) return true;
   const matches = {string: typeof value === "string", integer: typeof value === "number" && Number.isSafeInteger(value), number: typeof value === "number", boolean: typeof value === "boolean", object: object(value), array: Array.isArray(value), null: value === null};
+  if (own(schema, "type") && kind.type === null) {
+    const primitives = ["string", "integer", "number", "boolean", "null"];
+    if (!Array.isArray(schema.type) || schema.type.length < 2 || schema.type.some(item => !primitives.includes(item)) || !schema.type.some(item => matches[item])) return false;
+  }
   if (kind.type && !matches[kind.type] || typeof value === "number" && !Number.isFinite(value)) return false;
+  const bounds = typeof value === "string" ? ["minLength", "maxLength"] : Array.isArray(value) ? ["minItems", "maxItems"] : null;
+  if (bounds) {
+    const length = typeof value === "string" ? [...value].length : value.length, [minimum, maximum] = bounds;
+    if (own(schema, minimum) && length < schema[minimum] || own(schema, maximum) && length > schema[maximum]) return false;
+  }
   const precision = object(schema["x-trail"]) ? schema["x-trail"].dtype : undefined;
   if (precision && (typeof value !== "number" || !Number.isFinite(value) || precision === "float32" && Math.fround(value) !== value)) return false;
   if (Array.isArray(value)) {

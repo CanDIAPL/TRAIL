@@ -50,7 +50,9 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
             continue
         tasks[task["id"]] = task
         if task["adapter"] not in entries:
-            issue("adapter_unavailable", "Adapter is not installed on this server", task=task["id"])
+            message = ("This published tool revision is unavailable. Refresh tools and choose its current approved revision."
+                       if task["adapter"].startswith("mmp.") else "Adapter is not installed on this server")
+            issue("adapter_unavailable", message, task=task["id"])
     ports = {(task["id"], kind, port["name"]): port for task in tasks.values() for kind in ("inputs", "outputs") for port in task[kind]}
     producers, links = defaultdict(list), {}
     graph = {task: set() for task in tasks}

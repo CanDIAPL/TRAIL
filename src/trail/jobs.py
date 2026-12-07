@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import hashlib
 import math
@@ -37,10 +38,15 @@ class JobStore:
             db.execute("CREATE TABLE IF NOT EXISTS idempotency (owner TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, job TEXT NOT NULL, PRIMARY KEY(owner,key))")
         os.chmod(self.db, 0o600)
 
+    @contextlib.contextmanager
     def connect(self):
         db = sqlite3.connect(self.db, timeout=30)
         db.row_factory = sqlite3.Row
-        return db
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
 
     def create(self, owner: str, identity: dict, request: dict, idempotency_key: str | None = None) -> dict:
         request = validate_job(request)

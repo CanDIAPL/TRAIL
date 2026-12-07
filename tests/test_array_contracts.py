@@ -123,7 +123,7 @@ class ArrayContractTests(unittest.TestCase):
                 field("bad", port)
 
     def test_advanced_schema_is_preserved_and_never_fetched_or_flattened(self):
-        schema = {"type": ["integer", "string"]}
+        schema = {"type": ["object", "string"]}
         port = field("explicitUnion", array(schema))
         self.assertEqual(port["nestedSchema"]["items"], schema)
         with self.assertRaisesRegex(ValidationError, "unsupported"):

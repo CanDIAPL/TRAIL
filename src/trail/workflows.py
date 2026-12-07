@@ -100,20 +100,27 @@ def validate_registered_contracts(graph: dict, entries: dict) -> None:
                     raise ValidationError(f"Task {task['id']}.{name} changes a registered port type or cardinality")
                 if bool(port.get("nullable")) != bool(installed[name].get("nullable")):
                     raise ValidationError(f"Task {task['id']}.{name} changes registered nullable")
-                for field in ("units", "semanticType", "mediaType", "nestedSchema"):
+                for field in ("units", "semanticType", "mediaType", "nestedSchema", "defaultValue"):
                     # Only installed adapters can opt an additive output schema
                     # into legacy omission compatibility. Types, inputs, explicit
                     # schemas and every other constraint stay exact.
                     if (field == "nestedSchema" and kind == "outputs" and field not in port
                             and name in getattr(adapter, "allow_omitted_output_schema", frozenset())):
                         continue
-                    if port.get(field) != installed[name].get(field):
+                    matches = port.get(field) == installed[name].get(field)
+                    if field == "defaultValue":
+                        # Presence matters: an explicit null differs from no default.
+                        import json
+                        matches = ((field in port) == (field in installed[name])
+                                   and json.dumps(port.get(field), sort_keys=True, allow_nan=False)
+                                   == json.dumps(installed[name].get(field), sort_keys=True, allow_nan=False))
+                    if not matches:
                         raise ValidationError(f"Task {task['id']}.{name} changes registered {field}")
 
 
 def validate_job(value: Any) -> dict:
     json_data(value, max_bytes=1_048_576)
-    entries = catalog()
+    entries = catalog(refresh_published=True)
     if isinstance(value, dict) and isinstance(value.get("pipeline"), str):
         preset = preset_catalog().get(value["pipeline"])
         if preset is None:
@@ -147,7 +154,7 @@ def validate_job(value: Any) -> dict:
         for configuration in parameters.values():
             if not isinstance(configuration, dict) or RESERVED_PARAMETERS & set(configuration):
                 raise ValidationError("Parameters must be data objects; execution identity is server-controlled")
-        inputs = slice_.get("inputs", {})
+        inputs = copy.deepcopy(slice_.get("inputs", {}))
         if not isinstance(inputs, dict) or set(inputs) - task_ids:
             raise ValidationError("External inputs must name declared tasks")
         supplied = set()
@@ -161,7 +168,11 @@ def validate_job(value: Any) -> dict:
                 validate_value(data, ports[key])
                 supplied.add(key)
         for key in externals - supplied:
-            if ports[key]["required"] and ports[key]["cardinality"] != "optional":
+            if "defaultValue" in ports[key]:
+                default = copy.deepcopy(ports[key]["defaultValue"])
+                validate_value(default, ports[key])
+                inputs.setdefault(key[0], {})[key[1]] = default
+            elif ports[key]["required"] and ports[key]["cardinality"] != "optional":
                 raise ValidationError(f"Slice {id_} is missing external input {key[0]}.{key[1]}")
         normalized.append({"id": id_, "target": {"id": id_}, "parameters": parameters, "inputs": inputs})
     return {"schemaVersion": 1, "pipeline": graph, "name": name.strip(), "slices": normalized}

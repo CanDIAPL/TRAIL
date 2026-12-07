@@ -9,7 +9,8 @@ services:
       TRAIL_STATE_DIR: /var/lib/trail
       TRAIL_BASE_PATH: /launch/trail
       TRAIL_CONCURRENCY: "2"
-      TRAIL_INTEGRATIONS: silken
+      TRAIL_INTEGRATIONS: silken,published
+      TRAIL_PUBLISHED_REGISTRY_URL: https://staging.portal.candiapl.ca/api/pipeline-builder/registry
       TRAIL_UI_JOBS_PATH: /api/pipeline-builder/jobs
       TRAIL_UI_API_PATH: /api/pipeline-builder
       TRAIL_UI_SESSION_PATH: /api/session
