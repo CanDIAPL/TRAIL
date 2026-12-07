@@ -36,7 +36,7 @@ The command is an ordered argument list. Its first item is the executable includ
 | Inputs file | The path to a UTF-8 JSON document containing all canonical input values |
 | Output directory | The owned work directory used for this run |
 
-An absent optional value omits its argument and associated flag together. A repeated optional array with no items emits no arguments. Declared defaults are applied without changing their data type. An explicit supplied value is retained and validated.
+An absent optional value, or a null value on an optional or nonrequired port, omits its command or environment binding and associated flag. A repeated optional array with no items emits no arguments. A required nullable JSON binding renders null as JSON; a required null cannot serve as a scalar value, repeated argument, or Boolean flag. Use a JSON binding or the inputs file when null must reach the executable. The inputs file preserves the complete canonical JSON object, including null values. Declared defaults apply only to omitted inputs and retain their data type.
 
 Environment bindings can contain reviewed literal text or a declared input value. They are for ordinary tool configuration, not registry credentials. Commands and arguments are assembled as data; pipeline inputs are never evaluated as shell source.
 
@@ -55,7 +55,7 @@ Each output port has one binding inside the owned work directory:
 
 A JSON pointer is a literal path into JSON data. An empty pointer selects the whole document. `/summary` selects its `summary` member. Use `~1` for a slash in an object key and `~0` for a tilde.
 
-Output paths must remain inside the run's work directory. Traversal and symbolic links are rejected. Input manifests, wrapper files, and completion receipts are stored separately so an output glob cannot accidentally collect them. The runtime validates the selected result against the same output contract shown on the tool page.
+Generated output paths must remain inside the run's work directory. A structured JSON result may also refer back to an already declared input file or a file inside a declared input directory. The runtime checks those references against the saved, validated inputs and the current owner's path access; it does not treat them as newly generated artifacts. Traversal and symbolic links are rejected. Input manifests, wrapper files, and completion receipts are stored separately so an output glob cannot accidentally collect them. The runtime validates the selected result against the same output contract shown on the tool page.
 
 For structured inputs, nested file descriptors may declare `x-trail.type: file` and a media type in their schema. Arrays still need explicit recursive item schemas. Primitive alternatives such as an integer or a string can be declared explicitly; values are preserved without coercion.
 
