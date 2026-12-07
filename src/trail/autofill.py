@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
+from .autofill_diagnostics import SuggestionValidationError
 from .autofill_provider import ProviderResult
 from .autofill_publication import (PUBLICATION_PROMPT_VERSION, publication_configuration,
                                    publication_context, publication_identity, validate_publication, publication_cacheable)
@@ -24,13 +25,6 @@ from .type_catalog import public_types
 from .value_schema import ArrayItemsRequired, SchemaError
 
 PROMPT_VERSION = "trail-port-autofill-strict-arrays-v3"
-
-
-class SuggestionValidationError(ValidationError):
-    """Fixed categories and structural locations, never model/source values."""
-    def __init__(self, category: str, location: str, message: str):
-        super().__init__(message)
-        self.diagnostic = {"stage": "validation", "category": category, "location": location}
 
 
 def _port_error(exc: ValidationError, location: str) -> SuggestionValidationError:

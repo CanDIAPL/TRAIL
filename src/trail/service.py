@@ -6,8 +6,10 @@ import contextlib
 import html
 import importlib.util
 import json
+import logging
 import os
 import re
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -16,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .autofill import AutofillService
+from .autofill_diagnostics import safe_diagnostic, safe_error_code
 from .autofill_provider import configured_provider
 from .autofill_sources import AutofillError, github_source_access
 from .compiler import compile_graph, compile_task
@@ -122,7 +125,16 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
 
     @app.exception_handler(AutofillError)
     async def autofill_error(request, exc):
-        return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status)
+        # Retain only finite diagnostics, never raw provider output, source,
+        # credentials, request bodies, or exception/traceback text.
+        reference = uuid.uuid4().hex
+        diagnostic = safe_diagnostic(getattr(exc, "diagnostic", None))
+        logging.getLogger("trail.autofill").warning("Auto-fill failed %s", json.dumps({
+            "requestId": reference, "code": safe_error_code(exc.code),
+            "diagnostic": diagnostic,
+        }, sort_keys=True))
+        return JSONResponse({"error": exc.message, "code": exc.code,
+                             "requestId": reference, "diagnostic": diagnostic}, status_code=exc.status)
 
     @app.exception_handler(HandoffError)
     async def handoff_error(request, exc):

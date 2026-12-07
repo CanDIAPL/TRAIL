@@ -13,6 +13,7 @@ import re
 import urllib.parse
 
 from .metadata import ValidationError, json_data
+from .autofill_diagnostics import SuggestionValidationError
 
 PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-claims-config-v2"
 CATALOGUE_KEYS = {
@@ -242,28 +243,28 @@ def validate_publication(value, source, catalogue):
     metadata. Unsupported field values remain explicit partial suggestions.
     """
     if not isinstance(value, dict) or not isinstance(value.get("publication"), dict):
-        raise ValidationError("Publication Auto-fill requires cited claim objects")
+        raise SuggestionValidationError("publication_response_shape", "publication", "Publication Auto-fill requires cited claim objects")
     if set(value["publication"]) - ALLOWED_FIELDS:
-        raise ValidationError("Publication Auto-fill returned forbidden metadata fields")
+        raise SuggestionValidationError("publication_field", "publication", "Publication Auto-fill returned forbidden metadata fields")
     inspected = {item["path"]: item for item in source["files"]}
     publication, evidence, warnings = {}, [], []
     for key, claim in value["publication"].items():
         if not isinstance(claim, dict) or set(claim) != {"value", "evidence"}:
-            raise ValidationError("Publication claims require their value and evidence together")
+            raise SuggestionValidationError("publication_claim_shape", "publication." + key, "Publication claims require their value and evidence together")
         item, citations = claim["value"], claim["evidence"]
         if not isinstance(citations, list) or len(citations) > 8:
-            raise ValidationError("Publication claim evidence exceeds its bounds")
+            raise SuggestionValidationError("publication_evidence_collection", "publication." + key + ".evidence", "Publication claim evidence exceeds its bounds")
         empty = item is None or item == "" or item == []
         if not empty and key not in {"logoIcon", "bannerId"} and not citations:
-            raise ValidationError("Factual publication claims require inspected-source evidence")
+            raise SuggestionValidationError("publication_evidence_required", "publication." + key + ".evidence", "Factual publication claims require inspected-source evidence")
         checked = []
-        for row in citations:
+        for index, row in enumerate(citations):
             if (not isinstance(row, dict) or set(row) != {"path", "lineStart", "lineEnd", "confidence"}
                     or not isinstance(row.get("path"), str) or row["path"] not in inspected
                     or type(row.get("lineStart")) is not int or type(row.get("lineEnd")) is not int
                     or not 1 <= row["lineStart"] <= row["lineEnd"] <= inspected[row["path"]]["content"].count("\n") + 1
                     or not isinstance(row.get("confidence"), str) or row["confidence"] not in {"high", "medium", "low"}):
-                raise ValidationError("Publication evidence must cite inspected source and actual line ranges")
+                raise SuggestionValidationError("publication_evidence_reference", f"publication.{key}.evidence[{index}]", "Publication evidence must cite inspected source and actual line ranges")
             citation = {"field": key, **copy.deepcopy(row)}
             if inspected[row["path"]].get("sourceUrl"):
                 citation["source"] = inspected[row["path"]]["sourceUrl"]
@@ -277,17 +278,17 @@ def validate_publication(value, source, catalogue):
         else:
             evidence.extend(checked)
         if len(evidence) > 96:
-            raise ValidationError("Publication evidence exceeds its supported bounds")
+            raise SuggestionValidationError("publication_evidence_collection", "publication", "Publication evidence exceeds its supported bounds")
     missing = value.get("missingFields", [])
     if (not isinstance(missing, list) or len(missing) > 40
             or any(not isinstance(item, str) or item not in ALLOWED_FIELDS | {"inputs", "outputs", "logoUrl"} for item in missing)):
-        raise ValidationError("Publication review fields are invalid")
+        raise SuggestionValidationError("publication_missing_fields", "missingFields", "Publication review fields are invalid")
     missing = list(dict.fromkeys([*missing, *(field for field in CORE_FIELDS if field not in publication and field not in {"inputs", "outputs"})]))
     missing = [field for field in missing if field not in publication]
     selected = value.get("logoCandidate")
     candidates = source.get("_brandingCandidates", [])
     if selected is not None and (not isinstance(selected, str) or not any(item["id"] == selected for item in candidates)):
-        raise ValidationError("A logo must be selected from inspected source candidates")
+        raise SuggestionValidationError("publication_logo_candidate", "logoCandidate", "A logo must be selected from inspected source candidates")
     logo = next((copy.deepcopy(item) for item in candidates if item["id"] == selected), None)
     if logo is None and len(candidates) == 1:
         logo = copy.deepcopy(candidates[0])
