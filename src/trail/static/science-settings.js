@@ -1,0 +1,209 @@
+import {clone, compatiblePorts, connect, taskFromTool, validateJsonData} from "./graph-model.js";
+import {button, element} from "./ui.js";
+
+export const CUTOUT_ADAPTER = "candiapl.cutout.v1";
+export const PREPARATION_ADAPTER = "candiapl.astrophot.prepare.v1";
+export const scienceAdapter = task => [CUTOUT_ADAPTER, PREPARATION_ADAPTER].includes(task?.adapter);
+
+export function preparationOffer(graph, edge, adapters) {
+  const source = graph.tasks.find(task => task.id === edge?.from?.task);
+  const target = graph.tasks.find(task => task.id === edge?.to?.task);
+  const adapter = adapters.find(item => item.id === PREPARATION_ADAPTER);
+  if (!adapter || source?.adapter !== CUTOUT_ADAPTER || edge.from.output !== "cube" || edge.from.path?.length
+      || !target?.adapter?.startsWith("mmp.") || edge.to.input !== "cutouts") return null;
+  for (const name of ["cutouts", "models"]) {
+    const output = adapter.outputs?.find(port => port.name === name), input = target.inputs?.find(port => port.name === name);
+    if (!output || !input || !compatiblePorts(output, input).compatible) return null;
+  }
+  const cube = source.outputs.find(port => port.name === "cube"), input = adapter.inputs?.find(port => port.name === "cube");
+  return cube && input && compatiblePorts(cube, input).compatible ? {adapter, source, target} : null;
+}
+
+export function insertPreparation(graph, edge, adapters) {
+  const offer = preparationOffer(graph, edge, adapters);
+  if (!offer) throw new Error("This connection has no installed AstroPhot preparation adapter.");
+  const task = taskFromTool(graph, offer.adapter, adapters);
+  let next = {...clone(graph), tasks: [...clone(graph.tasks), task]};
+  next = connect(next, edge.from, {task: task.id, input: "cube"});
+  next = connect(next, {task: task.id, output: "cutouts"}, edge.to);
+  const modelsBound = next.connections.some(item => item.to.task === offer.target.id && item.to.input === "models")
+    || next.externalInputs.some(item => item.task === offer.target.id && item.input === "models");
+  if (!modelsBound) next = connect(next, {task: task.id, output: "models"}, {task: offer.target.id, input: "models"});
+  return {graph: next, task, sourceId: offer.source.id, targetId: offer.target.id, modelsConnected: !modelsBound};
+}
+
+export function defaultScienceSettings(task) {
+  if (task.adapter === CUTOUT_ADAPTER) return {target: {id: "target-1", width_arcsec: 60, height_arcsec: 60},
+    cutout: {pixels: 256, images: [{id: "image_1", type: "fits", path: "", hdu: 0}]}};
+  if (task.adapter === PREPARATION_ADAPTER) return {calibration: {mode: "provided", per_image: {}},
+    models: [{name: "source", type: "point model", params: {sampling_mode: "midpoint"}, offset_ra_arcsec: 0, offset_dec_arcsec: 0}]};
+  return {};
+}
+
+const finite = (value, label, minimum, maximum, optional = false) => {
+  if (optional && String(value).trim() === "") return undefined;
+  if (String(value).trim() === "") throw new Error(label + " is required.");
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < minimum || number > maximum) throw new Error(label + " must be between " + minimum + " and " + maximum + ".");
+  return number;
+};
+const hdu = value => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return 0;
+  if (/^\d+$/.test(raw)) {const number = Number(raw); if (!Number.isSafeInteger(number) || number > 1024) throw new Error("HDU index must be between 0 and 1024."); return number;}
+  if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(raw)) throw new Error("Use a valid HDU index or extension name.");
+  return raw;
+};
+const name = (value, label) => {
+  const text = String(value).trim();
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(text)) throw new Error(label + " must start with a letter and contain letters, numbers, or underscores.");
+  return text;
+};
+const identifier = (value, label) => {
+  const text = String(value).trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/.test(text)) throw new Error(label + " must be a short identifier using letters, numbers, periods, underscores, or hyphens.");
+  return text;
+};
+const file = (path, extension) => {
+  const value = String(path ?? "").trim();
+  if (!value || value.length > 2048 || /[\u0000-\u001f]/.test(value) || !value.startsWith("/arc/") || value.includes("\\") || value.split("/").slice(1).some(part => !part || part === "." || part === "..")) throw new Error("Choose an owner-accessible absolute /arc/ FITS path.");
+  return {path: value, hdu: hdu(extension)};
+};
+
+export function validateScienceSettings(task, value) {
+  validateJsonData(value);
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(task.id + " needs its settings.");
+  if (task.adapter === CUTOUT_ADAPTER) {
+    const target = value.target, cutout = value.cutout;
+    if (!target || !cutout || !Array.isArray(cutout.images) || !cutout.images.length) throw new Error(task.id + " needs a sky target and science image.");
+    finite(target.ra, "Right ascension", 0, 359.99999999999994); finite(target.dec, "Declination", -90, 90);
+    finite(target.width_arcsec, "Width", .1, 3600); finite(target.height_arcsec, "Height", .1, 3600);
+    identifier(target.id || "", "Target name");
+    const pixels = finite(cutout.pixels, "Image pixels", 64, 1024); if (!Number.isInteger(pixels)) throw new Error("Image pixels must be an integer.");
+    if (cutout.images.length > 16) throw new Error("Choose at most 16 image sources.");
+    const ids = new Set();
+    for (const image of cutout.images) {
+      identifier(image.id, "Image name"); if (ids.has(image.id)) throw new Error("Image names must be unique."); ids.add(image.id);
+      if (image.type === "fits") file(image.path, image.hdu);
+      else if (image.type === "hips") {let url; try {url = new URL(image.url);} catch {throw new Error("Use a complete HTTPS HiPS URL.");} if (url.protocol !== "https:" || url.username || url.password) throw new Error("Use a public HTTPS HiPS URL without credentials.");}
+      else throw new Error("Choose FITS or HiPS in this editor.");
+    }
+  } else if (task.adapter === PREPARATION_ADAPTER) {
+    const calibration = value.calibration;
+    if (!calibration || !["provided", "estimated"].includes(calibration.mode)) throw new Error("Choose measured or explicitly estimated calibration.");
+    if (calibration.mode === "estimated") {
+      if (calibration.acknowledged !== true) throw new Error("Confirm the estimated noise and Gaussian PSF choice.");
+      finite(calibration.psf_fwhm_arcsec, "PSF FWHM", .01, 600);
+      if (calibration.noise_sigma !== undefined) finite(calibration.noise_sigma, "Noise sigma", Number.MIN_VALUE, Number.MAX_VALUE);
+    } else if (!calibration.per_image || !Object.keys(calibration.per_image).length) throw new Error("Supply variance and PSF files for each image.");
+    else for (const entry of Object.values(calibration.per_image)) {file(entry.variance?.path || "", entry.variance?.hdu); file(entry.psf?.path || "", entry.psf?.hdu); if (entry.mask) file(entry.mask.path, entry.mask.hdu);}
+    if (!Array.isArray(value.models) || value.models.length < 1 || value.models.length > 16) throw new Error("Choose 1–16 scene models.");
+    const names = new Set();
+    for (const model of value.models) {
+      name(model.name, "Model name"); if (names.has(model.name)) throw new Error("Model names must be unique."); names.add(model.name);
+      if (!String(model.type || "").trim()) throw new Error("Choose an AstroPhot model type.");
+      finite(model.offset_ra_arcsec ?? 0, "RA offset", -1800, 1800); finite(model.offset_dec_arcsec ?? 0, "Dec offset", -1800, 1800);
+      if (!model.params || typeof model.params !== "object" || Array.isArray(model.params)) throw new Error("Model parameters must be a JSON object.");
+      if (model.params.sampling_mode !== undefined && !["midpoint", "auto"].includes(model.params.sampling_mode)) throw new Error("Choose midpoint or model-default sampling.");
+    }
+  }
+  return clone(value);
+}
+
+/** Typed, visible settings for this installed integration; execution validates again. */
+export function createScienceSettings({document: doc, task, value, imageIds = ["image_1"], onSave}) {
+  const el = (tag, className = "", text = "") => element(tag, className, text, doc);
+  const root = el("section", "science-settings");
+  const current = clone(value || defaultScienceSettings(task));
+  const status = el("p", "inline-status"); status.setAttribute("role", "status");
+  const field = (parent, title, value = "", options = {}) => {
+    const label = el("label", "", title), input = el("input"); input.type = options.type || "text"; input.value = value ?? ""; input.maxLength = options.maxLength || 2048; input.setAttribute("aria-label", task.id + " " + title);
+    if (options.type === "number") input.step = options.step || "any";
+    if (options.placeholder) input.placeholder = options.placeholder;
+    label.append(input); parent.append(label); return input;
+  };
+  const select = (parent, title, values, value) => {
+    const label = el("label", "", title), input = el("select"); input.setAttribute("aria-label", task.id + " " + title);
+    for (const [key, text] of values) {const option = el("option", "", text); option.value = key; input.append(option);} input.value = value; label.append(input); parent.append(label); return input;
+  };
+  const fitsFields = (parent, title, spec = {}, optional = false) => {
+    const line = el("div", "science-file-fields"); parent.append(line);
+    const path = field(line, title + (optional ? " (optional)" : ""), spec.path || "", {placeholder: "/arc/home/…/image.fits"});
+    const extension = field(line, title + " HDU", spec.hdu ?? 0);
+    return () => optional && !path.value.trim() ? undefined : file(path.value, extension.value);
+  };
+  let readValue;
+  if (task.adapter === CUTOUT_ADAPTER) {
+    root.append(el("h3", "", "Sky cutout"), el("p", "muted", "Crop actual science pixels around one sky coordinate. FITS inputs need celestial WCS."));
+    const grid = el("div", "science-fields"); root.append(grid);
+    const target = current.target || {}, cutout = current.cutout || {};
+    const targetName = field(grid, "Target name", target.id || "target-1");
+    const ra = field(grid, "Right ascension (degrees)", target.ra, {type: "number"}), dec = field(grid, "Declination (degrees)", target.dec, {type: "number"});
+    const width = field(grid, "Width (arcsec)", target.width_arcsec ?? 60, {type: "number"}), height = field(grid, "Height (arcsec)", target.height_arcsec ?? 60, {type: "number"});
+    const pixels = field(grid, "HiPS image pixels", cutout.pixels ?? 256, {type: "number", step: "1"});
+    root.append(el("p", "muted", "FITS keeps its native pixel scale; the pixel setting controls HiPS sampling."));
+    const images = el("div", "science-images"); root.append(images); const readers = [];
+    function addImage(initial = {}) {
+      const card = el("fieldset", "science-item"), legend = el("legend", "", "Science image"); card.append(legend); images.append(card);
+      const id = field(card, "Image name", initial.id || "image_" + (readers.length + 1));
+      const kind = select(card, "Image source", [["fits", "Owner FITS file"], ["hips", "Public HiPS survey"]], initial.type || "fits");
+      const fitsPanel = el("div"), hipsPanel = el("div"); card.append(fitsPanel, hipsPanel);
+      const readFits = fitsFields(fitsPanel, "Science FITS", initial);
+      const plane = field(fitsPanel, "Cube plane (optional)", initial.plane, {type: "number", step: "1"});
+      const url = field(hipsPanel, "HiPS URL", initial.url || "", {placeholder: "https://…"});
+      const switchKind = () => {fitsPanel.hidden = kind.value !== "fits"; hipsPanel.hidden = kind.value !== "hips";}; kind.addEventListener("change", switchKind); switchKind();
+      const entry = {card, read: () => {
+        const result = {id: identifier(id.value, "Image name"), type: kind.value};
+        if (kind.value === "fits") {Object.assign(result, readFits()); if (plane.value.trim()) {const number = finite(plane.value, "Cube plane", 0, 99999); if (!Number.isInteger(number)) throw new Error("Cube plane must be an integer."); result.plane = number;}}
+        else result.url = url.value.trim();
+        return result;
+      }};
+      readers.push(entry);
+      const remove = button("Remove image", "trash", "ghost", doc); remove.addEventListener("click", () => {readers.splice(readers.indexOf(entry), 1); card.remove();}); card.append(remove);
+    }
+    for (const image of cutout.images || [{id: "image_1", type: "fits"}]) addImage(image);
+    const add = button("Add image", "plus", "ghost", doc); add.addEventListener("click", () => {if (readers.length < 16) addImage();}); root.append(add);
+    readValue = () => ({target: {id: targetName.value.trim(), ra: finite(ra.value, "Right ascension", 0, 359.99999999999994), dec: finite(dec.value, "Declination", -90, 90), width_arcsec: finite(width.value, "Width", .1, 3600), height_arcsec: finite(height.value, "Height", .1, 3600)},
+      cutout: {pixels: finite(pixels.value, "Image pixels", 64, 1024), images: readers.map(entry => entry.read())}});
+  } else {
+    root.append(el("h3", "", "AstroPhot input preparation"), el("p", "muted", "The preparation step creates real image, variance, mask, and normalized PSF files. The separate AstroPhot tool performs the fit."));
+    const calibration = current.calibration || {}, mode = select(root, "Calibration", [["provided", "Provided variance and PSF"], ["estimated", "Explicitly estimated noise and Gaussian PSF"]], calibration.mode || "provided");
+    const provided = el("div"), estimated = el("div"); root.append(provided, estimated);
+    const providedReaders = [];
+    for (const id of [...new Set(imageIds.length ? imageIds : Object.keys(calibration.per_image || {}))]) {
+      const card = el("fieldset", "science-item"); card.append(el("legend", "", id)); provided.append(card);
+      const entry = calibration.per_image?.[id] || {};
+      const variance = fitsFields(card, id + " variance FITS", entry.variance), psf = fitsFields(card, id + " PSF FITS", entry.psf), mask = fitsFields(card, id + " mask FITS", entry.mask, true);
+      providedReaders.push(() => {const value = {variance: variance(), psf: psf()}, masked = mask(); if (masked) value.mask = masked; return [id, value];});
+    }
+    provided.append(el("p", "muted", "Variance and mask must align with the science pixel grid. Omitted masks are derived from invalid pixels. Provide an odd-sized, sampled PSF."));
+    const fwhm = field(estimated, "Gaussian PSF FWHM (arcsec)", calibration.psf_fwhm_arcsec, {type: "number"});
+    const noise = field(estimated, "Noise sigma (optional)", calibration.noise_sigma, {type: "number"});
+    estimated.append(el("p", "muted", "A blank noise sigma uses robust MAD from the cutout. These estimates are recorded in provenance and may be unsuitable for scientific inference."));
+    const ackLabel = el("label", "check-label"), ack = el("input"); ack.type = "checkbox"; ack.checked = calibration.acknowledged === true; ack.setAttribute("aria-label", task.id + " Confirm estimated calibration"); ackLabel.append(ack, el("span", "", "Use estimated noise and a Gaussian PSF")); estimated.append(ackLabel);
+    const switchMode = () => {provided.hidden = mode.value !== "provided"; estimated.hidden = mode.value !== "estimated";}; mode.addEventListener("change", switchMode); switchMode();
+    const modelPanel = el("div", "science-models"); root.append(el("h3", "", "Scene models"), modelPanel); const readers = [];
+    function addModel(initial = {}) {
+      const card = el("fieldset", "science-item"); card.append(el("legend", "", "Model")); modelPanel.append(card);
+      const modelName = field(card, "Model name", initial.name || "source_" + (readers.length + 1)), kind = field(card, "Model type", initial.type || "point model");
+      const ra = field(card, "RA offset (arcsec)", initial.offset_ra_arcsec ?? 0, {type: "number"}), dec = field(card, "Dec offset (arcsec)", initial.offset_dec_arcsec ?? 0, {type: "number"});
+      const sampling = select(card, "PSF sampling", [["midpoint", "Pixel-sampled PSF (midpoint)"], ["auto", "AstroPhot model default"]], initial.params?.sampling_mode || "auto");
+      card.append(el("p", "muted", "Offsets start at the cutout target. Midpoint preserves an already pixel-sampled PSF; model-default sampling may integrate it again."));
+      const label = el("label", "", "Initial model parameters (JSON)"), params = el("textarea"); params.rows = 3; params.maxLength = 65536; params.setAttribute("aria-label", task.id + " Initial model parameters (JSON)");
+      const initialParams = {...initial.params}; delete initialParams.sampling_mode; params.value = JSON.stringify(initialParams, null, 2); label.append(params); card.append(label);
+      const entry = {card, read: () => {let values; try {values = JSON.parse(params.value || "{}");} catch {throw new Error("Initial model parameters need valid JSON.");} if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("Initial model parameters must be an object."); delete values.sampling_mode; if (sampling.value === "midpoint") values.sampling_mode = "midpoint"; return {name: name(modelName.value, "Model name"), type: kind.value.trim(), params: values, offset_ra_arcsec: finite(ra.value, "RA offset", -1800, 1800), offset_dec_arcsec: finite(dec.value, "Dec offset", -1800, 1800)};}};
+      readers.push(entry); const remove = button("Remove model", "trash", "ghost", doc); remove.addEventListener("click", () => {readers.splice(readers.indexOf(entry), 1); card.remove();}); card.append(remove);
+    }
+    for (const model of current.models || [{name: "source", type: "point model", params: {sampling_mode: "midpoint"}}]) addModel(model);
+    const add = button("Add model", "plus", "ghost", doc); add.addEventListener("click", () => {if (readers.length < 16) addModel({params: {sampling_mode: "midpoint"}});}); root.append(add);
+    readValue = () => {
+      let result;
+      if (mode.value === "provided") result = {mode: "provided", per_image: Object.fromEntries(providedReaders.map(read => read()))};
+      else {result = {mode: "estimated", acknowledged: ack.checked, psf_fwhm_arcsec: finite(fwhm.value, "PSF FWHM", .01, 600)}; const sigma = finite(noise.value, "Noise sigma", Number.MIN_VALUE, Number.MAX_VALUE, true); if (sigma !== undefined) result.noise_sigma = sigma;}
+      return {calibration: result, models: readers.map(entry => entry.read())};
+    };
+  }
+  const read = () => validateScienceSettings(task, readValue());
+  if (onSave) {const save = button("Save tool settings", "check", "primary", doc); save.addEventListener("click", () => {try {onSave(read()); status.textContent = "Tool settings saved with this pipeline draft."; status.className = "inline-status";} catch (error) {status.textContent = error.message; status.className = "inline-status error";}}); root.append(save, status);}
+  return {element: root, read};
+}

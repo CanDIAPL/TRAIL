@@ -340,6 +340,29 @@ export function graphArrayError(graph) {
   return "";
 }
 
+/** Saved run configuration is inert data, separate from executable port contracts. */
+export function draftConfiguration(graph, raw = {}) {
+  validateJsonData(raw);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw).some(key => !["parameters", "inputs"].includes(key))) throw new Error("Saved tool settings need parameters and inputs objects.");
+  const taskIds = new Set(graph.tasks.map(task => task.id));
+  const result = {};
+  for (const kind of ["parameters", "inputs"]) {
+    const values = raw[kind] || {};
+    if (!values || typeof values !== "object" || Array.isArray(values) || Object.keys(values).some(key => !taskIds.has(key))) throw new Error("Saved settings refer to an unknown tool.");
+    result[kind] = {};
+    for (const [taskId, value] of Object.entries(values)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Each tool's saved settings must be an object.");
+      if (kind === "parameters" && ["identity", "jobId", "sliceId", "taskId"].some(key => own(value, key))) throw new Error("Execution identity cannot be stored in tool settings.");
+      if (kind === "inputs") {
+        const names = new Set(graph.tasks.find(task => task.id === taskId).inputs.map(port => port.name));
+        if (Object.keys(value).some(key => !names.has(key))) throw new Error("Saved inputs refer to an unknown port.");
+      }
+      result[kind][taskId] = clone(value);
+    }
+  }
+  return result;
+}
+
 export function importDraft(value) {
   validateJsonData(value);
   const pipeline = value?.pipeline;
@@ -385,7 +408,7 @@ export function importDraft(value) {
   }).filter(from => from.path?.length && tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output)));
   const graph = {id: pipeline.id, description: String(pipeline.description || "").slice(0, 2048), tasks, connections, externalInputs};
   const incomplete = graphArrayError(graph); if (incomplete) throw new Error(incomplete);
-  return {graph, positions, outputPaths};
+  return {graph, positions, outputPaths, ...(own(value, "configuration") ? {configuration: draftConfiguration(graph, value.configuration)} : {})};
 }
 
 export function inputValue(raw, port) {

@@ -112,3 +112,19 @@ test("SDK phase failures expose only fixed categories and still clean owned sess
   }
   assert.deepEqual(failureDiagnostic({message:"private unknown",phase:"Bearer secret"},"input"),{phase:"input",category:"sdk_failure"});
 });
+
+test("publication mode adds complete cited metadata and inspected branding without granting tools", async () => {
+  const {CopilotClient,calls} = fixture();
+  const context={...request.context, mode:"publication", publication:{fields:["name"]}, brandingCandidates:[{id:"logo-1",sourceUrl:"https://example.org/project-logo.png"}]};
+  await runCopilot({...request,context},{CopilotClient,token:"fixture",directory:"/owned/empty"});
+  const session=calls.find(([kind])=>kind==="session")[1];
+  assert.match(session.systemMessage.content,/publicationEvidence, logoCandidate, missingFields/);
+  assert.match(session.systemMessage.content,/OMIT that field/);
+  assert.match(session.systemMessage.content,/Never put any logoUrl/);
+  assert.match(session.systemMessage.content,/selected wrapper has the upstream project's version/);
+  assert.match(session.systemMessage.content,/structured JSON configuration/);
+  assert.deepEqual(session.tools,[]);
+  assert.deepEqual(session.availableTools,[]);
+  assert.equal((await session.onPermissionRequest({kind:"shell"})).kind,"reject");
+  assert.deepEqual(JSON.parse(calls.find(([kind])=>kind==="send")[1].prompt),context);
+});

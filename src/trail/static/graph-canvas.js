@@ -69,7 +69,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       }
       const available = Math.max(24, gap - 22);
       group.append(svg("path", {d, class: "edge-hit"}, doc), svg("path", {d, class: "edge-path"}, doc));
-      const title = svg("title", {}, doc); title.textContent = description + (connection.conversion && offer ? ": " + offer.sourceLabel + " → " + offer.targetLabel + ". Select to edit or remove the converter." : ". Select to inspect this connection."); group.append(title);
+      const title = svg("title", {}, doc); title.textContent = description + (connection.conversion && offer ? ": " + offer.sourceLabel + " → " + offer.targetLabel + ". Select to edit or remove the converter." : ". Select to choose a converter or inspect this connection."); group.append(title);
       if (connection.conversion) {
         group.setAttribute("data-conversion", connection.conversion.kind);
         const dot = svg("g", {class: "conversion-node", "aria-hidden": "true"}, doc);
@@ -95,9 +95,9 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
           label.textContent = text.length > limit ? text.slice(0, limit - 1) + "…" : text; group.append(label);
         }
       }
-      group.addEventListener("click", event => {event.stopPropagation(); onSelect({edge: key});});
+      group.addEventListener("click", event => {event.stopPropagation(); onSelect({edge: key}); const base = stage.getBoundingClientRect(); onConversion(key, {clientX: base.left + midpoint.x, clientY: base.top + midpoint.y});});
       group.addEventListener("keydown", event => {
-        if (["Enter", " "].includes(event.key)) {event.preventDefault(); event.stopPropagation(); onSelect({edge: key}); if (connection.conversion) {const base = stage.getBoundingClientRect(); onConversion(key, {clientX: base.left + midpoint.x, clientY: base.top + midpoint.y});}}
+        if (["Enter", " "].includes(event.key)) {event.preventDefault(); event.stopPropagation(); onSelect({edge: key}); const base = stage.getBoundingClientRect(); onConversion(key, {clientX: base.left + midpoint.x, clientY: base.top + midpoint.y});}
         if (["Backspace", "Delete"].includes(event.key)) {event.preventDefault(); onDisconnect(key);}
       });
       edges.append(group);

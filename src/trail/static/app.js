@@ -1,4 +1,4 @@
-import {clone, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
+import {clone, draftConfiguration, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
@@ -6,6 +6,7 @@ import {button, download, element, fixedPath, icon, requestJson} from "./ui.js";
 import {createMotion} from "./motion.js";
 import {arrayItemsError} from "./value-schema.js";
 import {conversionExecution, conversionFields} from "./conversion-contract.js";
+import {createScienceSettings, defaultScienceSettings, scienceAdapter, preparationOffer, insertPreparation, validateScienceSettings} from "./science-settings.js";
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -16,11 +17,11 @@ export function createTrailApp(doc = document, browser = window) {
   const sessionPath = fixedPath(doc.body.dataset.sessionPath);
   const outputPath = fixedPath(doc.body.dataset.outputPath);
   const state = {
-    graph: emptyGraph(), positions: {}, outputPaths: [], selected: null, tools: [], adapters: [], types: [], baseTypes: [], view: "canvas",
+    graph: emptyGraph(), positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}, selected: null, tools: [], adapters: [], types: [], baseTypes: [], view: "canvas",
     revision: 0, ownerEpoch: 0, account: "", authenticated: !sessionPath, validation: null, local: null, validating: false,
     compiling: false, definition: null, definitionId: "", definitionDirty: false, files: [], runAttempt: null, submitting: false,
   };
-  const history = [], future = [], drafts = new Map();
+  const history = [], future = [], drafts = new Map(), scienceRunEditors = new Map();
   const validationRequest = latestRequest(), compilationRequest = latestRequest(), catalogueRequest = latestRequest(), sessionRequest = latestRequest();
   let validationTimer, sessionBusy = false, moveSnapshot = null, statusOwner = null, conversionPrompt = null;
   const status = (message = "", error = false, owner = null) => {statusOwner = owner; $("app-status").textContent = message; $("app-status").className = "app-status" + (error ? " error" : "");};
@@ -56,17 +57,21 @@ export function createTrailApp(doc = document, browser = window) {
     ...(outputPath ? {onOutput: viewOutput} : {}),
   });
 
-  function snapshot() {return {graph: clone(state.graph), positions: clone(state.positions), outputPaths: clone(state.outputPaths)};}
+  function snapshot() {return {graph: clone(state.graph), positions: clone(state.positions), outputPaths: clone(state.outputPaths), configuration: clone(state.configuration)};}
   function remember(value = snapshot()) {history.push(value); if (history.length > 40) history.shift(); future.length = 0;}
   function clearGenerated() {
     state.files = [];
     $("generated-result").hidden = true; $("generated-empty").hidden = false;
     $("generated-code").textContent = ""; $("generated-hash").textContent = "";
   }
-  function commit(next, {positions = state.positions, outputPaths = state.outputPaths, record = true} = {}) {
+  function commit(next, {positions = state.positions, outputPaths = state.outputPaths, configuration = state.configuration, record = true} = {}) {
     const incomplete = graphArrayError(next); if (incomplete) throw new Error(incomplete);
     closeConversionPrompt(false);
     if (record) remember();
+    const taskIds = new Set(next.tasks.map(task => task.id));
+    const retained = Object.fromEntries(["parameters", "inputs"].map(kind => [kind, Object.fromEntries(Object.entries(configuration?.[kind] || {}).filter(([id]) => taskIds.has(id)).map(([id, value]) => [id, kind === "inputs" ? Object.fromEntries(Object.entries(value).filter(([name]) => next.tasks.find(task => task.id === id).inputs.some(port => port.name === name))) : value]))]));
+    for (const task of next.tasks) if (!scienceAdapter(task) && !Object.hasOwn(retained.parameters, task.id)) retained.parameters[task.id] = {};
+    state.configuration = draftConfiguration(next, retained);
     state.graph = next; state.positions = positions; state.outputPaths = outputPaths.filter(from => next.tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output))); state.revision++;
     state.validation = null; state.compiling = false;
     validationRequest.invalidate(); compilationRequest.invalidate(); clearGenerated();
@@ -144,7 +149,10 @@ export function createTrailApp(doc = document, browser = window) {
   function openConversionPrompt(key, point) {
     closeConversionPrompt(false);
     const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index], result = edgeDiagnostics(index), offer = result?.offer;
-    if (!edge || !offer?.available && !edge.conversion) return;
+    if (!edge) return;
+    const preparation = preparationOffer(state.graph, edge, state.adapters);
+    if (preparation) {openPreparationPrompt(key, edge, point); return;}
+    if (!offer?.available && !edge.conversion) return;
     const editing = !!edge.conversion, panel = el("section", "conversion-prompt");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false"); panel.setAttribute("aria-labelledby", "conversion-prompt-title"); panel.setAttribute("aria-describedby", "conversion-prompt-description");
     const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", editing ? "Conversion" : "Add converter?"); title.id = "conversion-prompt-title";
@@ -199,10 +207,58 @@ export function createTrailApp(doc = document, browser = window) {
     panel.style.top = Math.max(12, Math.min(browser.innerHeight - height - 12, Number.parseFloat(panel.style.top))) + "px";
     (editing ? mode.disabled ? close : mode : add).focus({preventScroll: true});
   }
+  function openPreparationPrompt(key, edge, point) {
+    const panel = el("section", "conversion-prompt preparation-prompt");
+    panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false");
+    panel.setAttribute("aria-labelledby", "preparation-prompt-title");
+    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", "Prepare AstroPhot inputs"); title.id = "preparation-prompt-title";
+    const close = btn("", "close", "icon-button ghost"); close.setAttribute("aria-label", "Dismiss preparation choice"); close.addEventListener("click", () => closeConversionPrompt());
+    heading.append(title, close); panel.append(heading,
+      el("p", "", "Raw cutout files need variance, mask, PSF, and model arrays before fitting."),
+      el("p", "muted", "Add a visible preparation step, then choose provided calibration or explicitly estimated noise and a Gaussian PSF. The original connection stays incompatible until this step is added."));
+    const add = btn("Add preparation step", "plus", "primary"); add.dataset.preparationAction = "add";
+    add.addEventListener("click", () => {
+      try {
+        const prepared = insertPreparation(state.graph, edge, state.adapters), source = state.positions[prepared.sourceId] || {x: 48, y: 55}, target = state.positions[prepared.targetId] || {x: 738, y: 55};
+        const positions = {...state.positions, [prepared.task.id]: {x: source.x + 345, y: source.y}, [prepared.targetId]: {x: Math.max(target.x, source.x + 690), y: target.y}};
+        const configuration = clone(state.configuration); configuration.parameters[prepared.task.id] = defaultScienceSettings(prepared.task);
+        closeConversionPrompt(false); commit(prepared.graph, {positions, configuration}); select({task: prepared.task.id});
+        status(prepared.modelsConnected ? "Preparation step added. Choose its calibration and scene models." : "Preparation step added. The existing models input is preserved.");
+      } catch (error) {status(error.message, true);}
+    });
+    panel.append(add); panel.addEventListener("keydown", event => {if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); closeConversionPrompt();}});
+    const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180}, width = Math.max(0, Math.min(340, browser.innerWidth - 24));
+    panel.style.width = width + "px"; panel.style.left = Math.max(12, Math.min(browser.innerWidth - width - 12, anchor.clientX + 12)) + "px";
+    panel.style.top = Math.max(12, Math.min(browser.innerHeight - 300, anchor.clientY + 12)) + "px"; panel.style.maxHeight = Math.max(80, browser.innerHeight - 24) + "px";
+    conversionPrompt = {element: panel, key, to: edge.to, converter: false}; doc.body.append(panel); add.focus({preventScroll: true});
+  }
+  function scienceImageIds(task) {
+    const upstream = state.graph.connections.find(edge => edge.to.task === task.id && edge.to.input === "cube");
+    const source = state.graph.tasks.find(item => item.id === upstream?.from.task);
+    const images = state.configuration.parameters[source?.id]?.cutout?.images;
+    return images?.map(image => image.id).filter(Boolean) || Object.keys(state.configuration.parameters[task.id]?.calibration?.per_image || {});
+  }
+  function renameConfiguration(previous, next) {
+    const configuration = clone(state.configuration);
+    for (const kind of ["parameters", "inputs"]) if (Object.hasOwn(configuration[kind], previous)) {configuration[kind][next] = configuration[kind][previous]; if (next !== previous) delete configuration[kind][previous];}
+    return configuration;
+  }
   doc.addEventListener("pointerdown", event => {if (conversionPrompt && !conversionPrompt.element.contains(event.target)) closeConversionPrompt(false);});
   function currentValidation() {return state.validation || state.local || localValidation(state.graph, state.baseTypes);}
+  function scienceConfigurationError() {
+    for (const task of state.graph.tasks.filter(scienceAdapter)) {
+      try {
+        const settings = validateScienceSettings(task, state.configuration.parameters[task.id] || {});
+        if (task.adapter === "candiapl.astrophot.prepare.v1" && settings.calibration.mode === "provided") {
+          const expected = scienceImageIds(task), present = Object.keys(settings.calibration.per_image);
+          if (expected.length && (expected.length !== present.length || expected.some(id => !present.includes(id)))) throw new Error("Provide calibration for each currently connected science image.");
+        }
+      } catch (error) {return task.id + ": " + error.message;}
+    }
+    return "";
+  }
   function updateControls() {
-    const validation = currentValidation();
+    const validation = currentValidation(), settingsError = scienceConfigurationError();
     const badEdges = validation.connections?.filter(edge => edge.status === "incompatible" || !edge.status && !edge.compatible).length || 0;
     const decisions = validation.connections?.filter(edge => edge.status === "warning" && !edge.compatible).length || 0;
     const warnings = validation.connections?.filter(edge => edge.status === "warning" && edge.compatible).length || 0;
@@ -212,14 +268,15 @@ export function createTrailApp(doc = document, browser = window) {
     else if (badEdges) {label.textContent = `${badEdges} incompatible ${badEdges === 1 ? "link" : "links"}`; label.classList.add("invalid");}
     else if (decisions) {label.textContent = `${decisions} numeric ${decisions === 1 ? "decision" : "decisions"} needed`; label.classList.add("warning");}
     else if (state.validating) label.textContent = "Checking graph…";
+    else if (state.validation?.valid && state.validation?.runnable && settingsError) {label.textContent = "Needs tool settings"; label.classList.add("warning");}
     else if (state.validation?.valid && state.validation?.runnable) {label.textContent = warnings ? `Ready · ${warnings} numeric ${warnings === 1 ? "warning" : "warnings"}` : "Ready to run"; label.classList.add(warnings ? "warning" : "valid");}
     else if (state.validation?.valid) {label.textContent = warnings ? `Valid draft · ${warnings} numeric ${warnings === 1 ? "warning" : "warnings"}` : "Valid draft · runtime unavailable"; label.classList.add(warnings ? "warning" : "valid");}
     else label.textContent = validation.errors?.[0]?.message || "Graph needs attention";
-    label.title = [...(validation.errors || []), ...(validation.warnings || [])].map(error => error.message).filter(Boolean).join("\n");
+    label.title = [...(validation.errors || []), ...(validation.warnings || [])].map(error => error.message).concat(settingsError).filter(Boolean).join("\n");
     label.dataset.valid = String(!!state.validation?.valid); label.dataset.runnable = String(!!state.validation?.runnable);
     const canGenerate = !!apiPath && state.authenticated && !!state.validation?.valid && !graphArrayError(state.graph) && !state.validating && !state.compiling;
     for (const id of ["generate", "generate-from-wrappers"]) $(id).disabled = !canGenerate;
-    $("run-open").disabled = !canGenerate || !state.validation?.runnable || state.submitting;
+    $("run-open").disabled = !canGenerate || !state.validation?.runnable || state.submitting || !!settingsError;
     $("undo").disabled = !history.length; $("redo").disabled = !future.length; $("arrange").disabled = !state.graph.tasks.length;
     $("generate-task").disabled = !state.definition || !!definitionError() || !apiPath || !state.authenticated || state.compiling;
     $("export-draft").disabled = !!graphArrayError(state.graph);
@@ -366,27 +423,6 @@ export function createTrailApp(doc = document, browser = window) {
     if (result?.status === "warning" && result.compatible) panel.append(el("p", "connection-warning", "Values pass unchanged at your own risk."));
     return panel;
   }
-  function conversionControls(edge, result) {
-    const panel = el("div", "connection-converter"), offer = result?.offer;
-    if (!edge.conversion && !offer?.available) return panel;
-    panel.append(el("h3", "", edge.conversion ? "Data converter" : "Type conversion"));
-    if (offer) {
-      const types = el("div", "conversion-types"); types.append(el("span", "", offer.sourceLabel), icon("arrow-right", doc), el("span", "", offer.targetLabel)); panel.append(types);
-    }
-    if (edge.conversion) {
-      panel.append(el("p", "muted", conversionExecution(edge.conversion) === "per-slice" ? "Separate step per slice" : "In receiving wrapper"));
-      const actions = el("div", "conversion-prompt-actions"), edit = btn("Edit", "sliders", "ghost"), remove = btn("Remove", "trash", "ghost");
-      edit.dataset.conversionAction = "edit"; remove.dataset.conversionAction = "remove";
-      edit.addEventListener("click", () => openConversionPrompt(edgeKey(edge)));
-      remove.addEventListener("click", () => removeConversion(edgeKey(edge)));
-      actions.append(edit, remove); panel.append(actions);
-    }
-    if (offer?.available && (!edge.conversion || result?.status === "incompatible")) {
-      const add = btn(edge.conversion ? "Update converter" : "Add converter", "plus"); add.dataset.conversionAction = "offer";
-      add.addEventListener("click", () => openConversionPrompt(edgeKey(edge))); panel.append(add);
-    }
-    return panel;
-  }
   function refreshInspectorValidation() {
     const inspector = $("inspector");
     // Only the diagnostics changed. Keep the user's uncommitted path/type
@@ -396,7 +432,7 @@ export function createTrailApp(doc = document, browser = window) {
         const index = state.graph.connections.findIndex(edge => edgeKey(edge) === state.selected.edge);
         const result = edgeDiagnostics(index), edge = state.graph.connections[index];
         inspector.querySelector(".connection-feedback")?.replaceWith(connectionFeedback(result));
-        if (edge) inspector.querySelector(".connection-converter")?.replaceWith(conversionControls(edge, result));
+        if (edge) inspector.dataset.connectionKey = edgeKey(edge);
       }
       return;
     }
@@ -410,7 +446,8 @@ export function createTrailApp(doc = document, browser = window) {
       root.append(el("h2", "", "Connection"));
       const details = el("div", "connection-details"); details.append(el("span", "", outputLabel(edge.from)), icon("arrow-right", doc), el("span", "", `${edge.to.task}.${edge.to.input}`)); root.append(details);
       const result = edgeDiagnostics(index);
-      root.append(connectionFeedback(result), conversionControls(edge, result));
+      root.append(connectionFeedback(result));
+      if (edge.conversion || result?.offer?.available || preparationOffer(state.graph, edge, state.adapters)) root.append(el("p", "muted", "Select the line or conversion dot to change this connection."));
       root.append(pathEditor(edge.from, {edgeIndex: index}));
       const disconnect = btn("Disconnect", "trash", "danger"); disconnect.addEventListener("click", () => commit({...state.graph, connections: state.graph.connections.filter((edge, position) => position !== index)})); root.append(disconnect);
       return;
@@ -432,11 +469,15 @@ export function createTrailApp(doc = document, browser = window) {
     name.addEventListener("change", () => {
       try {
         const next = renameTask(state.graph, task.id, name.value.trim()), positions = {...state.positions, [name.value.trim()]: state.positions[task.id]};
-        delete positions[task.id]; state.selected = {task: name.value.trim()}; drafts.delete(task.id); const outputPaths = state.outputPaths.map(from => from.task === task.id ? {...from, task: name.value.trim()} : from); commit(next, {positions, outputPaths}); status("");
+        delete positions[task.id]; state.selected = {task: name.value.trim()}; drafts.delete(task.id); const outputPaths = state.outputPaths.map(from => from.task === task.id ? {...from, task: name.value.trim()} : from); commit(next, {positions, outputPaths, configuration: renameConfiguration(task.id, name.value.trim())}); status("");
       } catch (error) {name.value = task.id; status(error.message, true);}
     });
     nameLabel.append(name); root.append(nameLabel, el("p", "inspector-adapter", task.adapter === "unbound" ? "Runtime adapter not installed" : task.adapter));
     if (task.description) root.append(el("p", "inspector-description", task.description));
+    if (scienceAdapter(task)) {
+      const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task), onSave: value => {const configuration = clone(state.configuration); configuration.parameters[task.id] = value; commit(state.graph, {configuration}); status("Tool settings saved with this pipeline draft.");}});
+      root.append(editor.element);
+    }
     if (task.inputs.length) {const title = el("h3", "port-heading"); title.append(icon("input", doc), el("span", "", "Inputs")); root.append(title); for (const port of task.inputs) root.append(bindingSelect(task, port));}
     else root.append(el("p", "inspector-description", "Source tool · no upstream inputs"));
     if (task.outputs.length) {
@@ -497,7 +538,7 @@ export function createTrailApp(doc = document, browser = window) {
       const positions = {...state.positions}; if (previous !== task.id) {positions[task.id] = positions[previous]; delete positions[previous];}
       drafts.delete(previous); drafts.delete(task.id); state.definitionId = task.id; state.selected = {task: task.id};
       const outputPaths = state.outputPaths.map(from => from.task === previous ? {...from, task: task.id} : from);
-      commit(next, {positions, outputPaths}); loadDefinition(task.id); inline("definition-status", "Applied to canvas."); return true;
+      commit(next, {positions, outputPaths, configuration: renameConfiguration(previous, task.id)}); loadDefinition(task.id); inline("definition-status", "Applied to canvas."); return true;
     } catch (error) {inline("definition-status", error.message, true); return false;}
   }
   function setGenerated(result) {
@@ -538,12 +579,14 @@ export function createTrailApp(doc = document, browser = window) {
     } else if (port.cardinality === "many" || ["object", "array", "table", "any", "json", "argv"].includes(port.type)) {control = el("textarea"); control.rows = 3; control.placeholder = port.type === "array" || port.type === "argv" || port.cardinality === "many" ? "[]" : "{}";}
     else {control = el("input"); control.type = ["integer", "number"].includes(port.type) ? "number" : "text"; control.step = port.type === "integer" ? "1" : "any";}
     control.dataset.task = binding.task; control.dataset.port = binding.input; control.maxLength = 65536; control.setAttribute("aria-label", `${binding.task}.${binding.input}`);
+    const saved = state.configuration.inputs[binding.task]?.[binding.input] ?? port.defaultValue;
+    if (saved !== undefined) control.value = typeof saved === "string" ? saved : JSON.stringify(saved);
     label.append(control); return label;
   }
   function openRun() {
     if (!state.validation?.runnable || state.validating || state.submitting) return;
     $("run-name").value = state.graph.id; $("run-mode").value = "single"; $("run-item-id").value = "item-1"; $("run-bulk-json").value = ""; runMode();
-    $("run-inputs").replaceChildren(); $("run-parameters").replaceChildren();
+    $("run-inputs").replaceChildren(); $("run-parameters").replaceChildren(); scienceRunEditors.clear();
     if (state.graph.externalInputs.length) {
       $("run-inputs").append(el("h3", "", "Run inputs")); const fields = el("div", "run-input-grid");
       for (const binding of state.graph.externalInputs) {
@@ -555,8 +598,12 @@ export function createTrailApp(doc = document, browser = window) {
     $("run-parameters").append(el("h3", "", "Tool settings"));
     for (const task of state.graph.tasks) {
       const details = el("details", "run-settings"); details.open = true; details.append(el("summary", "", task.id));
+      if (scienceAdapter(task)) {
+        const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task)});
+        scienceRunEditors.set(task.id, editor); details.append(editor.element); $("run-parameters").append(details); continue;
+      }
       const label = el("label", "", "Settings (JSON)");
-      const input = el("textarea"); input.rows = 3; input.maxLength = 65536; input.dataset.task = task.id; input.placeholder = "{}"; input.setAttribute("aria-label", `${task.id} settings`); label.append(input);
+      const input = el("textarea"); input.rows = 3; input.maxLength = 65536; input.dataset.task = task.id; input.placeholder = "{}"; input.value = JSON.stringify(state.configuration.parameters[task.id] || {}, null, 2); input.setAttribute("aria-label", `${task.id} settings`); label.append(input);
       if (["candiapl.cutout.v1", "astrophot.joint.v1"].includes(task.adapter)) label.append(el("small", "", "Supply target, cutout, and astrophot settings from your SILKEN setup."));
       else label.append(el("small", "", "Enter {} when no settings are needed."));
       details.append(label); $("run-parameters").append(details);
@@ -567,6 +614,7 @@ export function createTrailApp(doc = document, browser = window) {
   function runMode() {const bulk = $("run-mode").value === "bulk"; $("run-single").hidden = bulk; $("run-bulk").hidden = !bulk; $("run-item-id").required = !bulk;}
   function singleSlice() {
     const parameters = {}, inputs = {};
+    for (const [taskId, editor] of scienceRunEditors) parameters[taskId] = editor.read();
     for (const control of $("run-parameters").querySelectorAll("textarea[data-task]")) {
       let value;
       try {value = JSON.parse(control.value);} catch {throw new Error(`${control.dataset.task}: enter JSON settings, or {} if none are needed.`);}
@@ -587,13 +635,15 @@ export function createTrailApp(doc = document, browser = window) {
       const raw = $("run-mode").value === "bulk" ? JSON.parse($("run-bulk-json").value) : [singleSlice()];
       const slices = validateSlices(state.graph, raw);
       for (const slice of slices) for (const task of state.graph.tasks) {
-        if (["candiapl.cutout.v1", "astrophot.joint.v1"].includes(task.adapter)) {
+        if (scienceAdapter(task)) validateScienceSettings(task, slice.parameters[task.id] || {});
+        if (task.adapter === "astrophot.joint.v1") {
           const settings = slice.parameters[task.id] || {};
           if (["target", "cutout", "astrophot"].some(key => !settings[key] || typeof settings[key] !== "object" || Array.isArray(settings[key]))) throw new Error(`${task.id} needs target, cutout, and astrophot settings.`);
         }
       }
       const name = $("run-name").value.trim(); if (!name) throw new Error("Give this run a name.");
       body = {schemaVersion: 1, pipeline: clone(state.graph), name, slices};
+      if ($("run-mode").value === "single") state.configuration = draftConfiguration(state.graph, {parameters: slices[0].parameters, inputs: slices[0].inputs});
       if (new TextEncoder().encode(JSON.stringify(body)).byteLength > 1_048_576) throw new Error("Split this submission into smaller runs (maximum 1 MiB).");
     } catch (error) {inline("run-status", error instanceof SyntaxError ? "Check the run items JSON." : error.message, true); return;}
     const startingOwner = state.ownerEpoch, submittedRevision = state.revision;
@@ -692,8 +742,8 @@ export function createTrailApp(doc = document, browser = window) {
   }
   $("tool-search").addEventListener("input", renderPalette);
   $("pipeline-id").addEventListener("change", () => commit({...state.graph, id: $("pipeline-id").value.trim()}));
-  $("undo").addEventListener("click", () => {if (!history.length) return; future.push(snapshot()); const previous = history.pop(); commit(previous.graph, {positions: previous.positions, outputPaths: previous.outputPaths, record: false});});
-  $("redo").addEventListener("click", () => {if (!future.length) return; history.push(snapshot()); const next = future.pop(); commit(next.graph, {positions: next.positions, outputPaths: next.outputPaths, record: false});});
+  $("undo").addEventListener("click", () => {if (!history.length) return; future.push(snapshot()); const previous = history.pop(); commit(previous.graph, {positions: previous.positions, outputPaths: previous.outputPaths, configuration: previous.configuration, record: false});});
+  $("redo").addEventListener("click", () => {if (!future.length) return; history.push(snapshot()); const next = future.pop(); commit(next.graph, {positions: next.positions, outputPaths: next.outputPaths, configuration: next.configuration, record: false});});
   $("arrange").addEventListener("click", () => {
     const levels = new Map(state.graph.tasks.map(task => [task.id, 0]));
     for (let pass = 0; pass < state.graph.tasks.length; pass++) for (const edge of state.graph.connections) levels.set(edge.to.task, Math.min(state.graph.tasks.length - 1, Math.max(levels.get(edge.to.task) || 0, (levels.get(edge.from.task) || 0) + 1)));
@@ -702,14 +752,14 @@ export function createTrailApp(doc = document, browser = window) {
     commit(state.graph, {positions});
   });
   $("import-draft").addEventListener("click", () => $("draft-file").click());
-  $("new-draft").addEventListener("click", () => {drafts.clear(); commit(emptyGraph(), {positions: {}, outputPaths: []}); status("New pipeline. Undo restores the previous draft.");});
+  $("new-draft").addEventListener("click", () => {drafts.clear(); commit(emptyGraph(), {positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}}); status("New pipeline. Undo restores the previous draft.");});
   $("draft-file").addEventListener("change", async () => {
     const file = $("draft-file").files?.[0], owner = state.ownerEpoch; if (!file) return;
-    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const imported = importDraft(JSON.parse(await file.text())); if (owner !== state.ownerEpoch) return; drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths}); status("Pipeline draft opened.");}
+    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const imported = importDraft(JSON.parse(await file.text())); if (owner !== state.ownerEpoch) return; drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths, configuration: imported.configuration || {parameters: {}, inputs: {}}}); status("Pipeline draft opened.");}
     catch (error) {if (owner === state.ownerEpoch) status(error instanceof SyntaxError ? "Choose a valid pipeline JSON file." : error.message, true);}
     finally {$("draft-file").value = "";}
   });
-  $("export-draft").addEventListener("click", () => {try {download((state.graph.id || "pipeline") + ".json", JSON.stringify({...graphRequest(state.graph), layout: {nodes: state.positions, outputPaths: state.outputPaths}}, null, 2) + "\n", "application/json");} catch (error) {status(error.message, true);}});
+  $("export-draft").addEventListener("click", () => {try {download((state.graph.id || "pipeline") + ".json", JSON.stringify({...graphRequest(state.graph), layout: {nodes: state.positions, outputPaths: state.outputPaths}, configuration: state.configuration}, null, 2) + "\n", "application/json");} catch (error) {status(error.message, true);}});
   $("generate").addEventListener("click", () => generate()); $("generate-from-wrappers").addEventListener("click", () => generate()); $("generate-task").addEventListener("click", () => generate(true));
   $("back-to-canvas").addEventListener("click", () => switchView("canvas")); $("wrapper-tool").addEventListener("change", () => loadDefinition($("wrapper-tool").value));
   $("apply-definition").addEventListener("click", applyDefinition); $("definition-form").addEventListener("submit", event => {event.preventDefault(); applyDefinition();});

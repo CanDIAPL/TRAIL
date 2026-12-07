@@ -61,7 +61,7 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
         raise RuntimeError("SILKEN callback service is not configured")
     owner_headers = {"x-candiapl-subject": parameters["identity"]["subject"], "x-candiapl-issuer": parameters["identity"]["issuer"]}
     idempotency_key = hashlib.sha256((parameters["jobId"] + "/" + parameters["sliceId"] + "/" + key + "/" + adapter).encode()).hexdigest()
-    body = {"adapter": adapter, "target": parameters["target"], "cutout": parameters["cutout"], "astrophot": parameters["astrophot"], "inputs": inputs, "idempotencyKey": idempotency_key}
+    body = {"adapter": adapter, "target": parameters["target"], "cutout": parameters["cutout"], "astrophot": parameters.get("astrophot", {}), "inputs": inputs, "idempotencyKey": idempotency_key}
     last = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     step_id = last.get("id")
     if not step_id:

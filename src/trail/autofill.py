@@ -15,6 +15,9 @@ from pathlib import Path
 
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_provider import ProviderResult
+from .autofill_publication import (PUBLICATION_PROMPT_VERSION, publication_configuration,
+                                   publication_context, publication_identity, validate_publication)
+from .autofill_documents import DocumentError, collect_publication_context
 from .metadata import IDENTIFIER, RESERVED, ValidationError, json_data, variable
 from .type_catalog import public_types
 from .value_schema import ArrayItemsRequired, SchemaError
@@ -56,7 +59,7 @@ def numbered_source_files(files: list[dict]) -> list[dict]:
         # split("\n") matches validate_suggestion's original line-count rule,
         # including blank lines and a final empty line after a trailing LF.
         lines = item["content"].split("\n")
-        result.append({**{key: value for key, value in item.items() if key != "content"},
+        result.append({**{key: value for key, value in item.items() if key != "content" and not key.startswith("_")},
                        "lineNumbering": "original-1-based-prefix-before-first-pipe",
                        "lineCount": len(lines),
                        "numberedContent": "\n".join(f"{index}|{line}" for index, line in enumerate(lines, 1))})
@@ -161,9 +164,10 @@ class SuggestionCache:
 
 
 class AutofillService:
-    def __init__(self, root: Path, provider, *, source_reader=None, max_pending=8, max_parallel=2):
+    def __init__(self, root: Path, provider, *, source_reader=None, document_reader=None, max_pending=8, max_parallel=2):
         self.provider = provider
         self.source_reader = source_reader or GitHubSourceReader()
+        self.document_reader = document_reader
         self.cache = SuggestionCache(root)
         self._pending = {}
         self._max_pending = max_pending
@@ -172,7 +176,8 @@ class AutofillService:
         self._authorizations = set()
 
     def status(self):
-        return {"schemaVersion": 1, **self.provider.status(), "reviewRequired": True, "inferenceContract": PROMPT_VERSION, "cacheScope": "owner/repository-id/repository/visibility/immutable-commit/subdirectory/schema/prompt/provider", "sourceMode": "bounded-static-read", "executionAllowed": False}
+        return {"schemaVersion": 1, **self.provider.status(), "reviewRequired": True, "inferenceContract": PROMPT_VERSION, "cacheScope": "owner/repository-id/repository/visibility/immutable-commit/subdirectory/schema/prompt/provider", "sourceMode": "bounded-static-read", "executionAllowed": False,
+                "publicationInferenceContract": PUBLICATION_PROMPT_VERSION, "supportedModes": ["ports", "publication"]}
 
     async def availability(self):
         check = getattr(self.provider, "availability", None)
@@ -182,14 +187,20 @@ class AutofillService:
 
     async def analyze(self, owner: str, request: dict, bound_repository: str | None, *, source_access=None):
         revision = source_revision(request, bound_repository)
+        publication = publication_configuration(request)
+        prompt_version = PUBLICATION_PROMPT_VERSION if publication else PROMPT_VERSION
         reader = self.source_reader.for_access(source_access)
         authorization = await self._authorize(reader, revision)
         config = self.provider.cache_identity()
-        identity = {"owner": owner, **revision.public(), **authorization.cache_identity(), "prompt": PROMPT_VERSION, "schemaVersion": 1, "provider": config}
+        identity = {"owner": owner, **revision.public(), **authorization.cache_identity(), "prompt": prompt_version, "schemaVersion": 1, "provider": config}
+        if publication:
+            identity["catalogue"] = publication_identity(publication)
         key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         cached = self.cache.get(owner, key)
+        if cached is not None and publication and time.time() - cached.get("_publicationObservedAt", 0) > 3600:
+            cached = None
         if cached is not None:
-            return {**cached, "cached": True}
+            return await self._result(cached, reader, revision, authorization, cached=True) if publication else {**cached, "cached": True}
         task = self._pending.get(key)
         shared = task is not None
         if task is None:
@@ -197,7 +208,7 @@ class AutofillService:
                 raise AutofillError("provider_unavailable", "The configured Copilot model and effort are unavailable")
             if len(self._pending) >= self._max_pending:
                 raise AutofillError("autofill_busy", "Autofill is busy; retry shortly", 429)
-            task = asyncio.create_task(self._generate(owner, key, revision, config, reader, authorization))
+            task = asyncio.create_task(self._generate(owner, key, revision, config, reader, authorization, publication))
             self._pending[key] = task
             def finished(done):
                 if self._pending.get(key) is done:
@@ -210,7 +221,7 @@ class AutofillService:
         current = await self._authorize(reader, revision)
         if current.cache_identity() != authorization.cache_identity():
             raise AutofillError("repository_not_authorized", "Repository access changed during analysis; try again", 403)
-        return {**copy.deepcopy(result), "cached": shared}
+        return await self._result(result, reader, revision, current, cached=shared) if publication else {**copy.deepcopy(result), "cached": shared}
 
     async def _authorize(self, reader, revision):
         if len(self._authorizations) >= self._max_pending:
@@ -233,16 +244,64 @@ class AutofillService:
         task.add_done_callback(finished)
         return await asyncio.shield(task)
 
-    async def _generate(self, owner, key, revision, config, reader, authorization):
+    async def _result(self, result, reader, revision, authorization, *, cached):
+        value = copy.deepcopy(result)
+        candidate = value.pop("_logoCandidate", None)
+        value.pop("_publicationObservedAt", None)
+        if candidate:
+            if len(self._authorizations) >= self._max_pending:
+                value["warnings"].append("Logo import was busy; a permitted icon remains available for review.")
+            else:
+                async def read():
+                    async with self._bounded_slot(self._authorization_slots):
+                        return await asyncio.to_thread(reader.read_logo, candidate, revision, authorization)
+                task = asyncio.create_task(read())
+                self._authorizations.add(task)
+                def finished(done):
+                    self._authorizations.discard(done)
+                    if not done.cancelled():
+                        done.exception()
+                task.add_done_callback(finished)
+                try:
+                    value["logoAsset"] = await asyncio.shield(task)
+                except (AutofillError, DocumentError, OSError, ValueError, TypeError, KeyError):
+                    value["warnings"].append("The inspected logo could not be fetched safely as PNG, JPEG or WebP; review the permitted icon instead.")
+        value["cached"] = cached
+        return value
+
+    async def _generate(self, owner, key, revision, config, reader, authorization, publication=None):
         async with self._bounded_slot():
-            source = await asyncio.to_thread(reader.read, revision, authorization)
-            context = {"schemaVersion": 1, "promptVersion": PROMPT_VERSION, "revision": revision.public(), "types": public_types(), "files": numbered_source_files(source["files"]),
+            if publication:
+                source = await asyncio.to_thread(reader.read, revision, authorization, publication=True)
+                source = await asyncio.to_thread(collect_publication_context, source, revision, reader=self.document_reader)
+            else:
+                source = await asyncio.to_thread(reader.read, revision, authorization)
+            prompt_version = PUBLICATION_PROMPT_VERSION if publication else PROMPT_VERSION
+            context = {"schemaVersion": 1, "promptVersion": prompt_version, "revision": revision.public(), "types": public_types(), "files": numbered_source_files(source["files"]),
                        "portNames": {"pattern": IDENTIFIER.pattern, "reserved": sorted(RESERVED | set(keyword.kwlist))}}
+            if publication:
+                context.update(mode="publication", publication=publication_context(publication),
+                    brandingCandidates=[{key: item[key] for key in ("id", "sourceUrl", "sourcePath", "description")}
+                                        for item in source.get("_brandingCandidates", [])])
             try:
                 raw = await self.provider.suggest(context)
                 observation = raw.observation if isinstance(raw, ProviderResult) else {}
                 raw = raw.suggestion if isinstance(raw, ProviderResult) else raw
-                suggestion = validate_suggestion(raw, source)
+                if publication:
+                    json_data(raw, max_bytes=131072)
+                    if not isinstance(raw, dict) or set(raw) != {"inputs", "outputs", "invocation", "evidence", "warnings",
+                                                               "publication", "publicationEvidence", "logoCandidate", "missingFields"}:
+                        raise SuggestionValidationError("publication_response_shape", "$", "Autofill returned an unsupported publication shape")
+                    suggestion = validate_suggestion({key: raw[key] for key in ("inputs", "outputs", "invocation", "evidence", "warnings")}, source)
+                    metadata, citations, warnings, missing, logo = validate_publication(raw, source, publication)
+                    source_urls = {item["path"]: item.get("sourceUrl") for item in source["files"]}
+                    for item in suggestion["evidence"]:
+                        if source_urls.get(item["path"]):
+                            item["source"] = source_urls[item["path"]]
+                    suggestion["evidence"].extend(citations)
+                    suggestion["warnings"].extend(warnings + source.get("_publicationWarnings", []))
+                else:
+                    suggestion = validate_suggestion(raw, source)
             except ValidationError as exc:
                 diagnostic = exc.diagnostic if isinstance(exc, SuggestionValidationError) else {"stage": "validation", "category": "invalid_contract", "location": "$"}
                 error = AutofillError("suggestion_invalid", f"Copilot returned an invalid suggestion ({diagnostic['category']} at {diagnostic['location']}); review this field's contract", 502)
@@ -255,7 +314,18 @@ class AutofillService:
                 raise AutofillError("provider_failed", "Copilot could not complete this analysis", 502) from None
             if source["truncated"]:
                 suggestion["warnings"].append("Analysis used a bounded subset of source files; review uncovered entry points manually.")
-            result = {"schemaVersion": 1, "reviewRequired": True, "inferenceContract": PROMPT_VERSION, "source": {key: value for key, value in source.items() if key != "files"}, "provider": {**config, **observation}, "suggestion": {key: suggestion[key] for key in ("inputs", "outputs", "invocation")}, "evidence": suggestion["evidence"], "warnings": suggestion["warnings"]}
+            result = {"schemaVersion": 1, "reviewRequired": True, "inferenceContract": prompt_version,
+                      "source": {key: value for key, value in source.items() if key != "files" and not key.startswith("_")},
+                      "provider": {**config, **observation}, "suggestion": {key: suggestion[key] for key in ("inputs", "outputs", "invocation")},
+                      "evidence": suggestion["evidence"], "warnings": suggestion["warnings"][:32]}
+            if publication:
+                result["suggestion"].update(metadata)
+                result["missingFields"] = list(dict.fromkeys([*missing, *(key for key in ("inputs", "outputs") if not suggestion[key])]))
+                result["_publicationObservedAt"] = time.time()
+                if logo:
+                    result["_logoCandidate"] = logo
+            # Cache only metadata/candidate provenance; image bytes are fetched
+            # separately under current source authorization on every response.
             self.cache.put(owner, key, result)
             return result
 

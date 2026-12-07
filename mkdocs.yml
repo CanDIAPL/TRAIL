@@ -46,6 +46,7 @@ nav:
       - Nested output wiring: nested-output-wiring.md
       - Array data types: array-contracts.md
       - Type conversions: type-conversions.md
+      - Cutout to AstroPhot: science-preparation.md
       - Auto-fill and output handoffs: editor-autofill.md
   - Deployment and security: deployment.md
   - License: license.md

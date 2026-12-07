@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 
 from .metadata import ValidationError, json_data
 from .security import NoRedirect
+from .autofill_publication import publication_configuration
 
 
 class AutofillError(Exception):
@@ -28,6 +29,7 @@ class AutofillError(Exception):
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 SOURCE_SUFFIXES = {".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".r", ".jl", ".m", ".pro", ".java", ".kt", ".scala", ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php", ".pl", ".f", ".f90", ".f95", ".f03", ".f08", ".sh", ".bash", ".ps1", ".md", ".rst", ".toml"}
+PUBLICATION_NAMES = {"license", "licence", "copying", "authors", "citation.cff", "dockerfile", "setup.cfg", ".readthedocs.yaml", ".readthedocs.yml", "mkdocs.yml", "mkdocs.yaml"}
 MANIFEST_NAMES = {"package.json", "pyproject.toml", "cargo.toml", "go.mod", "composer.json", "cmakelists.txt", "makefile", "trail-tool.json"}
 EXCLUDED_PARTS = {".git", ".svn", ".hg", ".ssh", ".aws", ".azure", ".config", "node_modules", "vendor", "venv", ".venv", "__pycache__", "dist", "build", "data", "datasets", "fixtures"}
 SECRET_NAME = re.compile(r"(^\.env($|[.\-_]))|(^|[._-])(secret|secrets|credential|credentials|token|tokens|password|passwords)([._-]|$)", re.I)
@@ -71,6 +73,7 @@ class SourceAuthorization:
     tree: str
     deadline: float
     reader_identity: object = field(repr=False, compare=False)
+    metadata: dict = field(default_factory=dict, repr=False, compare=False)
 
     def cache_identity(self):
         return {"repositoryId": self.repository_id, "private": self.private}
@@ -94,9 +97,10 @@ def source_errors():
 
 
 def source_revision(value, bound_repository: str | None) -> SourceRevision:
-    json_data(value, max_bytes=4096)
-    if not isinstance(value, dict) or value.get("schemaVersion") != 1 or set(value) - {"schemaVersion", "repository", "commit", "subdirectory"}:
+    json_data(value, max_bytes=32768)
+    if not isinstance(value, dict) or value.get("schemaVersion") != 1 or set(value) - {"schemaVersion", "repository", "commit", "subdirectory", "mode", "catalogue"}:
         raise ValidationError("Autofill requires schemaVersion, repository, and an immutable commit")
+    publication_configuration(value)
     repository, commit, directory = value.get("repository"), value.get("commit"), value.get("subdirectory", "")
     if not isinstance(repository, str) or not REPOSITORY.fullmatch(repository) or repository.split("/")[1] in {".", ".."}:
         raise ValidationError("repository must be a GitHub owner/repository name")
@@ -167,7 +171,15 @@ class GitHubSourceReader:
                     or not isinstance(commit.get("tree"), dict)
                     or not COMMIT.fullmatch(str(commit["tree"].get("sha", "")))):
                 raise AutofillError("revision_mismatch", "Repository did not return the requested immutable revision", 422)
-            return SourceAuthorization(revision, repository_id, repository["private"], commit["tree"]["sha"], deadline, self._identity)
+            metadata = {key: repository[key] for key in ("name", "full_name", "description", "homepage", "language", "default_branch")
+                        if isinstance(repository.get(key), str) and len(repository[key]) <= 2048}
+            metadata.update(private=repository["private"], archived=repository.get("archived") is True)
+            if isinstance(repository.get("topics"), list):
+                metadata["topics"] = [item for item in repository["topics"][:32] if isinstance(item, str) and len(item) <= 80]
+            if isinstance(repository.get("license"), dict):
+                metadata["license"] = {key: repository["license"][key] for key in ("spdx_id", "name", "url")
+                                       if isinstance(repository["license"].get(key), str) and len(repository["license"][key]) <= 256}
+            return SourceAuthorization(revision, repository_id, repository["private"], commit["tree"]["sha"], deadline, self._identity, metadata)
 
     def _json(self, path: str, token: str, deadline: float):
         remaining = deadline - time.monotonic()
@@ -196,7 +208,7 @@ class GitHubSourceReader:
         return json.loads(payload)
 
     @staticmethod
-    def _eligible(path: str, prefix: str) -> bool:
+    def _eligible(path: str, prefix: str, publication: bool = False) -> bool:
         parts = PurePosixPath(path).parts
         if not parts or path.startswith("/") or "\\" in path or any(part in {".", ".."} or part.lower() in EXCLUDED_PARTS or SECRET_NAME.search(part) for part in parts):
             return False
@@ -205,7 +217,7 @@ class GitHubSourceReader:
         name = parts[-1].lower()
         if name.endswith((".pem", ".key", ".p12", ".pfx", ".lock")):
             return False
-        return name in MANIFEST_NAMES or PurePosixPath(name).suffix in SOURCE_SUFFIXES
+        return name in MANIFEST_NAMES or PurePosixPath(name).suffix in SOURCE_SUFFIXES or publication and name in PUBLICATION_NAMES
 
     @staticmethod
     def _priority(item):
@@ -213,13 +225,16 @@ class GitHubSourceReader:
         priority = 0 if name in MANIFEST_NAMES or name.startswith("readme") else 1 if any(part in name for part in ("cli", "main", "command", "argument", "input", "output")) else 2
         return priority, item["path"].count("/"), item["path"]
 
-    def read(self, revision: SourceRevision, authorization: SourceAuthorization | None = None) -> dict:
+    def read(self, revision: SourceRevision, authorization: SourceAuthorization | None = None, *, publication: bool = False) -> dict:
         authorization = authorization or self.authorize(revision)
         if authorization.reader_identity is not self._identity or authorization.revision != revision:
             raise AutofillError("repository_not_authorized", "Repository authorization does not match this request", 403)
         deadline = authorization.deadline
         base = "/repos/" + revision.repository
         token = self._access.token if self._access else ""
+        max_files = 40 if publication else self.max_files
+        max_file_bytes = 65536 if publication else self.max_file_bytes
+        max_total_bytes = 327680 if publication else self.max_total_bytes
         with source_errors():
             tree = self._json(base + "/git/trees/" + authorization.tree + "?recursive=1", token, deadline)
             if not isinstance(tree, dict):
@@ -227,19 +242,19 @@ class GitHubSourceReader:
             entries = tree.get("tree")
             if tree.get("sha") != authorization.tree or not isinstance(entries, list):
                 raise AutofillError("source_invalid", "Repository returned invalid source metadata", 502)
-            supported = [item for item in entries if isinstance(item, dict) and item.get("type") == "blob" and item.get("mode") in {"100644", "100755"} and isinstance(item.get("path"), str) and self._eligible(item["path"], revision.subdirectory) and type(item.get("size")) is int and item["size"] >= 0 and COMMIT.fullmatch(str(item.get("sha", "")))]
-            eligible = [item for item in supported if item["size"] <= self.max_file_bytes]
-            eligible.sort(key=self._priority)
+            supported = [item for item in entries if isinstance(item, dict) and item.get("type") == "blob" and item.get("mode") in {"100644", "100755"} and isinstance(item.get("path"), str) and self._eligible(item["path"], revision.subdirectory, publication) and type(item.get("size")) is int and item["size"] >= 0 and COMMIT.fullmatch(str(item.get("sha", "")))]
+            eligible = [item for item in supported if item["size"] <= max_file_bytes]
+            eligible.sort(key=lambda item: (-1 if publication and PurePosixPath(item["path"]).name.lower() in PUBLICATION_NAMES else self._priority(item)[0], item["path"].count("/"), item["path"]))
             files, total, omitted = [], 0, len(supported) - len(eligible)
             for item in eligible:
-                if len(files) >= self.max_files or total + item["size"] > self.max_total_bytes:
+                if len(files) >= max_files or total + item["size"] > max_total_bytes:
                     omitted += 1
                     continue
                 blob = self._json(base + "/git/blobs/" + item["sha"], token, deadline)
                 if not isinstance(blob, dict) or blob.get("sha") != item["sha"] or blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
                     raise AutofillError("source_invalid", "Repository returned invalid source data", 502)
                 raw = base64.b64decode("".join(blob["content"].split()), validate=True)
-                if len(raw) != item["size"] or len(raw) > self.max_file_bytes or hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() != item["sha"]:
+                if len(raw) != item["size"] or len(raw) > max_file_bytes or hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() != item["sha"]:
                     raise AutofillError("source_integrity", "Repository source failed its immutable content check", 502)
                 try:
                     text = raw.decode("utf-8")
@@ -253,4 +268,56 @@ class GitHubSourceReader:
                 total += len(raw)
             if not files:
                 raise AutofillError("source_empty", "No supported bounded source files were found in this revision", 422)
-            return {**revision.public(), **authorization.cache_identity(), "files": files, "filesRead": len(files), "bytesRead": total, "truncated": bool(tree.get("truncated")) or omitted > 0, "coverage": "bounded static source selection", "eligibleFiles": len(supported), "omittedFiles": omitted}
+            result = {**revision.public(), **authorization.cache_identity(), "files": files, "filesRead": len(files), "bytesRead": total, "truncated": bool(tree.get("truncated")) or omitted > 0, "coverage": "bounded static source selection", "eligibleFiles": len(supported), "omittedFiles": omitted}
+            if publication:
+                metadata_path = ".candiapl-repository-metadata.json"
+                if any(item["path"] == metadata_path for item in files):
+                    raise AutofillError("source_invalid", "A generated context path conflicts with repository source", 422)
+                metadata = json.dumps(authorization.metadata, indent=2, sort_keys=True)
+                files.append({"path": metadata_path, "content": metadata, "sourceKind": "repository-metadata",
+                              "sourceUrl": "https://github.com/" + revision.repository,
+                              "sha256": hashlib.sha256(metadata.encode()).hexdigest()})
+                result["filesRead"] = len(files)
+                result["bytesRead"] += len(metadata.encode())
+                from .autofill_documents import BADGE_WORD, IMAGE_SUFFIXES, LOGO_WORD, MAX_LOGO_BYTES
+                images = []
+                for item in entries:
+                    if (not isinstance(item, dict) or item.get("type") != "blob" or item.get("mode") not in {"100644", "100755"}
+                            or not isinstance(item.get("path"), str) or type(item.get("size")) is not int
+                            or not 0 < item["size"] <= MAX_LOGO_BYTES or not COMMIT.fullmatch(str(item.get("sha", "")))):
+                        continue
+                    path = item["path"]
+                    parts = PurePosixPath(path).parts
+                    if (not parts or len(path) > 1024 or path.startswith("/") or "\\" in path or any(ord(c) < 32 for c in path)
+                            or any(part in {".", ".."} or part.lower() in EXCLUDED_PARTS or SECRET_NAME.search(part) for part in parts)
+                            or revision.subdirectory and not path.startswith(revision.subdirectory + "/")
+                            or PurePosixPath(path).suffix.lower() not in IMAGE_SUFFIXES or not LOGO_WORD.search(path)
+                            or BADGE_WORD.search(path)):
+                        continue
+                    encoded = urllib.parse.quote(path, safe="/")
+                    images.append({"kind": "repository", "repository": revision.repository, "commit": revision.commit,
+                                   "gitBlob": item["sha"], "bytes": item["size"], "sourcePath": path,
+                                   "sourceUrl": "https://github.com/" + revision.repository + "/blob/" + revision.commit + "/" + encoded,
+                                   "rawUrl": "https://raw.githubusercontent.com/" + revision.repository + "/" + revision.commit + "/" + encoded,
+                                   "description": "Repository branding asset: " + path})
+                result["_brandingCandidates"] = sorted(images, key=lambda item: (item["sourcePath"].count("/"), item["sourcePath"]))[:12]
+            return result
+
+    def read_logo(self, candidate: dict, revision: SourceRevision, authorization: SourceAuthorization):
+        from .autofill_documents import logo_asset, public_logo_asset, MAX_LOGO_BYTES
+        if candidate.get("kind") != "repository":
+            return public_logo_asset(candidate)
+        if (authorization.reader_identity is not self._identity or authorization.revision != revision
+                or candidate.get("repository") != revision.repository or candidate.get("commit") != revision.commit
+                or not COMMIT.fullmatch(str(candidate.get("gitBlob", ""))) or type(candidate.get("bytes")) is not int
+                or not 0 < candidate["bytes"] <= MAX_LOGO_BYTES):
+            raise AutofillError("repository_not_authorized", "Logo source does not match the authorized repository", 403)
+        token = self._access.token if self._access else ""
+        with source_errors():
+            blob = self._json("/repos/" + revision.repository + "/git/blobs/" + candidate["gitBlob"], token, authorization.deadline)
+            if not isinstance(blob, dict) or blob.get("sha") != candidate["gitBlob"] or blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
+                raise AutofillError("source_invalid", "Repository returned invalid logo data", 502)
+            raw = base64.b64decode("".join(blob["content"].split()), validate=True)
+            if len(raw) != candidate["bytes"] or hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() != candidate["gitBlob"]:
+                raise AutofillError("source_integrity", "Repository logo failed its immutable content check", 502)
+            return logo_asset(raw, candidate)

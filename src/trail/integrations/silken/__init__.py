@@ -6,6 +6,8 @@ from ...registry import Adapter, Integration, Preset, port
 from .adapters import cancel_step, run_astrophot, run_cutout
 from .preset import prepare
 from .schemas import FIT_SCHEMA
+from .preparation import ADAPTER_ID as PREPARATION_ID, run_preparation
+from .preparation_contract import PREPARATION_OUTPUTS
 from .conversions import convert_file, registered_conversion
 import copy
 
@@ -21,6 +23,10 @@ def register() -> Integration:
             Adapter("candiapl.file.convert.v1", registered_conversion, "Internal owner-bound image conversion lifecycle.",
                     (port("file", dtype="file"),), (port("convertedFile", dtype="file"),), cancel_step, hidden=True),
             Adapter("candiapl.cutout.v1", run_cutout, "Existing CanDIAPL cutout runner; one coordinate per quantum.", (), (port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),), cancel_step),
+            Adapter(PREPARATION_ID, run_preparation, "Prepare calibrated image, variance, mask, PSF, and model arrays for AstroPhot; no fit is launched.",
+                    (port("cube", dataset="cutout_cube", description="An owned, completed Cutout manifest."),),
+                    (*copy.deepcopy(PREPARATION_OUTPUTS), port("provenance", description="Actual measured or explicitly estimated calibration provenance.")),
+                    cancel_step, label="Prepare AstroPhot inputs"),
             Adapter("astrophot.joint.v1", run_astrophot, "Connor's pinned AstroPhot-tool joint image fitter.", (port("cube", dataset="cutout_cube", description="The matching cutout quantum's completed artifacts."),), ({**port("fit", dataset="astrophot_fit", description="Fit summary and typed paths to its existing FITS images and parameter CSV."), "nestedSchema": copy.deepcopy(FIT_SCHEMA)},), cancel_step, frozenset({"fit"})),
         ),
         presets=(Preset("astrophot", prepare),),

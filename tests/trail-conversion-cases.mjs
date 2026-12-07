@@ -206,7 +206,9 @@ test('pointer release immediately offers a converter, accepting draws a green co
     await runtime.timers();
     assert.deepEqual(lastPipeline(runtime).connections[0].conversion,{kind:'cast',version:1,rounding:'truncate'});
     assert.equal(runtime.doc.getElementById('generate').disabled,false);
-    runtime.doc.querySelector('[data-conversion-action="remove"]').click();runtime.paint();
+    runtime.doc.querySelector('.edge').click();
+    assert.equal(runtime.doc.querySelector('#inspector .connection-converter'), null);
+    runtime.doc.querySelector('.conversion-prompt [data-conversion-action="remove"]').click();runtime.paint();
     assert.equal(runtime.doc.querySelector('.conversion-node'),null);
     assert.equal(runtime.doc.querySelector('.edge').getAttribute('data-status'),'warning');
     runtime.doc.getElementById('undo').click();runtime.paint();
@@ -223,7 +225,7 @@ test('Escape does not acknowledge a numeric mismatch; keeping it explicitly stay
     await runtime.timers();
     assert.equal(lastPipeline(runtime).connections[0].allowNumericMismatch,undefined);
     assert.equal(runtime.doc.getElementById('generate').disabled,true);
-    runtime.doc.querySelector('[data-conversion-action="offer"]').click();
+    runtime.doc.querySelector('.edge').click();
     runtime.doc.querySelector('[data-conversion-action="keep"]').click();runtime.paint();
     assert.equal(runtime.doc.querySelector('.edge').getAttribute('data-status'),'warning');
     assert.match(runtime.doc.querySelector('.edge').getAttribute('aria-label'),/passed unchanged/);
@@ -246,7 +248,7 @@ test('declining a string converter remains red; a later explicit conversion turn
     assert.equal(runtime.doc.querySelector('.edge').getAttribute('data-status'),'incompatible');
     await runtime.timers();
     assert.equal(lastPipeline(runtime).connections[0].allowNumericMismatch,undefined);
-    runtime.doc.querySelector('[data-conversion-action="offer"]').click();
+    runtime.doc.querySelector('.edge').click();
     runtime.doc.querySelector('[data-conversion-action="add"]').click();runtime.paint();
     assert.equal(runtime.doc.querySelector('.edge').getAttribute('data-status'),'compatible');
     assert.doesNotMatch(runtime.doc.querySelector('#inspector').textContent,/checked at run|pending/i);
@@ -412,4 +414,23 @@ test('FITS conversion prompts default per slice, and reverse conversion offers a
       assert.equal(lastPipeline(runtime).connections[0].conversion.execution,'inline');
     }finally{runtime.restore();}
   }
+});
+
+test('an existing unconverted edge opens its converter directly by pointer and keyboard', async () => {
+  const runtime = await start(scalar('number'), scalar('integer'));
+  try {
+    wire(runtime);
+    runtime.doc.querySelector('.conversion-prompt').dispatch('keydown', {key:'Escape'});
+    assert.equal(runtime.doc.querySelector('.conversion-prompt'), null);
+    runtime.doc.querySelector('.edge').click();
+    assert.ok(runtime.doc.querySelector('.conversion-prompt [data-conversion-action="add"]'));
+    assert.equal(runtime.doc.querySelector('#inspector .connection-converter'), null);
+    runtime.doc.querySelector('.conversion-prompt').dispatch('keydown', {key:'Escape'});
+    runtime.doc.querySelector('.edge').dispatch('keydown', {key:'Enter'});
+    runtime.doc.querySelector('.conversion-prompt [data-conversion-action="add"]').click();
+    runtime.paint();
+    assert.ok(runtime.doc.querySelector('.conversion-node'));
+    runtime.doc.querySelector('.edge').dispatch('keydown', {key:' '});
+    assert.ok(runtime.doc.querySelector('.conversion-prompt [data-conversion-action="remove"]'));
+  } finally {runtime.restore();}
 });
