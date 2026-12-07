@@ -16,8 +16,9 @@ from pathlib import Path
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_provider import ProviderResult
 from .autofill_publication import (PUBLICATION_PROMPT_VERSION, publication_configuration,
-                                   publication_context, publication_identity, validate_publication)
+                                   publication_context, publication_identity, validate_publication, publication_cacheable)
 from .autofill_documents import DocumentError, collect_publication_context
+from .autofill_interface import publication_interface
 from .metadata import IDENTIFIER, RESERVED, ValidationError, json_data, variable
 from .type_catalog import public_types
 from .value_schema import ArrayItemsRequired, SchemaError
@@ -248,6 +249,7 @@ class AutofillService:
         value = copy.deepcopy(result)
         candidate = value.pop("_logoCandidate", None)
         value.pop("_publicationObservedAt", None)
+        cacheable = value.pop("_publicationCacheable", True)
         if candidate:
             if len(self._authorizations) >= self._max_pending:
                 value["warnings"].append("Logo import was busy; a permitted icon remains available for review.")
@@ -266,7 +268,7 @@ class AutofillService:
                     value["logoAsset"] = await asyncio.shield(task)
                 except (AutofillError, DocumentError, OSError, ValueError, TypeError, KeyError):
                     value["warnings"].append("The inspected logo could not be fetched safely as PNG, JPEG or WebP; review the permitted icon instead.")
-        value["cached"] = cached
+        value["cached"] = cached and cacheable
         return value
 
     async def _generate(self, owner, key, revision, config, reader, authorization, publication=None):
@@ -290,9 +292,10 @@ class AutofillService:
                 if publication:
                     json_data(raw, max_bytes=131072)
                     if not isinstance(raw, dict) or set(raw) != {"inputs", "outputs", "invocation", "evidence", "warnings",
-                                                               "publication", "publicationEvidence", "logoCandidate", "missingFields"}:
+                                                               "publication", "dataInterface", "logoCandidate", "missingFields"}:
                         raise SuggestionValidationError("publication_response_shape", "$", "Autofill returned an unsupported publication shape")
                     suggestion = validate_suggestion({key: raw[key] for key in ("inputs", "outputs", "invocation", "evidence", "warnings")}, source)
+                    suggestion = publication_interface(suggestion, raw["dataInterface"])
                     metadata, citations, warnings, missing, logo = validate_publication(raw, source, publication)
                     source_urls = {item["path"]: item.get("sourceUrl") for item in source["files"]}
                     for item in suggestion["evidence"]:
@@ -314,19 +317,27 @@ class AutofillService:
                 raise AutofillError("provider_failed", "Copilot could not complete this analysis", 502) from None
             if source["truncated"]:
                 suggestion["warnings"].append("Analysis used a bounded subset of source files; review uncovered entry points manually.")
+            cacheable = not publication or publication_cacheable(metadata)
+            if publication and not cacheable:
+                suggestion["warnings"].insert(0, "Only partial publication metadata could be established from the inspected sources. Identity or descriptive text remains missing; this incomplete result was not cached.")
             result = {"schemaVersion": 1, "reviewRequired": True, "inferenceContract": prompt_version,
                       "source": {key: value for key, value in source.items() if key != "files" and not key.startswith("_")},
                       "provider": {**config, **observation}, "suggestion": {key: suggestion[key] for key in ("inputs", "outputs", "invocation")},
                       "evidence": suggestion["evidence"], "warnings": suggestion["warnings"][:32]}
             if publication:
+                credits = {key: metadata.pop(key, []) for key in ("authors", "affiliations")}
+                if credits["authors"] or credits["affiliations"]:
+                    result["creditSuggestions"] = credits
                 result["suggestion"].update(metadata)
                 result["missingFields"] = list(dict.fromkeys([*missing, *(key for key in ("inputs", "outputs") if not suggestion[key])]))
                 result["_publicationObservedAt"] = time.time()
+                result["_publicationCacheable"] = cacheable
                 if logo:
                     result["_logoCandidate"] = logo
             # Cache only metadata/candidate provenance; image bytes are fetched
             # separately under current source authorization on every response.
-            self.cache.put(owner, key, result)
+            if cacheable:
+                self.cache.put(owner, key, result)
             return result
 
     @contextlib.asynccontextmanager

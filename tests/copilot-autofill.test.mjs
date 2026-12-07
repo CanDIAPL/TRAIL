@@ -118,10 +118,13 @@ test("publication mode adds complete cited metadata and inspected branding witho
   const context={...request.context, mode:"publication", publication:{fields:["name"]}, brandingCandidates:[{id:"logo-1",sourceUrl:"https://example.org/project-logo.png"}]};
   await runCopilot({...request,context},{CopilotClient,token:"fixture",directory:"/owned/empty"});
   const session=calls.find(([kind])=>kind==="session")[1];
-  assert.match(session.systemMessage.content,/publicationEvidence, logoCandidate, missingFields/);
-  assert.match(session.systemMessage.content,/OMIT that field/);
-  assert.match(session.systemMessage.content,/Never put any logoUrl/);
-  assert.match(session.systemMessage.content,/selected wrapper has the upstream project's version/);
+  assert.match(session.systemMessage.content,/warnings, dataInterface, publication, logoCandidate, missingFields/);
+  assert.match(session.systemMessage.content,/value.*evidence/);
+  assert.match(session.systemMessage.content,/INSIDE THAT SAME FIELD/);
+  assert.match(session.systemMessage.content,/configurationPort/);
+  assert.match(session.systemMessage.content,/OMIT the claim entirely/);
+  assert.match(session.systemMessage.content,/Never put logoUrl/);
+  assert.match(session.systemMessage.content,/do NOT establish the wrapper's version/);
   assert.match(session.systemMessage.content,/structured JSON configuration/);
   assert.deepEqual(session.tools,[]);
   assert.deepEqual(session.availableTools,[]);

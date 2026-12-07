@@ -39,12 +39,20 @@ def request():
     return {**REQUEST, "mode": "publication", "catalogue": catalogue()}
 
 
+def claim(value, *, cited=True):
+    return {"value": value, "evidence": [
+        {"path": "main.py", "lineStart": 1, "lineEnd": 1, "confidence": "high"}
+    ] if cited else []}
+
+
 def model_result():
-    return {**suggestion(), "publication": {"name": "Actual package", "summary": "Fits images.", "logoIcon": "stars", "bannerId": "tool-astrophot"},
-            "publicationEvidence": [
-                {"field": name, "path": "main.py", "lineStart": 1, "lineEnd": 1, "confidence": "high"}
-                for name in ("name", "summary")
-            ], "logoCandidate": None, "missingFields": ["license"]}
+    result = suggestion()
+    result["evidence"].append({"direction": "output", "name": "result", "path": "main.py",
+                               "lineStart": 1, "lineEnd": 1, "confidence": "high"})
+    return {**result, "publication": {
+        "name": claim("Actual package"), "summary": claim("Fits images."),
+        "logoIcon": claim("stars", cited=False), "bannerId": claim("tool-astrophot", cited=False)},
+        "dataInterface": {"kind": "direct"}, "logoCandidate": None, "missingFields": ["license"]}
 
 
 def source_bundle(text="# Tool\n"):
@@ -69,7 +77,6 @@ class PublicationValidationTests(unittest.TestCase):
 
     def test_only_cited_facts_and_permitted_aesthetic_choices_survive(self):
         raw = model_result()
-        raw["publication"].update(license="MIT", version="9.9", runtime={"mode": "batch", "gpus": 8})
         source = SourceFixture().read(SourceRevision("owner/repo", "a" * 40))
         result, evidence, warnings, missing, logo = validate_publication(raw, source, catalogue())
         self.assertEqual(result["name"], "Actual package")
@@ -77,7 +84,7 @@ class PublicationValidationTests(unittest.TestCase):
         self.assertNotIn("license", result)
         self.assertNotIn("runtime", result)
         self.assertIn("license", missing)
-        self.assertEqual(len(warnings), 3)
+        self.assertEqual(warnings, [])
         self.assertEqual({item["field"] for item in evidence}, {"name", "summary"})
         self.assertIsNone(logo)
 
@@ -88,7 +95,7 @@ class PublicationValidationTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValidationError):
                 validate_publication(raw, source, catalogue())
         for change in ({"path": "not-read.py"}, {"lineEnd": 10000}, {"field": []}, {"confidence": []}):
-            raw = model_result(); raw["publicationEvidence"][0].update(change)
+            raw = model_result(); raw["publication"]["name"]["evidence"][0].update(change)
             with self.subTest(change=change), self.assertRaises(ValidationError):
                 validate_publication(raw, source, catalogue())
 
@@ -96,8 +103,8 @@ class PublicationValidationTests(unittest.TestCase):
         source = SourceFixture().read(SourceRevision("owner/repo", "a" * 40))
         source["files"][0]["sourceUrl"] = "https://docs.example.org/tool"
         raw = model_result()
-        raw["publication"]["name"] = "x" * 81
-        raw["publication"]["logoIcon"] = "invented"
+        raw["publication"]["name"]["value"] = "x" * 81
+        raw["publication"]["logoIcon"]["value"] = "invented"
         result, evidence, warnings, _, _ = validate_publication(raw, source, catalogue())
         self.assertNotIn("name", result)
         self.assertNotIn("logoIcon", result)

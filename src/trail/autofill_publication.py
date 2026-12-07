@@ -14,7 +14,7 @@ import urllib.parse
 
 from .metadata import ValidationError, json_data
 
-PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-source-docs-v1"
+PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-claims-config-v2"
 CATALOGUE_KEYS = {
     "icons", "banners", "categories", "languages", "licenses", "publicationKinds",
     "packageEcosystems", "accessOptions", "runtimeModes", "maturity",
@@ -33,7 +33,7 @@ LIST_FIELDS = {
     "accessRequirements": (16, "accessOptions"), "deploymentTargets": (12, "deploymentTargets"),
     "workflowSlugs": (5, "workflowSlugs"), "tags": (24, None), "useCases": (24, None),
 }
-ALLOWED_FIELDS = set(TEXT_FIELDS) | set(CHOICE_FIELDS) | URL_FIELDS | set(LIST_FIELDS) | {"runtime", "packages", "links", "distributions"}
+ALLOWED_FIELDS = set(TEXT_FIELDS) | set(CHOICE_FIELDS) | URL_FIELDS | set(LIST_FIELDS) | {"runtime", "packages", "links", "distributions", "authors", "affiliations"}
 CORE_FIELDS = ("name", "fullName", "shortName", "summary", "description", "license", "language",
                "category", "version", "documentationUrl", "runtime", "inputs", "outputs")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -117,6 +117,24 @@ def publication_context(catalogue):
         "unsupportedFieldsMustBeOmitted": True,
         "executionAndPermissionsExcluded": True,
         "metadataEvidenceRequired": True,
+        "claimFormat": {
+            "type": "object", "additionalProperties": False,
+            "required": ["value", "evidence"],
+            "properties": {
+                "value": {"description": "The actual typed field value, using its catalogue choices and bounds."},
+                "evidence": {"type": "array", "maxItems": 8, "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["path", "lineStart", "lineEnd", "confidence"],
+                    "properties": {"path": {"type": "string"}, "lineStart": {"type": "integer", "minimum": 1},
+                                   "lineEnd": {"type": "integer", "minimum": 1},
+                                   "confidence": {"enum": ["high", "medium", "low"]}},
+                }},
+            },
+        },
+        "factualClaimEvidenceMinimum": 1,
+        "aestheticFieldsWithoutEvidence": ["logoIcon", "bannerId"],
+        "creditLimits": {"authors": 20, "affiliations": 12, "nameCharacters": 160},
+        "dataInterfaceKinds": ["direct", "json-configuration", "unknown"],
         "logoSelection": "Select an inspected brandingCandidates id; never invent or supply an image URL.",
     }
 
@@ -171,6 +189,19 @@ def _metadata_value(key, value, catalogue):
             if "quantity" in row:
                 result["duration"]["quantity"] = _number(row["quantity"], 1000000)
         return result
+    if key in {"authors", "affiliations"}:
+        result = []
+        for row in _list(value, 20 if key == "authors" else 12):
+            allowed = {"name", "url", "affiliations"} if key == "authors" else {"name", "url"}
+            if not isinstance(row, dict) or "name" not in row or set(row) - allowed:
+                raise ValidationError("Documented credit shape is invalid")
+            item = {"name": _text(row["name"], 160)}
+            if "url" in row:
+                item["url"] = public_url(row["url"])
+            if "affiliations" in row:
+                item["affiliations"] = [_text(name, 160) for name in _list(row["affiliations"], 12)]
+            result.append(item)
+        return result
     if key == "packages":
         result = []
         for row in _list(value, 40):
@@ -205,40 +236,48 @@ def _metadata_value(key, value, catalogue):
 
 
 def validate_publication(value, source, catalogue):
-    """Omit unsupported metadata claims without damaging independently valid ports."""
+    """Validate each claim together with its own inspected-source citations.
+
+    A missing/misbound citation is a malformed inference, not successful empty
+    metadata. Unsupported field values remain explicit partial suggestions.
+    """
     if not isinstance(value, dict) or not isinstance(value.get("publication"), dict):
-        raise ValidationError("Publication Auto-fill requires a metadata object")
+        raise ValidationError("Publication Auto-fill requires cited claim objects")
     if set(value["publication"]) - ALLOWED_FIELDS:
         raise ValidationError("Publication Auto-fill returned forbidden metadata fields")
-    citations = value.get("publicationEvidence")
-    if not isinstance(citations, list) or len(citations) > 96:
-        raise ValidationError("Publication evidence exceeds its supported bounds")
     inspected = {item["path"]: item for item in source["files"]}
-    evidence = []
-    for row in citations:
-        if (not isinstance(row, dict) or set(row) != {"field", "path", "lineStart", "lineEnd", "confidence"}
-                or not isinstance(row.get("field"), str) or row["field"] not in ALLOWED_FIELDS or not isinstance(row.get("path"), str)
-                or row["path"] not in inspected or type(row.get("lineStart")) is not int or type(row.get("lineEnd")) is not int
-                or not 1 <= row["lineStart"] <= row["lineEnd"] <= inspected[row["path"]]["content"].count("\n") + 1
-                or not isinstance(row.get("confidence"), str) or row["confidence"] not in {"high", "medium", "low"}):
-            raise ValidationError("Publication evidence must cite inspected source and actual line ranges")
-        item = copy.deepcopy(row)
-        if inspected[row["path"]].get("sourceUrl"):
-            item["source"] = inspected[row["path"]]["sourceUrl"]
-        evidence.append(item)
-    cited = {item["field"] for item in evidence}
-    publication, warnings = {}, []
-    for key, item in value["publication"].items():
-        if item is None or item == "" or item == []:
-            continue
-        # Artwork choices are aesthetic selections from the portal-owned catalogue.
-        if key not in {"logoIcon", "bannerId"} and key not in cited:
-            warnings.append("Review " + key + ": no inspected source citation supported this field, so it was left empty.")
+    publication, evidence, warnings = {}, [], []
+    for key, claim in value["publication"].items():
+        if not isinstance(claim, dict) or set(claim) != {"value", "evidence"}:
+            raise ValidationError("Publication claims require their value and evidence together")
+        item, citations = claim["value"], claim["evidence"]
+        if not isinstance(citations, list) or len(citations) > 8:
+            raise ValidationError("Publication claim evidence exceeds its bounds")
+        empty = item is None or item == "" or item == []
+        if not empty and key not in {"logoIcon", "bannerId"} and not citations:
+            raise ValidationError("Factual publication claims require inspected-source evidence")
+        checked = []
+        for row in citations:
+            if (not isinstance(row, dict) or set(row) != {"path", "lineStart", "lineEnd", "confidence"}
+                    or not isinstance(row.get("path"), str) or row["path"] not in inspected
+                    or type(row.get("lineStart")) is not int or type(row.get("lineEnd")) is not int
+                    or not 1 <= row["lineStart"] <= row["lineEnd"] <= inspected[row["path"]]["content"].count("\n") + 1
+                    or not isinstance(row.get("confidence"), str) or row["confidence"] not in {"high", "medium", "low"}):
+                raise ValidationError("Publication evidence must cite inspected source and actual line ranges")
+            citation = {"field": key, **copy.deepcopy(row)}
+            if inspected[row["path"]].get("sourceUrl"):
+                citation["source"] = inspected[row["path"]]["sourceUrl"]
+            checked.append(citation)
+        if empty:
             continue
         try:
             publication[key] = _metadata_value(key, item, catalogue)
         except (ValidationError, ValueError, TypeError, KeyError):
             warnings.append("Review " + key + ": the suggestion did not satisfy the publication field limits and was left empty.")
+        else:
+            evidence.extend(checked)
+        if len(evidence) > 96:
+            raise ValidationError("Publication evidence exceeds its supported bounds")
     missing = value.get("missingFields", [])
     if (not isinstance(missing, list) or len(missing) > 40
             or any(not isinstance(item, str) or item not in ALLOWED_FIELDS | {"inputs", "outputs", "logoUrl"} for item in missing)):
@@ -252,4 +291,9 @@ def validate_publication(value, source, catalogue):
     logo = next((copy.deepcopy(item) for item in candidates if item["id"] == selected), None)
     if logo is None and len(candidates) == 1:
         logo = copy.deepcopy(candidates[0])
-    return publication, [item for item in evidence if item["field"] in publication], warnings, missing, logo
+    return publication, evidence, warnings, missing, logo
+
+
+def publication_cacheable(publication):
+    """Do not durably reuse an inference that recovered no useful identity/text."""
+    return bool(publication.get("name") and (publication.get("summary") or publication.get("description")))
