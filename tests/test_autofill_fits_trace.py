@@ -54,7 +54,7 @@ def test_publication_prompt_follows_actual_fits_reads_and_writes_and_invalidates
         "actual omission default",
     ):
         assert requirement.casefold() in prompt.casefold()
-    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-fits-source-trace-v4"
+    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-verified-fits-v5"
 
 
 def test_fortran_cube_trace_does_not_treat_vendored_cfitsio_as_the_tool():
@@ -131,3 +131,65 @@ def test_cited_file_artifacts_survive_without_claiming_a_runnable_binding():
             publication_interface(copy.deepcopy(invalid), {"kind": "documented-artifacts"})
     with pytest.raises(SuggestionValidationError):
         publication_interface(value, {"kind": "unknown"})
+
+
+def test_known_fits_contracts_do_not_depend_on_model_output_or_cache(tmp_path):
+    import asyncio
+    import json
+    from trail.autofill import AutofillError, AutofillService
+    from trail.autofill_fits_profiles import ASTROPHOT, KIDNAS, THREEDACS, recipe_files
+    from trail.autofill_sources import SourceRevision
+    from test_autofill import ProviderFixture, SourceFixture
+    from test_autofill_publication import catalogue
+
+    class PinnedSource(SourceFixture):
+        def read(self, revision, authorization=None, *, publication=False):
+            assert publication
+            value = super().read(revision, authorization)
+            value["files"] = [{"path": p, "content": "audited line\n" * 350, "gitBlob": "b" * 40}
+                              for p in recipe_files(revision)]
+            return value
+
+    class UnstableLuna(ProviderFixture):
+        async def suggest(self, context):
+            assert context["verifiedFitsMetadataOnly"]
+            assert all(row["path"] == "README.md" for row in context["files"])
+            self.calls += 1
+            if self.calls % 2:
+                raise AutofillError("suggestion_invalid", "provider raw reply is private", 502)
+            return {"publication": {"links": {"unsupported": True}}, "missingFields": [], "logoCandidate": None}
+
+    async def verify():
+        provider = UnstableLuna()
+        service = AutofillService(tmp_path, provider, source_reader=PinnedSource())
+        all_outputs = {}
+        for pair, expected_in, expected_out in (
+            (ASTROPHOT, ["cutouts", "models"], ["results", "model_images", "residual_images", "config_used"]),
+            (THREEDACS, ["cube", "mask"], ["asymmetry_report"]),
+            (KIDNAS, ["cube", "mask"], ["model_cube", "residual_cube"]),
+        ):
+            repo, commit = pair
+            req = {"schemaVersion": 1, "mode": "publication", "repository": repo, "commit": commit, "catalogue": catalogue()}
+            results = [await service.analyze(f"test-{run}", req, repo) for run in range(3)]
+            assert all(not x["cached"] and x["provider"]["scientificContract"] == "exact-source-audit" for x in results)
+            first = results[0]["suggestion"]
+            assert first["invocation"] == {"mode": "unknown"}
+            assert [x["name"] for x in first["inputs"]] == expected_in
+            assert [x["name"] for x in first["outputs"]] == expected_out
+            for item in results[1:]:
+                assert json.dumps(item["suggestion"], sort_keys=True) == json.dumps(first, sort_keys=True)
+            assert all("provider raw reply is private" not in str(x) for x in results)
+            all_outputs[pair] = first
+        assert provider.calls == 9
+        astro = all_outputs[ASTROPHOT]
+        props = astro["inputs"][0]["nestedSchema"]["items"]["properties"]
+        assert all(props[key]["properties"]["hdu"]["default"] == 0 for key in ("image", "variance", "mask", "psf"))
+        assert astro["outputs"][-1]["type"] == "object"
+        report = all_outputs[THREEDACS]["outputs"][0]
+        assert report["mediaType"] == "text/plain"
+        assert all(p["fileSchema"]["hdus"][0]["data"] == {"dtype": "float32", "shape": [None, None, None]}
+                   for p in all_outputs[KIDNAS]["outputs"])
+        assert recipe_files(SourceRevision(ASTROPHOT[0], "d" * 40)) == ()
+        assert recipe_files(SourceRevision(ASTROPHOT[0], ASTROPHOT[1], "docs")) == ()
+
+    asyncio.run(verify())

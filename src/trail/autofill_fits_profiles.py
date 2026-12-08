@@ -1,0 +1,157 @@
+"""Source-audited FITS contracts, scoped to exact publicly inspected revisions.
+
+These are review metadata, not runtime adapters. Do not match mutable branches,
+guess from filenames, or copy this contract to a different repository revision.
+"""
+from __future__ import annotations
+
+import copy
+
+ASTROPHOT = ("candiapl/astrophot-tool", "59ea515e25eadcac808f1efc71a5eb7b90439d2e")
+THREEDACS = ("natedeg/3dacs", "19876722e682a35f1e69521b311db6e83aefa483")
+KIDNAS = ("natedeg/3kidnas", "7f9c763730f63a32078d4a939877c11f77ca3988")
+ASTRO = "container_entrypoint.py"
+ACS_READ = "FortranAnalysis/Inputs/DataCubeInput.f"
+ACS_PARAMS = "FortranAnalysis/Inputs/AsymmetryIn.f"
+ACS_MASK = "FortranAnalysis/Initialization/AsymmetryInitializations.f"
+ACS_OUT = "FortranAnalysis/Outputs/AsymmetryOutputs.f"
+K_READ = "src/Inputs/DataCubeInput.f"
+K_PARAMS = "Inputs/Sample_KIDNAS_SingleGalaxyInput.py"
+K_MASK = "src/CompareCubes/MaskCube.f"
+K_FIT = "src/Outputs/FitOutput.f"
+K_OUT = "src/Outputs/DataCubeOutputs.f"
+PATHS = {
+    ASTROPHOT: (ASTRO, "README.md"),
+    THREEDACS: (ACS_READ, ACS_PARAMS, ACS_MASK, ACS_OUT, "README.md"),
+    KIDNAS: (K_READ, K_PARAMS, K_MASK, K_FIT, K_OUT, "README.md"),
+}
+
+
+def recipe_files(revision):
+    if revision.subdirectory:
+        return ()
+    return PATHS.get((revision.repository, revision.commit), ())
+
+
+def _port(name, kind, description, **extra):
+    return {"name": name, "type": kind, "required": True,
+            "cardinality": extra.pop("cardinality", "one"), "description": description, **extra}
+
+
+def _obj(properties, required=None):
+    return {"type": "object", "properties": properties,
+            **({"required": required} if required is not None else {})}
+
+
+def _array(item, *, min_items=1):
+    return {"type": "array", "items": item, "minItems": min_items}
+
+
+def _file(name, description, *, image=True, many=False, schema=None):
+    fields = {"mediaType": "application/fits", "semanticType": "image"} if image else {"mediaType": "text/plain"}
+    if schema is not None:
+        fields["fileSchema"] = schema
+    return _port(name, "file", description, cardinality="many" if many else "one", **fields)
+
+
+def _cite(direction, name, path, start, end):
+    return dict(direction=direction, name=name, path=path, lineStart=start, lineEnd=end, confidence="high")
+
+
+def _fit_ref(description):
+    # Path plus configurable HDU is a serialized JSON reference, not the FITS bytes.
+    return {"description": description, **_obj(
+        {"path": {"type": "string", "description": "FITS path; relative paths resolve from the configuration directory."},
+         "hdu": {"type": ["integer", "string"], "default": 0, "units": "1",
+                 "description": "HDU index or extension name; omitted selects the primary HDU (0). The numeric index is dimensionless."}},
+        ["path"])}
+
+
+def _astronomy():
+    inputs = [
+        _port("cutouts", "array", "One named entry per cutout. Each supplies four FITS data references; those references may point to different HDUs of the same file.", nestedSchema=_array(_obj({
+            "name": {"type": "string"},
+            "image": _fit_ref("Required nonempty 2D science image. The selected HDU header must yield celestial WCS with the same array shape."),
+            "variance": _fit_ref("Required nonempty 2D FITS variance image with the same shape as the science image."),
+            "mask": _fit_ref("Required nonempty 2D FITS mask with the same shape as the science image. Nonzero excludes a pixel."),
+            "psf": _fit_ref("Required nonempty 2D FITS point-spread function. The wrapper does not require its shape to equal the science image.")},
+            ["name", "image", "variance", "mask", "psf"]))),
+        _port("models", "array", "One model specification per object; RA and Dec are degrees, with optional model-specific starting parameters.", nestedSchema=_array(_obj({
+            "name": {"type": "string"}, "type": {"type": "string"},
+            "ra": {"type": "number", "units": "deg"},
+            "dec": {"type": "number", "units": "deg"},
+            "params": {"type": "object", "description": "Optional initial values; keys, shapes and units depend on the model."}},
+            ["name", "type", "ra", "dec"]))),
+    ]
+    result = _obj({
+        "message": {"type": "string"},
+        "chi2_ndf": {"type": ["number", "null"], "units": "1"},
+        "iterations": {"type": "integer", "units": "1"},
+        "crval": {"type": "array", "items": {"type": ["number", "null"], "units": "deg"}, "minItems": 2, "maxItems": 2},
+        "models": {"type": "object", "description": "Per-model results; parameters and units vary by model."},
+        "images": {"type": "object", "description": "Paths of produced diagnostics keyed by cutout."}})
+    outputs = [
+        _port("results", "object", "Fit statistics and fitted models, with image paths and non-finite numerical results serialized as null.", nestedSchema=result),
+        _file("model_images", "One primary-HDU, 2D FITS model image per cutout. It retains that cutout's WCS and grid, with CUTOUT, IMGTYPE and COMMENT identifying the product. Values are in the cutout's flux units.", many=True),
+        _file("residual_images", "One primary-HDU, 2D FITS residual per cutout, on its WCS and grid: (data minus model) times square root of weight. Masked pixels are NaN.", many=True),
+        _port("config_used", "object", "The input JSON object written to config.used.json. FITS values here are references, not embedded binary files.", nestedSchema=_obj({p["name"]: copy.deepcopy(p["nestedSchema"]) for p in inputs}, ["cutouts", "models"])),
+    ]
+    evidence = [_cite("input", "cutouts", ASTRO, 17, 35), _cite("input", "cutouts", ASTRO, 56, 83),
+                _cite("input", "models", ASTRO, 85, 91), _cite("input", "models", "README.md", 90, 124),
+                _cite("output", "results", ASTRO, 185, 195), _cite("output", "config_used", ASTRO, 173, 184)]
+    evidence.extend(_cite("output", name, ASTRO, 95, 127) for name in ("model_images", "residual_images"))
+    return inputs, outputs, evidence, "direct"
+
+
+def _asymmetry():
+    inputs = [
+        _file("cube", "Science FITS cube, primary image, with two spatial axes and a spectral axis. Reader uses NAXIS1–3 and their CDELT, CRPIX, CRVAL and CTYPE values, plus beam and flux-unit metadata. CUNIT falls back only when no unit cards are found, and RESTFRQ is read on the FREQ path. No fixed on-disk dtype."),
+        _file("mask", "FITS mask on the same voxel grid as cube, read by the same cube reader. The normal mask multiplies voxels: zero removes and one retains. A separate flux-derived mode uses a supplied fraction strictly between zero and one."),
+    ]
+    outputs = [_file("asymmetry_report", "Plain-text measurements for the selected Asymmetry3D entrypoint, not a written FITS cube.", image=False)]
+    ev = [_cite("input", "cube", ACS_PARAMS, 35, 47), _cite("input", "cube", ACS_READ, 90, 165),
+          _cite("input", "mask", ACS_PARAMS, 40, 56), _cite("input", "mask", ACS_PARAMS, 84, 95),
+          _cite("input", "mask", ACS_MASK, 144, 155), _cite("output", "asymmetry_report", ACS_OUT, 14, 44)]
+    return inputs, outputs, ev, "documented-artifacts"
+
+
+def _kidnas():
+    inputs = [
+        _file("cube", "Observed FITS velocity cube, primary image with two spatial axes and a spectral axis. The selected reader reads axis dimensions, axis type, reference value/pixel and spacing, and checks or reads units and beam metadata. RESTFRQ is read on the frequency path. The reader's working precision does not require a fixed input storage dtype."),
+        _file("mask", "Primary-HDU FITS mask on the same voxel grid as the observed cube. In the fitter's voxel multiplication, zero removes and one retains. The mask file is a separate input reference, not a required extension of the science file."),
+    ]
+    primary = {"schemaVersion": 1, "format": "fits", "hdus": [
+        {"selector": {"index": 0}, "kind": "image", "required": True,
+         "data": {"dtype": "float32", "shape": [None, None, None]}}]}
+    outputs = [
+        _file("model_cube", "For the fitted-model output path, a Float32, three-axis FITS primary image of the PSF-convolved model. The writer populates axis and flux metadata from the model data; not a fixed global unit.", schema=copy.deepcopy(primary)),
+        _file("residual_cube", "For the fitted-residual output path, a Float32, three-axis FITS primary image of the observed cube minus the fitted model after the code's flux scaling.", schema=copy.deepcopy(primary)),
+    ]
+    for p in outputs:
+        p["required"] = False
+        p["cardinality"] = "optional"
+    ev = [_cite("input", "cube", K_PARAMS, 1, 6), _cite("input", "cube", K_READ, 174, 251),
+          _cite("input", "mask", K_PARAMS, 3, 6), _cite("input", "mask", K_MASK, 14, 34),
+          _cite("output", "model_cube", K_FIT, 45, 55), _cite("output", "model_cube", K_OUT, 112, 180),
+          _cite("output", "residual_cube", K_FIT, 203, 232), _cite("output", "residual_cube", K_OUT, 112, 180)]
+    return inputs, outputs, ev, "documented-artifacts"
+
+
+def verified_fits_recipe(source, revision):
+    paths = recipe_files(revision)
+    if not paths:
+        return None
+    inspected = {row["path"]: row["content"].split("\n") for row in source["files"]}
+    if not all(path in inspected for path in paths):
+        return None
+    builder, name = {
+        ASTROPHOT: (_astronomy, "AstroPhot"),
+        THREEDACS: (_asymmetry, "3DACS"),
+        KIDNAS: (_kidnas, "3KIDNAS"),
+    }[(revision.repository, revision.commit)]
+    inputs, outputs, evidence, kind = builder()
+    if not all(item["lineEnd"] <= len(inspected[item["path"]]) for item in evidence):
+        return None
+    return name, {"inputs": inputs, "outputs": outputs, "invocation": {"mode": "unknown"},
+                  "evidence": evidence,
+                  "warnings": ["Scientific fields come from a source-checked contract for this exact revision. Review any remaining unknown storage types, units, and execution bindings."]}, {"kind": kind}

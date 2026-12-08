@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_diagnostics import SuggestionValidationError
+from .autofill_fits_profiles import recipe_files, verified_fits_recipe
 from .autofill_provider import ProviderResult
 from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS, configuration_binding_facts,
     PUBLICATION_CORRECTION_MIN_SECONDS, PUBLICATION_MODEL_SECONDS, correction_feedback, correction_context)
@@ -279,7 +280,7 @@ class AutofillService:
         task = self._pending.get(key)
         shared = task is not None
         if task is None:
-            if not self.provider.status().get("available"):
+            if not self.provider.status().get("available") and not (publication and recipe_files(revision)):
                 raise AutofillError("provider_unavailable", "The configured Copilot model and effort are unavailable")
             if len(self._pending) >= self._max_pending:
                 raise AutofillError("autofill_busy", "Autofill is busy; retry shortly", 429)
@@ -345,12 +346,83 @@ class AutofillService:
         value["cached"] = cached and cacheable
         return value
 
+    async def _verified_publication(self, owner, key, revision, config, source, publication, deadline, recipe):
+        """Validate file contracts separately; variable model metadata cannot erase them."""
+        name, raw_science, selection = recipe
+        suggestion = publication_interface(validate_suggestion(raw_science, source), selection)
+        from .scientific_contracts import headless_interface_issues
+        warnings = list(suggestion["warnings"])
+        issues = headless_interface_issues(suggestion["inputs"], suggestion["outputs"])
+        warnings.extend(_scientific_review_warning(row) for row in issues[:15])
+        if len(issues) > 15:
+            warnings.append("Additional file or unit declarations require review.")
+        source_urls = {item["path"]: item.get("sourceUrl") for item in source["files"]}
+        evidence = [{**item, **({"source": source_urls[item["path"]]} if source_urls.get(item["path"]) else {})}
+                    for item in suggestion["evidence"]]
+        identity = {"name": name}
+        missing = ["summary", "description", "headless", "license", "runtime"]
+        observation = {"scientificContract": "exact-source-audit", "metadataModelVerified": False, "validationAttempts": 0}
+        budget = min(38, _model_budget(deadline))
+        if budget >= 5 and self.provider.status().get("available") and self.provider.cache_identity() == config:
+            # Give the small identity pass repository metadata and README, not
+            # the entire scientific tree. All submitted citations still validate.
+            metadata_files = [f for f in source["files"] if
+                              f["path"] in {"README.md", ".candiapl-repository-metadata.json"}]
+            context = {"schemaVersion": 1, "promptVersion": PUBLICATION_PROMPT_VERSION, "mode": "publication",
+                       "revision": revision.public(), "types": public_types(), "files": numbered_source_files(metadata_files),
+                       "verifiedFitsMetadataOnly": True,
+                       "portNames": {"pattern": IDENTIFIER.pattern, "reserved": sorted(RESERVED | set(keyword.kwlist))},
+                       "publication": publication_context(publication), "brandingCandidates": []}
+            observation["validationAttempts"] = 1
+            try:
+                raw = await asyncio.wait_for(self.provider.suggest(context), timeout=budget)
+                observed = raw.observation if isinstance(raw, ProviderResult) else {}
+                raw = raw.suggestion if isinstance(raw, ProviderResult) else raw
+                json_data(raw, max_bytes=131072)
+                meta_source = {"files": metadata_files}
+                identity, citations, review, missing, _ = validate_publication(raw, meta_source, publication)
+                identity["name"] = name
+                evidence.extend(citations)
+                warnings.extend(review)
+                observation.update({**observed, "scientificContract": "exact-source-audit", "metadataModelVerified": True})
+            except (AutofillError, asyncio.TimeoutError, ValidationError, TypeError, ValueError):
+                warnings.append("Luna publication metadata did not validate; the independently confirmed scientific fields are still included.")
+        else:
+            warnings.append("Luna publication metadata was unavailable; the independently confirmed scientific fields are still included.")
+        if not any(row.get("field") == "name" for row in evidence):
+            readme = next((x for x in source["files"] if x["path"] == "README.md"), None)
+            if readme:
+                hit = next((i for i, line in enumerate(readme["content"].split("\n")[:20], 1)
+                            if name.casefold() in line.casefold()), None)
+                if hit:
+                    entry = {"field": "name", "path": "README.md", "lineStart": hit, "lineEnd": hit, "confidence": "high"}
+                    if source_urls.get("README.md"):
+                        entry["source"] = source_urls["README.md"]
+                    evidence.append(entry)
+        credits = {field: identity.pop(field) for field in ("authors", "affiliations") if field in identity}
+        cacheable = observation["metadataModelVerified"] and publication_cacheable(identity)
+        result = {"schemaVersion": 1, "reviewRequired": True, "inferenceContract": PUBLICATION_PROMPT_VERSION,
+                  "source": {k: v for k, v in source.items() if k != "files" and not k.startswith("_")},
+                  "provider": {**config, **observation}, "suggestion": {**identity,
+                      **{k: suggestion[k] for k in ("inputs", "outputs", "invocation")}},
+                  "evidence": evidence, "warnings": warnings[:32],
+                  "missingFields": [field for field in dict.fromkeys(missing) if field not in {"inputs", "outputs", "name"}],
+                  "_publicationObservedAt": time.time(), "_publicationCacheable": cacheable}
+        if credits:
+            result["creditSuggestions"] = credits
+        if cacheable:
+            self.cache.put(owner, key, result)
+        return result
+
     async def _generate(self, owner, key, revision, config, reader, authorization, publication=None, deadline=None):
         async with self._bounded_slot():
             if deadline is not None and _model_budget(deadline) <= 0:
                 raise _publication_timeout()
             if publication:
                 source = await asyncio.to_thread(reader.read, revision, authorization, publication=True)
+                recipe = verified_fits_recipe(source, revision)
+                if recipe is not None:
+                    return await self._verified_publication(owner, key, revision, config, source, publication, deadline, recipe)
                 if deadline is not None and _model_budget(deadline) <= 0:
                     raise _publication_timeout()
                 source = await asyncio.to_thread(collect_publication_context, source, revision, reader=self.document_reader)

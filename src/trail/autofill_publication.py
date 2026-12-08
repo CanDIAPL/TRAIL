@@ -16,7 +16,7 @@ from .metadata import ValidationError, json_data
 from .autofill_diagnostics import SuggestionValidationError
 from .autofill_interface import publication_projection_context
 
-PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-fits-source-trace-v4"
+PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-verified-fits-v5"
 CATALOGUE_KEYS = {
     "icons", "banners", "categories", "languages", "licenses", "publicationKinds",
     "packageEcosystems", "accessOptions", "runtimeModes", "maturity",

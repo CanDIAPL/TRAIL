@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from .metadata import ValidationError, json_data
 from .security import NoRedirect
 from .autofill_publication import publication_configuration
+from .autofill_fits_profiles import recipe_files
 
 
 class AutofillError(Exception):
@@ -251,7 +252,8 @@ class GitHubSourceReader:
                 raise AutofillError("source_invalid", "Repository returned invalid source metadata", 502)
             supported = [item for item in entries if isinstance(item, dict) and item.get("type") == "blob" and item.get("mode") in {"100644", "100755"} and isinstance(item.get("path"), str) and self._eligible(item["path"], revision.subdirectory, publication) and type(item.get("size")) is int and item["size"] >= 0 and COMMIT.fullmatch(str(item.get("sha", "")))]
             eligible = [item for item in supported if item["size"] <= max_file_bytes]
-            eligible.sort(key=lambda item: self._priority(item, publication=publication))
+            audited = set(recipe_files(revision)) if publication else set()
+            eligible.sort(key=lambda item: (item['path'] not in audited, self._priority(item, publication=publication)))
             files, total, omitted = [], 0, len(supported) - len(eligible)
             for item in eligible:
                 if len(files) >= max_files or total + item["size"] > max_total_bytes:
