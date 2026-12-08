@@ -6,6 +6,10 @@ RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
 
 # The native SDK handoff test has a loopback provider and no external network.
 FROM copilot AS copilot-handoff
+# Native HTTP initialization requires the same CA store as the runtime image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/trail
 COPY src/trail/copilot/helper.mjs src/trail/copilot/context.mjs ./src/trail/copilot/
 COPY tests/copilot-native-handoff.test.mjs ./tests/
