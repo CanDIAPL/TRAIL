@@ -9,6 +9,7 @@ import hashlib
 import json
 import keyword
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -64,6 +65,36 @@ def numbered_source_files(files: list[dict]) -> list[dict]:
                        "lineCount": len(lines),
                        "numberedContent": "\n".join(f"{index}|{line}" for index, line in enumerate(lines, 1))})
     return result
+
+
+# Navigation cues, not declarations or validation. The model must follow the
+# selected executable path and cite the underlying immutable source lines.
+_FILE_IO_CUES = (
+    ("open_or_read", re.compile(r"\b(?:fits\s*\.\s*(?:open|getdata|getheader)|(?:read|load)_(?:fits|cube)|fits_(?:open_file|read_pix\w*|read_key\w*)|ft(?:open|dkopn|giou|gk\w*|gpv\w*|gsv\w*|ghpr))\b", re.I)),
+    ("hdu_or_header", re.compile(r"\b(?:hdus?|hdul(?:ist)?|headers?)\s*\[|\bWCS\s*\(|\b(?:has_celestial|WCSAXES|NAXIS[1-9]?|CTYPE[1-9]?|BUNIT|EXTNAME|BITPIX)\b", re.I)),
+    ("shape_or_conversion", re.compile(r"\.\s*(?:ndim|shape|dtype|astype)\b|\b(?:np|numpy)\s*\.\s*(?:array|asarray)\b", re.I)),
+    ("create_or_write", re.compile(r"\b(?:PrimaryHDU|ImageHDU|BinTableHDU|HDUList|writeto|write_fits|fits_write_pix\w*|fits_update_key\w*|ft(?:init|crhd|phpr|ppr\w*|pky\w*))\s*\(", re.I)),
+)
+_FITS_SIGNAL = re.compile(r"\b(?:fits|astropy|cfitsio|fitsio|PrimaryHDU|ImageHDU|HDUList|writeto|ftopen|ftghpr|ftgpv\w*)\b", re.I)
+
+
+def fits_source_anchors(files: list[dict]) -> list[dict]:
+    """Locate bounded code lines worth inspecting; never infer a file schema here."""
+    anchors = []
+    for item in files:
+        lines = item["content"].split("\n")
+        if not _FITS_SIGNAL.search(item["path"]) and not any(_FITS_SIGNAL.search(line) for line in lines):
+            continue
+        for kind, pattern in _FILE_IO_CUES:
+            hits = [i for i, line in enumerate(lines, 1) if pattern.search(line)]
+            if hits:
+                # Sample both ends so a reader at the top does not hide a writer
+                # or an output-header operation later in the same module.
+                selected = hits if len(hits) <= 6 else hits[:3] + hits[-3:]
+                anchors.append({"path": item["path"], "kind": kind, "lines": selected})
+            if len(anchors) == 48:
+                return anchors
+    return anchors
 
 
 def validate_suggestion(value: dict, source: dict, *, configuration_port: str | None = None) -> dict:
@@ -330,6 +361,7 @@ class AutofillService:
                        "portNames": {"pattern": IDENTIFIER.pattern, "reserved": sorted(RESERVED | set(keyword.kwlist))}}
             if publication:
                 context.update(mode="publication", publication=publication_context(publication),
+                    fitsSourceAnchors=fits_source_anchors(source["files"]),
                     brandingCandidates=[{key: item[key] for key in ("id", "sourceUrl", "sourcePath", "description")}
                                         for item in source.get("_brandingCandidates", [])])
             correction = None

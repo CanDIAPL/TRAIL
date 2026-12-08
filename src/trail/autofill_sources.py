@@ -212,6 +212,8 @@ class GitHubSourceReader:
         parts = PurePosixPath(path).parts
         if not parts or path.startswith("/") or "\\" in path or any(part in {".", ".."} or part.lower() in EXCLUDED_PARTS or SECRET_NAME.search(part) for part in parts):
             return False
+        if publication and any(part.lower() in {"third_party", "third-party", "thirdparty", "external", "deps"} for part in parts[:-1]):
+            return False
         if prefix and not path.startswith(prefix + "/"):
             return False
         name = parts[-1].lower()
@@ -220,9 +222,14 @@ class GitHubSourceReader:
         return name in MANIFEST_NAMES or PurePosixPath(name).suffix in SOURCE_SUFFIXES or publication and name in PUBLICATION_NAMES
 
     @staticmethod
-    def _priority(item):
+    def _priority(item, *, publication: bool = False):
         name = PurePosixPath(item["path"]).name.lower()
         priority = 0 if name in MANIFEST_NAMES or name.startswith("readme") else 1 if any(part in name for part in ("cli", "main", "command", "argument", "input", "output")) else 2
+        if publication:
+            if name in PUBLICATION_NAMES:
+                priority = -1
+            elif priority == 2 and any(part in name for part in ("entrypoint", "fits", "cube", "wcs", "spectrum", "spectral")):
+                priority = 1
         return priority, item["path"].count("/"), item["path"]
 
     def read(self, revision: SourceRevision, authorization: SourceAuthorization | None = None, *, publication: bool = False) -> dict:
@@ -244,7 +251,7 @@ class GitHubSourceReader:
                 raise AutofillError("source_invalid", "Repository returned invalid source metadata", 502)
             supported = [item for item in entries if isinstance(item, dict) and item.get("type") == "blob" and item.get("mode") in {"100644", "100755"} and isinstance(item.get("path"), str) and self._eligible(item["path"], revision.subdirectory, publication) and type(item.get("size")) is int and item["size"] >= 0 and COMMIT.fullmatch(str(item.get("sha", "")))]
             eligible = [item for item in supported if item["size"] <= max_file_bytes]
-            eligible.sort(key=lambda item: (-1 if publication and PurePosixPath(item["path"]).name.lower() in PUBLICATION_NAMES else self._priority(item)[0], item["path"].count("/"), item["path"]))
+            eligible.sort(key=lambda item: self._priority(item, publication=publication))
             files, total, omitted = [], 0, len(supported) - len(eligible)
             for item in eligible:
                 if len(files) >= max_files or total + item["size"] > max_total_bytes:
