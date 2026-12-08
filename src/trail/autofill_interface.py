@@ -19,6 +19,8 @@ def publication_projection_context():
     """Publish exactly the restrictions enforced by configuration projection."""
     return {
         "selectionKeys": ["kind", "configurationPort", "transportInputs"],
+        "advisoryArtifacts": {"kind": "documented-artifacts", "portType": "file", "invocationMode": "unknown",
+            "meaning": "Cited scientific file inputs/outputs for draft review, not a verified runnable binding."},
         "configurationPortMustNameAnActualInput": True,
         "transportInputs": {"maximum": 16, "distinctActualInputsOnly": True, "configurationPortExcluded": True},
         "container": {"type": "object", "cardinality": "one", "nullable": False, "defaultValueForbidden": True},
@@ -54,7 +56,7 @@ def _has_scoped_reference(value):
 
 
 def publication_interface(suggestion, selection):
-    if not isinstance(selection, dict) or selection.get("kind") not in {"direct", "json-configuration", "unknown"}:
+    if not isinstance(selection, dict) or selection.get("kind") not in {"direct", "json-configuration", "documented-artifacts", "unknown"}:
         raise SuggestionValidationError("publication_interface_kind", "dataInterface", "Publication Auto-fill requires an explicit data interface")
     kind = selection["kind"]
     if kind != "json-configuration":
@@ -63,6 +65,15 @@ def publication_interface(suggestion, selection):
         if kind == "unknown" and (suggestion["inputs"] or suggestion["outputs"]):
             raise SuggestionValidationError("publication_interface_unknown_ports", "dataInterface", "An unknown publication interface cannot invent data ports")
         _require_citations(suggestion)
+        if kind == "documented-artifacts":
+            ports = suggestion["inputs"] + suggestion["outputs"]
+            if (not ports or any(port["type"] != "file" for port in ports)
+                    or suggestion["invocation"].get("mode") != "unknown"):
+                raise SuggestionValidationError("publication_advisory_artifacts", "dataInterface",
+                    "Draft artifact analysis supports cited File ports only and cannot specify invocation")
+            result = copy.deepcopy(suggestion)
+            result["warnings"].insert(0, "These file requirements describe the inspected reader/writer only. This draft has no verified executable binding.")
+            return result
         return suggestion
     if (set(selection) != {"kind", "configurationPort", "transportInputs"}
             or not isinstance(selection["configurationPort"], str)

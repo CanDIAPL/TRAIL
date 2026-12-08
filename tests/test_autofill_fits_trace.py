@@ -54,7 +54,7 @@ def test_publication_prompt_follows_actual_fits_reads_and_writes_and_invalidates
         "actual omission default",
     ):
         assert requirement.casefold() in prompt.casefold()
-    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-fits-source-trace-v3"
+    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-fits-source-trace-v4"
 
 
 def test_fortran_cube_trace_does_not_treat_vendored_cfitsio_as_the_tool():
@@ -106,3 +106,28 @@ def test_publication_retries_malformed_json_once_without_replaying_bad_content(t
     assert result["provider"]["initialValidation"]["category"] == "response_invalid_json"
     assert result["suggestion"]["inputs"][0]["name"] == "value"
     assert "opaque provider reply" not in str(result)
+
+
+def test_cited_file_artifacts_survive_without_claiming_a_runnable_binding():
+    import copy
+    import pytest
+    from trail.autofill_interface import publication_interface
+    from trail.autofill_diagnostics import SuggestionValidationError
+
+    value = {"inputs": [{"name": "cube", "type": "file"}],
+             "outputs": [{"name": "model_cube", "type": "file"}],
+             "warnings": [], "invocation": {"mode": "unknown"},
+             "evidence": [{"direction": "input", "name": "cube"},
+                          {"direction": "output", "name": "model_cube"}]}
+    result = publication_interface(value, {"kind": "documented-artifacts"})
+    assert result["inputs"] == value["inputs"] and result["outputs"] == value["outputs"]
+    assert result["invocation"] == {"mode": "unknown"}
+    assert "no verified executable binding" in result["warnings"][0]
+    assert value["warnings"] == []
+    for invalid in ({**value, "invocation": {"mode": "argv"}},
+                    {**value, "evidence": value["evidence"][:1]},
+                    {**value, "inputs": [{"name": "cube", "type": "object"}]}):
+        with pytest.raises(SuggestionValidationError):
+            publication_interface(copy.deepcopy(invalid), {"kind": "documented-artifacts"})
+    with pytest.raises(SuggestionValidationError):
+        publication_interface(value, {"kind": "unknown"})
