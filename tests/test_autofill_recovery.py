@@ -74,6 +74,12 @@ class BoundedPublicationCorrectionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(correction["attempt"], 1)
                 self.assertTrue(correction["previousSuggestionIsUntrusted"])
                 self.assertEqual(correction["previousSuggestion"], bad)
+                facts = correction["configurationBindingFacts"]
+                self.assertFalse(facts["configurationPortMatchesValidatedInput"])
+                self.assertFalse(facts["configurationPortAlsoListedAsTransport"])
+                self.assertTrue(facts["allTransportPortsMatchValidatedInputs"])
+                self.assertIn({"name": "config_file", "type": "object"}, facts["validatedInputs"])
+                self.assertNotIn("missing_configuration", [port["name"] for port in facts["validatedInputs"]])
                 self.assertEqual(correction["feedback"]["location"], "dataInterface.configurationPort")
                 self.assertNotIn("missing_configuration", correction["feedback"]["expectedRule"])
                 self.assertEqual(result["suggestion"]["name"], good["publication"]["name"]["value"])

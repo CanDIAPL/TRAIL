@@ -16,7 +16,7 @@ from pathlib import Path
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_diagnostics import SuggestionValidationError
 from .autofill_provider import ProviderResult
-from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS,
+from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS, configuration_binding_facts,
     PUBLICATION_CORRECTION_MIN_SECONDS, PUBLICATION_MODEL_SECONDS, correction_feedback, correction_context)
 from .autofill_publication import (PUBLICATION_PROMPT_VERSION, publication_configuration,
                                    publication_context, publication_identity, validate_publication, publication_cacheable)
@@ -353,6 +353,7 @@ class AutofillService:
                         raise _publication_timeout()
                     observation = raw.observation if isinstance(raw, ProviderResult) else {}
                     raw = raw.suggestion if isinstance(raw, ProviderResult) else raw
+                    normalized_inputs = None
                     try:
                         if publication:
                             json_data(raw, max_bytes=131072)
@@ -371,6 +372,7 @@ class AutofillService:
                             suggestion = validate_suggestion(
                                 {key: raw[key] for key in ("inputs", "outputs", "invocation", "evidence", "warnings")},
                                 source, configuration_port=configuration_port)
+                            normalized_inputs = suggestion["inputs"]
                             suggestion = publication_interface(suggestion, selection)
                             metadata, citations, warnings, missing, logo = validate_publication(raw, source, publication)
                             if (not (set(metadata) - {"logoIcon", "bannerId"})
@@ -403,7 +405,12 @@ class AutofillService:
                         # A rejected oversized/non-JSON candidate is never put back
                         # into a prompt. Every retry uses the complete strict validator.
                         json_data(raw, max_bytes=131072)
-                        candidate_context = correction_context(context, copy.deepcopy(raw), feedback)
+                        binding_facts = (
+                            configuration_binding_facts(normalized_inputs, selection)
+                            if feedback["category"] == "publication_configuration_binding" and normalized_inputs is not None
+                            else None
+                        )
+                        candidate_context = correction_context(context, copy.deepcopy(raw), feedback, binding_facts=binding_facts)
                         if len(json.dumps(candidate_context, allow_nan=False).encode()) > 900000:
                             raise exc
                         correction = feedback

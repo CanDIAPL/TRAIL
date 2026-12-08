@@ -71,7 +71,20 @@ def correction_feedback(error):
     return {**diagnostic, "expectedRule": rule}
 
 
-def correction_context(context, candidate, feedback):
+def configuration_binding_facts(inputs, selection):
+    """Describe the actual validated input names; never promote a model alias."""
+    names = {port["name"] for port in inputs}
+    name = selection["configurationPort"]
+    transport = selection["transportInputs"]
+    return {
+        "validatedInputs": [{"name": port["name"], "type": port["type"]} for port in inputs],
+        "configurationPortMatchesValidatedInput": name in names,
+        "configurationPortAlsoListedAsTransport": name in transport,
+        "allTransportPortsMatchValidatedInputs": set(transport) <= names,
+    }
+
+
+def correction_context(context, candidate, feedback, *, binding_facts=None):
     # The caller bounds JSON and deep-copies this entire context for each provider
     # call. No new files, retrieval, catalogue choices or model permissions exist.
     return {
@@ -81,6 +94,7 @@ def correction_context(context, candidate, feedback):
             "previousSuggestionIsUntrusted": True,
             "previousSuggestion": candidate,
             "feedback": feedback,
+            **({"configurationBindingFacts": binding_facts} if binding_facts is not None else {}),
             "instruction": (
                 "Correct this untrusted prior proposal using exactly the same inspected files and catalogue. "
                 "Keep supported claims and citations, but verify all nine response keys again. "
@@ -88,6 +102,11 @@ def correction_context(context, candidate, feedback):
                 "array item types or execution bindings. If support cannot be established, omit the whole "
                 "unsupported claim with an honest review reason; never retain an uncited value. "
                 "Preserve all sourced coupled constraints. Never call unavailable evidence absent everywhere."
+                " For a configuration binding correction, configurationBindingFacts describe the inputs"
+                " that survived validation, not new source evidence. Restate the single sourced logical"
+                " JSON Object as a declared input, use its exact input name as configurationPort, and"
+                " list only other declared transport inputs. Do not bind the CLI flag or filename as"
+                " an additional scientific data port."
             ),
         },
     }
