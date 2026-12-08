@@ -12,7 +12,7 @@ VALIDATION_CATEGORIES = frozenset({
     "evidence_collection", "evidence_reference", "warning_collection", "warning_value",
     "invalid_contract", "publication_field", "publication_claim_shape",
     "publication_evidence_collection", "publication_evidence_required",
-    "publication_evidence_reference", "publication_missing_fields",
+    "publication_evidence_reference", "publication_missing_fields", "publication_no_factual_content",
     "publication_logo_candidate", "publication_interface_kind",
     "publication_interface_shape", "publication_interface_unknown_ports",
     "publication_configuration_selection", "publication_configuration_binding", "publication_configuration_array_items", "publication_configuration_reclassification",
@@ -28,7 +28,7 @@ HELPER_PHASES = frozenset({"input", "runtime", "sdkImport", "client", "start", "
 HELPER_CATEGORIES = frozenset({
     "sdk_failure", "controlled_failure", "filesystem_permission", "missing_file_or_executable",
     "network", "runtime_environment", "authentication", "sdk_runtime", "configuration_or_protocol",
-    "timeout", "response_missing", "response_too_large", "response_invalid_json",
+    "timeout", "response_missing", "response_too_large", "response_invalid_json", "context_missing", "context_changed", "context_truncated",
 })
 ERROR_CODES = frozenset({
     "suggestion_invalid", "provider_failed", "provider_unavailable", "provider_timeout",
@@ -82,3 +82,43 @@ class SuggestionValidationError(ValidationError):
     def __init__(self, category: str, location: str, message: str):
         super().__init__(message)
         self.diagnostic = safe_diagnostic({"stage": "validation", "category": category, "location": location})
+
+
+def safe_provider_observation(value):
+    """Keep only finite transport measurements; never source, model text or paths."""
+    if not isinstance(value, dict) or not isinstance(value.get("requestContext"), dict):
+        return None
+    source = value["requestContext"]
+    if not isinstance(source.get("sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", source["sha256"]):
+        return None
+    context = {"sha256": source["sha256"]}
+    for key in ("bytes", "sourceFiles", "sourceBytes", "transformedBytes"):
+        item = source.get(key)
+        if type(item) is int and 0 <= item <= 1_000_000_000:
+            context[key] = item
+        elif key == "transformedBytes" and item is None:
+            context[key] = None
+    for key in ("publicationContractPresent", "transformedObserved", "originalPromptMatched", "transformedContainsOriginal"):
+        if type(source.get(key)) is bool:
+            context[key] = source[key]
+    transformed = source.get("transformedSha256")
+    if transformed is None or isinstance(transformed, str) and re.fullmatch(r"[a-f0-9]{64}", transformed):
+        context["transformedSha256"] = transformed
+    result = {"requestContext": context}
+    fields = {
+        "advertisedLimits": ("maxPromptTokens", "maxOutputTokens", "maxContextWindowTokens"),
+        "usage": ("inputTokens", "outputTokens", "maxPromptTokens", "maxOutputTokens"),
+        "contextUsage": ("currentTokens", "tokenLimit", "messagesLength", "systemTokens", "conversationTokens",
+                         "toolDefinitionsTokens", "mcpToolsTokens", "totalTokens", "promptTokenLimit", "limit", "bufferTokens"),
+        "truncation": ("events", "tokensRemoved"),
+    }
+    for section, keys in fields.items():
+        row = value.get(section)
+        if isinstance(row, dict):
+            result[section] = {key: row[key] for key in keys
+                               if type(row.get(key)) is int and 0 <= row[key] <= 1_000_000_000}
+    usage = value.get("usage", {})
+    finish = usage.get("finishReason") if isinstance(usage, dict) else None
+    if isinstance(finish, str) and finish in {"stop", "length", "max_tokens", "max_output_tokens", "tool_calls", "end_turn", "stop_sequence"}:
+        result.setdefault("usage", {})["finishReason"] = finish
+    return result

@@ -34,6 +34,7 @@ _RULES = {
     "publication_evidence_required": "Every nonempty factual claim needs its own inspected-source citation; only logoIcon and bannerId may be aesthetic.",
     "publication_evidence_reference": "Each metadata citation must use an inspected path and exact displayed original line range supporting that whole claim.",
     "publication_missing_fields": "missingFields is a bounded list of permitted omitted field names, plus inputs or outputs when unestablished.",
+    "publication_no_factual_content": "The supplied context.publication contains the allowed fields, limits and catalogue. Recheck those controls and the inspected numbered source files. Recover independently supported identity and descriptive facts even when scientific I/O or units remain unresolved; cite every factual claim. Artwork alone is not a useful publication draft. Do not invent facts or citations when evidence is insufficient.",
     "publication_logo_candidate": "logoCandidate is null or exactly one supplied inspected branding-candidate id.",
     "publication_interface_kind": "Select exactly one supported dataInterface kind: direct, json-configuration, or unknown.",
     "publication_interface_shape": "For direct or unknown, dataInterface has exactly the kind key.",

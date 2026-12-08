@@ -9,7 +9,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from trail.autofill import AutofillService
-from trail.autofill_diagnostics import SuggestionValidationError, safe_diagnostic, safe_error_code
+from trail.autofill_diagnostics import SuggestionValidationError, safe_diagnostic, safe_error_code, safe_provider_observation
 from trail.autofill_documents import PublicDocumentReader
 from trail.autofill_publication import validate_publication
 from trail.autofill_sources import SourceRevision
@@ -29,6 +29,34 @@ class FiniteDiagnosticTests(unittest.TestCase):
             self.assertIn(result["stage"], {"validation", "helper", "service"})
         self.assertEqual(safe_error_code("Bearer private-secret"), "autofill_failed")
         self.assertEqual(safe_error_code(["private-secret"]), "autofill_failed")
+
+    def test_provider_observation_retains_only_bounded_transport_facts(self):
+        raw = {
+            "requestContext": {"sha256": "a" * 64, "bytes": 240, "sourceFiles": 2,
+                "sourceBytes": True, "publicationContractPresent": True,
+                "transformedObserved": True, "originalPromptMatched": True,
+                "transformedContainsOriginal": True, "transformedBytes": 300,
+                "transformedSha256": "b" * 64, "prompt": "private-source-secret"},
+            "advertisedLimits": {"maxPromptTokens": 128000, "model": "private-source-secret"},
+            "usage": {"inputTokens": 12, "outputTokens": -1, "finishReason": "stop",
+                "content": "private-source-secret"},
+            "contextUsage": {"totalTokens": 20, "limit": 1_000_000_001},
+            "truncation": {"events": 0, "tokensRemoved": 0, "performedBy": "private-source-secret"},
+            "reply": "private-source-secret",
+        }
+        observed = safe_provider_observation(raw)
+        self.assertNotIn("private", json.dumps(observed))
+        self.assertEqual(observed["requestContext"]["sha256"], "a" * 64)
+        self.assertNotIn("sourceBytes", observed["requestContext"])
+        self.assertEqual(observed["usage"], {"inputTokens": 12, "finishReason": "stop"})
+        self.assertEqual(observed["contextUsage"], {"totalTokens": 20})
+        self.assertEqual(observed["truncation"], {"events": 0, "tokensRemoved": 0})
+        for finish in (["private-source-secret"], {"secret": True}, "private-source-secret", None):
+            raw["usage"]["finishReason"] = finish
+            self.assertNotIn("finishReason", safe_provider_observation(raw)["usage"])
+        for invalid in (None, [], {}, {"requestContext": {"sha256": "private-source-secret"}},
+                        {"requestContext": {"sha256": ["a" * 64]}}):
+            self.assertIsNone(safe_provider_observation(invalid))
 
     def test_cited_claim_failure_has_the_actual_field_and_row(self):
         source = Source().read(SourceRevision("owner/repo", "a" * 40))

@@ -231,3 +231,24 @@ test('a bound source offers only requested metadata unit declarations, with blan
     assert.deepEqual(JSON.parse(calls.find(call=>call.url.endsWith('/units')).options.body).units,[{path:['hdus',0,'header','CRVAL1'],units:'deg'}]);runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Use for runs').click();assert.equal(bindings[0][1].sourceId,nextId);
   }finally{runtime.restore();}
 });
+
+test('sample unit issues identify the selected FITS HDU and stay outside run configuration',async()=>{
+  const pipeline=graph();pipeline.tasks[0].outputs[0].fileSchema={schemaVersion:1,format:'fits',hdus:[{selector:{index:4},kind:'image',data:{dtype:'float64',shape:[9,9],units:'1'}}]};
+  const state={ownerEpoch:1,revision:1,graph:pipeline,configuration:{parameters:{},inputs:{}},samples:{data:{sourceId,label:'PSF sample'}},baseTypes:[]};
+  let preview;const calls=[];
+  const runtime=fixtureRuntime('<html><body></body></html>',async(url,options)=>{
+    calls.push({url,options});if(url.endsWith('/session/identity'))return response({csrf_token:'csrf-test'});
+    if(url.endsWith('/inspect'))return response({source:{id:sourceId,label:'PSF sample'},inspection:{format:'fits'},compatibility:{status:'unverified',issues:[{path:'fileSchema.hdus[0].data.units',code:'units_unknown',message:'The source does not declare unambiguous units required by this input.',unverified:true}]}});
+    return response({});
+  });
+  try{
+    const controller=createSourceManager({document:runtime.doc,basePath:'/workspace',getState:()=>state,onBind(){},onPreview:value=>preview=value});
+    await controller.check(pipeline.tasks[0]);
+    assert.equal(preview.nodes.data,'unverified');
+    assert.match(preview.issues[0].message,/^HDU 4 units: The source/);
+    assert.deepEqual(state.configuration,{parameters:{},inputs:{}});
+    assert.equal(calls.filter(call=>call.url.endsWith('/jobs')).length,0);
+    controller.open(pipeline.tasks[0],'sample');for(let i=0;i<4;i++)await runtime.settle();
+    assert.match(runtime.doc.querySelector('.source-issues').textContent,/HDU 4 units:/);
+  }finally{runtime.restore();}
+});

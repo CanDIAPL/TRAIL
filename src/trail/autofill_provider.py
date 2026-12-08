@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import signal
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .autofill_sources import AutofillError, configured_secret
+from .autofill_diagnostics import safe_provider_observation
 
 
 @dataclass(frozen=True)
@@ -120,13 +122,16 @@ class CopilotProvider:
             value = json.loads(stdout)
         except (ValueError, UnicodeDecodeError):
             raise AutofillError("provider_invalid_response", "Copilot returned an invalid helper response", 502) from None
+        observation = safe_provider_observation(value.get("observation")) if isinstance(value, dict) else None
+        if mode == "suggest" and observation is not None:
+            logging.getLogger("uvicorn.error").info("Auto-fill provider context %s", json.dumps(observation, sort_keys=True))
         if not isinstance(value, dict) or not value.get("ok"):
             # Only a small fixed helper error vocabulary crosses this boundary.
-            messages = {"model_unavailable": "The requested model is not enabled for this Copilot account", "effort_unavailable": "The requested reasoning effort is not advertised for this Copilot model", "effort_mismatch": "Copilot reported a different reasoning effort", "suggestion_invalid": "Copilot returned invalid suggestion JSON", "provider_timeout": "Copilot exceeded its operation timeout"}
+            messages = {"model_unavailable": "The requested model is not enabled for this Copilot account", "effort_unavailable": "The requested reasoning effort is not advertised for this Copilot model", "effort_mismatch": "Copilot reported a different reasoning effort", "suggestion_invalid": "Copilot could not produce a verified suggestion", "provider_timeout": "Copilot exceeded its operation timeout"}
             code = value.get("code") if isinstance(value, dict) else None
             code = code if code in messages else "provider_failed"
             phases = {"input", "runtime", "sdkImport", "client", "start", "models", "createSession", "send", "response"}
-            categories = {"sdk_failure", "controlled_failure", "filesystem_permission", "missing_file_or_executable", "network", "runtime_environment", "authentication", "sdk_runtime", "configuration_or_protocol", "timeout", "response_missing", "response_too_large", "response_invalid_json"}
+            categories = {"sdk_failure", "controlled_failure", "filesystem_permission", "missing_file_or_executable", "network", "runtime_environment", "authentication", "sdk_runtime", "configuration_or_protocol", "timeout", "response_missing", "response_too_large", "response_invalid_json", "context_missing", "context_changed", "context_truncated"}
             phase = value.get("phase") if isinstance(value, dict) else None
             category = value.get("category") if isinstance(value, dict) else None
             diagnostic = {"stage": "helper", "phase": phase if isinstance(phase, str) and phase in phases else "runtime",

@@ -400,3 +400,51 @@ test('conversion step progress uses the supplied readable label while ordinary t
     assert.match(steps.textContent,/source/);assert.match(steps.textContent,/target/);
   }finally{instance.destroy();}
 });
+
+test('new execution adapter choices omit legacy AstroPhot while imported legacy tasks remain editable',async()=>{
+  const legacy={id:'astrophot.joint.v1',label:'astrophot.joint.v1',inputs:[],outputs:[port('result','object')]};
+  const approved={id:'mmp.12345678-1234-4234-8234-123456789abc.87654321-4321-4321-8321-cba987654321',label:'AstroPhot',inputs:[],outputs:[port('result','object')]};
+  const sourceAdapter={id:'candiapl.source.v1',label:'Source',inputs:[],outputs:[port('value','file')]};
+  const runtime=fixtureRuntime(html,async url=>url.endsWith('/adapters')?response({adapters:[sourceAdapter,legacy,approved],tools:[]}):url.endsWith('/types')?response(types):response({valid:true,runnable:true,connections:[],errors:[],warnings:[]}));
+  const open=async adapter=>{
+    const value={schemaVersion:1,pipeline:{id:'example',tasks:[{id:'data',adapter,inputs:[],outputs:[port('value','file')]}],connections:[],externalInputs:[]}};
+    const file=runtime.doc.getElementById('draft-file');file.files=[{size:500,text:async()=>JSON.stringify(value)}];file.dispatch('change');await runtime.settle();
+    runtime.doc.getElementById('tab-wrappers').click();const selected=runtime.doc.getElementById('wrapper-tool');selected.value='data';selected.dispatch('change');
+    return runtime.doc.getElementById('definition-adapter');
+  };
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();
+    const fresh=await open('candiapl.source.v1');
+    assert(!fresh.children.some(option=>option.value===legacy.id));
+    assert.equal(fresh.children.filter(option=>option.textContent==='AstroPhot').length,1);
+    const historical=await open(legacy.id);
+    assert(historical.children.some(option=>option.value===legacy.id));
+    assert.equal(historical.value,legacy.id);
+  }finally{runtime.restore();}
+});
+
+test('a test-only Source asks for run data and cannot submit its sample as a run input',async()=>{
+  const calls=[],sourceAdapter={id:'candiapl.source.v1',label:'Source',inputs:[],outputs:[port('value','file')]};
+  const runtime=fixtureRuntime(html,async(url,options)=>{
+    calls.push({url,options});if(url.endsWith('/adapters'))return response({adapters:[sourceAdapter],tools:[]});
+    if(url.endsWith('/types'))return response(types);if(url.endsWith('/validate-pipeline'))return response({valid:true,runnable:true,connections:[],errors:[],warnings:[]});
+    return response({jobs:[]});
+  });
+  const value={schemaVersion:1,pipeline:{id:'sample_only',tasks:[{id:'data',adapter:sourceAdapter.id,inputs:[],outputs:[port('value','file')]}],connections:[],externalInputs:[]},configuration:{parameters:{},inputs:{}},samples:{data:{sourceId:'source-'+'a'.repeat(24),label:'Private test sample'}}};
+  const open=async()=>{
+    const file=runtime.doc.getElementById('draft-file');file.files=[{size:800,text:async()=>JSON.stringify(value)}];file.dispatch('change');await runtime.settle();await runtime.timers();
+  };
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();await open();
+    assert.equal(runtime.doc.getElementById('graph-status').textContent,'Choose run data');
+    assert.equal(runtime.doc.getElementById('run-open').disabled,false);
+    runtime.doc.getElementById('run-open').click();assert.equal(runtime.doc.getElementById('run-dialog').open,true);
+    runtime.doc.getElementById('run-form').dispatch('submit');await runtime.settle();
+    assert.match(runtime.doc.getElementById('run-status').textContent,/choose data for this run/);
+    assert.equal(calls.filter(call=>call.url.endsWith('/jobs')&&call.options?.method==='POST').length,0);
+    runtime.doc.getElementById('run-dialog').close();
+    value.configuration.parameters.data={sourceId:'source-'+'b'.repeat(24)};await open();
+    assert.equal(runtime.doc.getElementById('graph-status').textContent,'Ready to run');
+    assert.equal(calls.filter(call=>call.url.endsWith('/jobs')&&call.options?.method==='POST').length,0);
+  }finally{runtime.restore();}
+});

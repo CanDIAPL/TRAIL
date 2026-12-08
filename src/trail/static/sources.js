@@ -4,6 +4,25 @@ import {unitInput} from "./contract-editor.js";
 import {canonicalUnit} from "./scientific-contracts.js";
 const sourceId = value => typeof value === "string" && /^source-[a-f0-9]{24}$/.test(value);
 
+/** Display the selected member, rather than its index in the declaration list. */
+export function sourceIssueMessage(issue, port) {
+  const message = issue.message || issue.code || "Source needs review";
+  let location = typeof issue.path === "string" ? issue.path.slice(0, 160) : "";
+  const match = /^fileSchema\.(hdus|datasets|groups)\[(\d+)\](.*)$/.exec(location);
+  if (match) {
+    const member = port?.fileSchema?.[match[1]]?.[Number(match[2])];
+    if (member) {
+      const selector = member.selector;
+      const name = match[1] === "hdus" ? `HDU ${selector?.name ?? selector?.index}${selector?.extver === undefined ? "" : ` · EXTVER ${selector.extver}`}` : member.path;
+      if (name) location = name + match[3].replace(/^\.data(?=\.|$)/, "").replaceAll(".", " ");
+    }
+  }
+  return location ? `${location}: ${message}` : message;
+}
+
+const labelledCompatibility = (compatibility, port) => compatibility && ({...compatibility,
+  issues: (compatibility.issues || []).map(issue => ({...issue, message: sourceIssueMessage(issue, port)}))});
+
 export function previewPaths(graph, taskId, firstEdges, validation, sourceStatus = "compatible") {
   const sourceState = sourceStatus === "compatible" ? "observed" : sourceStatus === "incompatible" ? "blocked" : "unverified";
   const edges = {}, nodes = {[taskId]: sourceState}, queue = [taskId], visited = new Set();
@@ -58,7 +77,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
     result.append(el("strong", "", source.label || "Selected data"));
     const count = inspection.hdus?.length ?? inspection.datasets?.length;
     result.append(el("p", "muted", `${inspection.format || source.format || "Data"}${count == null ? "" : ` · ${count} ${inspection.hdus ? "HDUs" : "datasets"}`}`));
-    const issues = data.compatibility?.issues || []; if (issues.length) {const list = el("ul", "source-issues"); for (const issue of issues) list.append(el("li", issue.severity === "error" ? "error" : "", issue.message || issue.code)); result.append(list);}
+    const issues = data.compatibility?.issues || []; if (issues.length) {const list = el("ul", "source-issues"); for (const issue of issues) list.append(el("li", issue.severity === "error" ? "error" : "", sourceIssueMessage(issue, configuredPort()))); result.append(list);}
     const file = data.suggestedPort?.fileSchema;
     if (file) {
       const tree = el("div", "inspection-tree");
@@ -165,10 +184,11 @@ export function createSourceManager({document: doc = document, basePath, getStat
     const started = operationEpoch(), revision = state.revision; onStatus("Checking sample types, units and file structure…");
     try {
       const self = await inspect(sample.sourceId, task.outputs[0]); if (!current(started) || getState().revision !== revision) return;
+      self.compatibility = labelledCompatibility(self.compatibility, task.outputs[0]);
       const first = {}, summary = [...(self.compatibility?.issues || [])];
       for (const edge of state.graph.connections.filter(edge => edge.from.task === task.id)) {
         if (self.compatibility?.status !== "compatible") first[edgeKey(edge)] = self.compatibility;
-        else if (!edge.from.path?.length && !edge.conversion) {const target = state.graph.tasks.find(tool => tool.id === edge.to.task)?.inputs.find(port => port.name === edge.to.input); const checked = await inspect(sample.sourceId, target); first[edgeKey(edge)] = checked.compatibility; summary.push(...(checked.compatibility?.issues || []));}
+        else if (!edge.from.path?.length && !edge.conversion) {const target = state.graph.tasks.find(tool => tool.id === edge.to.task)?.inputs.find(port => port.name === edge.to.input); const checked = await inspect(sample.sourceId, target); checked.compatibility = labelledCompatibility(checked.compatibility, target); first[edgeKey(edge)] = checked.compatibility; summary.push(...(checked.compatibility?.issues || []));}
         else first[edgeKey(edge)] = {status: "unverified", issues: [{message: "This projection or conversion is checked from its declared contract; no transformed sample was executed."}]};
         if (!current(started) || getState().revision !== revision) return;
       }

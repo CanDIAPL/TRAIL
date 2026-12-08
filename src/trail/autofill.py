@@ -373,6 +373,10 @@ class AutofillService:
                                 source, configuration_port=configuration_port)
                             suggestion = publication_interface(suggestion, selection)
                             metadata, citations, warnings, missing, logo = validate_publication(raw, source, publication)
+                            if (not (set(metadata) - {"logoIcon", "bannerId"})
+                                    and not suggestion["inputs"] and not suggestion["outputs"]):
+                                raise SuggestionValidationError("publication_no_factual_content", "publication",
+                                    "Auto-fill did not establish any cited publication facts or scientific I/O")
                             if selection.get("kind") == "unknown":
                                 warnings.insert(0, "A supported scientific data interface was not established from the inspected sources. Review inputs and outputs before publication.")
                             if metadata.get("headless") is True:

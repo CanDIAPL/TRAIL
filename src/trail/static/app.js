@@ -280,6 +280,7 @@ export function createTrailApp(doc = document, browser = window) {
   }
   function updateControls() {
     const validation = currentValidation(), settingsError = scienceConfigurationError();
+    const needsRunData = state.graph.tasks.some(task => task.adapter === "candiapl.source.v1" && !/^source-[a-f0-9]{24}$/.test(state.configuration.parameters[task.id]?.sourceId || ""));
     const badEdges = validation.connections?.filter(edge => edge.status === "incompatible" || !edge.status && !edge.compatible).length || 0;
     const decisions = validation.connections?.filter(edge => edge.status === "warning" && !edge.compatible).length || 0;
     const warnings = validation.connections?.filter(edge => edge.status === "warning" && edge.compatible).length || 0;
@@ -290,6 +291,7 @@ export function createTrailApp(doc = document, browser = window) {
     else if (decisions) {label.textContent = `${decisions} numeric ${decisions === 1 ? "decision" : "decisions"} needed`; label.classList.add("warning");}
     else if (state.validating) label.textContent = "Checking graph…";
     else if (state.validation?.valid && state.validation?.runnable && settingsError) {label.textContent = "Needs tool settings"; label.classList.add("warning");}
+    else if (state.validation?.valid && state.validation?.runnable && needsRunData) {label.textContent = "Choose run data"; label.classList.add("warning");}
     else if (state.validation?.valid && state.validation?.runnable) {label.textContent = warnings ? `Ready · ${warnings} numeric ${warnings === 1 ? "warning" : "warnings"}` : "Ready to run"; label.classList.add(warnings ? "warning" : "valid");}
     else if (state.validation?.valid) {label.textContent = warnings ? `Valid draft · ${warnings} numeric ${warnings === 1 ? "warning" : "warnings"}` : "Valid draft · runtime unavailable"; label.classList.add(warnings ? "warning" : "valid");}
     else label.textContent = validation.errors?.[0]?.message || "Graph needs attention";
@@ -550,7 +552,7 @@ export function createTrailApp(doc = document, browser = window) {
     $("wrapper-tool").value = id; $("definition-form").hidden = false; $("definition-empty").hidden = true; $("apply-definition").disabled = false;
     $("definition-name").value = state.definition.id; $("definition-description").value = state.definition.description || "";
     $("definition-adapter").replaceChildren();
-    for (const adapter of state.adapters) {const option = el("option", "", adapter.label || adapter.id); option.value = adapter.id; $("definition-adapter").append(option);}
+    for (const adapter of state.adapters.filter(adapter => adapter.id !== "astrophot.joint.v1" || task.adapter === adapter.id)) {const option = el("option", "", adapter.label || adapter.id); option.value = adapter.id; $("definition-adapter").append(option);}
     if (!state.adapters.some(adapter => adapter.id === state.definition.adapter)) {const option = el("option", "", "No installed runtime binding"); option.value = state.definition.adapter; $("definition-adapter").append(option);}
     $("definition-adapter").value = state.definition.adapter;
     portEditor.render(state.definition); const error = definitionError(); $("apply-definition").disabled = !!error; inline("definition-status", error || (state.definitionDirty ? "Unapplied changes" : ""), !!error); updateControls();

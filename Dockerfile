@@ -4,6 +4,15 @@ COPY src/trail/copilot/package.json src/trail/copilot/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
     && node --input-type=module -e "await import('@github/copilot-sdk')"
 
+# The native SDK handoff test has a loopback provider and no external network.
+FROM copilot AS copilot-handoff
+WORKDIR /opt/trail
+COPY src/trail/copilot/helper.mjs src/trail/copilot/context.mjs ./src/trail/copilot/
+COPY tests/copilot-native-handoff.test.mjs ./tests/
+RUN ln -s /opt/trail-copilot/node_modules ./src/trail/copilot/node_modules
+USER node
+CMD ["node", "--test", "tests/copilot-native-handoff.test.mjs"]
+
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TRAIL_STATE_DIR=/var/lib/trail
 WORKDIR /opt/trail

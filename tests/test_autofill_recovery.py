@@ -158,6 +158,49 @@ class BoundedPublicationCorrectionTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await service.close()
 
+    async def test_empty_factual_draft_uses_one_correction_with_the_same_source_context(self):
+        empty = model_result()
+        empty.update(publication={}, inputs=[], outputs=[], evidence=[],
+                     dataInterface={"kind": "unknown"}, warnings=[
+                         "Publication constraints and catalogue are not supplied in the available context."
+                     ])
+        provider = SequenceProvider(empty, model_result())
+        source = Source()
+        with tempfile.TemporaryDirectory() as directory:
+            service = self.service(directory, provider, source)
+            try:
+                result = await service.analyze("owner", request(), "owner/repo")
+                self.assertEqual(provider.calls, 2)
+                self.assertEqual(source.calls, 1)
+                self.assertEqual(result["suggestion"]["name"], "Actual package")
+                first, second = copy.deepcopy(provider.contexts)
+                correction = second.pop("correction")
+                self.assertEqual(first, second)
+                self.assertEqual(correction["feedback"]["category"], "publication_no_factual_content")
+                self.assertEqual(correction["feedback"]["location"], "publication")
+                self.assertEqual(result["provider"]["initialValidation"]["category"], "publication_no_factual_content")
+            finally:
+                await service.close()
+
+    async def test_empty_or_artwork_only_correction_is_not_success_and_is_not_cached(self):
+        for publication in ({}, {"logoIcon": claim("stars", cited=False),
+                                 "bannerId": claim("tool-astrophot", cited=False)}):
+            empty = model_result()
+            empty.update(publication=publication, inputs=[], outputs=[], evidence=[],
+                         dataInterface={"kind": "unknown"})
+            provider = SequenceProvider(empty)
+            with self.subTest(fields=list(publication)), tempfile.TemporaryDirectory() as directory:
+                service = self.service(directory, provider)
+                try:
+                    with self.assertRaises(AutofillError) as caught:
+                        await service.analyze("owner", request(), "owner/repo")
+                    self.assertEqual(caught.exception.code, "suggestion_invalid")
+                    self.assertEqual(caught.exception.diagnostic["category"], "publication_no_factual_content")
+                    self.assertEqual(provider.calls, 2)
+                    self.empty_cache(service)
+                finally:
+                    await service.close()
+
     async def test_source_access_and_provider_failures_never_trigger_correction(self):
         for code in ("repository_not_authorized", "provider_timeout", "provider_invalid_response"):
             provider = SequenceProvider(AutofillError(code, "Fixed safe failure", 502), model_result())

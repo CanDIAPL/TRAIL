@@ -60,6 +60,11 @@ jobs:
           node --test tests/scientific-contracts.test.mjs
           node --test tests/copilot-autofill.test.mjs
 
+      - name: Verify the installed Copilot SDK handoff without external networking
+        run: |
+          docker build --target copilot-handoff --tag trail-copilot-handoff:test .
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges trail-copilot-handoff:test
+
   docs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
