@@ -16,6 +16,29 @@ from ...cleanup import cancel_remote_step
 from ...metadata import ValidationError, identifier, json_data
 from ...security import private_json, upstream_json
 
+_SILKEN_OWNER_WAIT_SECONDS = 15 * 60
+_SILKEN_OWNER_WAIT_MESSAGES = {
+    409: "The job owner needs an active SILKEN sign-in to continue this pipeline",
+    503: "The owner's CANFAR workspace is still starting.",
+}
+
+
+def _silken_owner_not_ready(exc: BaseException) -> bool:
+    if not isinstance(exc, urllib.error.HTTPError):
+        return False
+    message = _SILKEN_OWNER_WAIT_MESSAGES.get(exc.code)
+    if message is None:
+        return False
+    try:
+        raw = exc.read(4097)
+        payload = json.loads(raw) if len(raw) <= 4096 else None
+    except (OSError, ValueError):
+        return False
+    finally:
+        exc.close()
+    return isinstance(payload, dict) and payload.get("error") == "pipeline_unavailable" and payload.get("message") == message
+
+
 def _fit_artifacts(artifacts: object) -> dict:
     """Reuse the authenticated response's paths; never fetch or open artifacts."""
     if type(artifacts) is not list:
@@ -73,6 +96,7 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
     path = "/api/trail/service/steps/" + urllib.parse.quote(step_id, safe="")
     deadline = time.monotonic() + min(86400, max(60, int(os.environ.get("TRAIL_STEP_TIMEOUT_SECONDS", "21600"))))
     failures = 0
+    owner_wait_until = None
     while time.monotonic() < deadline:
         if (workdir / "cancel").exists():
             cancel_remote_step(state_path, parameters["identity"], status="cancelled")
@@ -80,7 +104,21 @@ def _step(adapter: str, parameters: dict, inputs: dict) -> dict:
         try:
             status = upstream_json(url, path, token=token, owner_headers=owner_headers)
             failures = 0
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            owner_wait_until = None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if _silken_owner_not_ready(exc):
+                # The submitted worker may still finish while the owner is away.
+                # Only poll its existing ID; never resubmit or change identity.
+                now = time.monotonic()
+                if owner_wait_until is None:
+                    owner_wait_until = min(deadline, now + _SILKEN_OWNER_WAIT_SECONDS)
+                remaining = owner_wait_until - now
+                if remaining <= 0:
+                    cancel_remote_step(state_path, parameters["identity"], status="failed")
+                    raise TimeoutError("SILKEN owner workspace was not ready before the wait limit") from None
+                failures = 0
+                time.sleep(min(30, remaining))
+                continue
             failures += 1
             if failures > 6:
                 cancel_remote_step(state_path, parameters["identity"], status="failed")
