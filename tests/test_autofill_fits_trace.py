@@ -54,7 +54,7 @@ def test_publication_prompt_follows_actual_fits_reads_and_writes_and_invalidates
         "actual omission default",
     ):
         assert requirement.casefold() in prompt.casefold()
-    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-fits-source-trace-v2"
+    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-fits-source-trace-v3"
 
 
 def test_fortran_cube_trace_does_not_treat_vendored_cfitsio_as_the_tool():
@@ -70,3 +70,39 @@ def test_fortran_cube_trace_does_not_treat_vendored_cfitsio_as_the_tool():
     assert got["create_or_write"] == [4]
     assert not GitHubSourceReader._eligible("third_party/cfitsio/fitscore.c", "", publication=True)
     assert GitHubSourceReader._eligible(code["path"], "", publication=True)
+
+
+def test_publication_retries_malformed_json_once_without_replaying_bad_content(tmp_path):
+    import asyncio
+    from trail.autofill import AutofillError, AutofillService
+    from test_autofill import ProviderFixture, SourceFixture
+    from test_autofill_publication import model_result, request
+
+    class Provider(ProviderFixture):
+        def __init__(self):
+            super().__init__()
+            self.contexts = []
+
+        async def suggest(self, context):
+            self.contexts.append(context)
+            if len(self.contexts) == 1:
+                error = AutofillError("suggestion_invalid", "opaque provider reply", 502)
+                error.diagnostic = {"stage": "helper", "phase": "response", "category": "response_invalid_json"}
+                raise error
+            return model_result()
+
+    class PublicSource(SourceFixture):
+        def read(self, revision, authorization=None, *, publication=False):
+            assert publication is True
+            return super().read(revision, authorization)
+
+    provider = Provider()
+    result = asyncio.run(AutofillService(tmp_path, provider, source_reader=PublicSource())
+                         .analyze("fixture", request(), "owner/repo"))
+    assert len(provider.contexts) == 2
+    assert provider.contexts[1].pop("compactJsonRetry") is True
+    assert provider.contexts[1] == provider.contexts[0]
+    assert result["provider"]["validationAttempts"] == 2
+    assert result["provider"]["initialValidation"]["category"] == "response_invalid_json"
+    assert result["suggestion"]["inputs"][0]["name"] == "value"
+    assert "opaque provider reply" not in str(result)

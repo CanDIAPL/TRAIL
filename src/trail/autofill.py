@@ -381,6 +381,17 @@ class AutofillService:
                         raw = await asyncio.wait_for(operation, timeout=budget) if budget is not None else await operation
                     except asyncio.TimeoutError:
                         raise _publication_timeout() from None
+                    except AutofillError as exc:
+                        diagnostic = getattr(exc, "diagnostic", {})
+                        if (not publication or attempt != 0 or exc.code != "suggestion_invalid"
+                                or diagnostic.get("stage") != "helper" or diagnostic.get("phase") != "response"
+                                or diagnostic.get("category") != "response_invalid_json"
+                                or _model_budget(deadline) < PUBLICATION_CORRECTION_MIN_SECONDS):
+                            raise
+                        # No malformed model text is replayed or loosely parsed.
+                        correction = {"stage": "helper", "category": "response_invalid_json", "location": "$"}
+                        context = {**context, "compactJsonRetry": True}
+                        continue
                     if deadline is not None and _request_clock() >= deadline:
                         raise _publication_timeout()
                     observation = raw.observation if isinstance(raw, ProviderResult) else {}
