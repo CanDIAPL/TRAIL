@@ -2,6 +2,7 @@ import {button, element, icon} from "./ui.js";
 import {clone, validIdentifier, validateJsonData} from "./graph-model.js";
 import {arrayItem, chooseType, numericDtype, shapeLabel, withArrayItem} from "./type-shape.js";
 import {arrayItemsError, validPortSchema} from "./value-schema.js";
+import {createContractEditor, createFileStructureEditor, unitInput} from "./contract-editor.js";
 
 export function presetForPort(port, types) {
   return types.find(type => ["type", "semanticType", "mediaType"].every(key => (type.port?.[key] || "") === (port[key] || "")) && numericDtype(type.port) === numericDtype(port));
@@ -97,7 +98,7 @@ export function createPortEditor(root, {getTypes, onChange, document: doc = docu
     name.setAttribute("aria-label", `${kind} ${index + 1} name`);
     name.addEventListener("input", () => {port.name = name.value; changed();});
     let schema;
-    const picker = shapePicker(port, value => {port = value; task[kind][index] = value; schema.value = port.nestedSchema ? JSON.stringify(port.nestedSchema) : ""; updateCountLabels(); changed();}, `${kind} ${index + 1} type`);
+    const picker = shapePicker(port, value => {port = value; task[kind][index] = value; schema.value = port.nestedSchema ? JSON.stringify(port.nestedSchema) : ""; updateCountLabels(); changed(); render(task);}, `${kind} ${index + 1} type`);
     const remove = button("", "trash", "icon-button ghost", doc); remove.setAttribute("aria-label", `Remove ${kind} ${index + 1}`);
     remove.addEventListener("click", () => {task[kind].splice(index, 1); changed(); render(task);});
     fields.append(field("Name", name), field("Data type", picker), remove); row.append(fields);
@@ -115,16 +116,26 @@ export function createPortEditor(root, {getTypes, onChange, document: doc = docu
     nullable.addEventListener("change", () => {port.nullable = nullable.checked; changed();});
     const nullableField = el("label", "check-label"); nullableField.append(nullable, el("span", "", "Allow null"));
     advanced.append(field("Count", count), requiredField, nullableField);
-    for (const [key, label, maximum, wide] of [["description", "Description", 2048, true], ["units", "Units", 128, false], ["mediaType", "File format (MIME)", 128, false]]) {
+    for (const [key, label, maximum, wide] of [["description", "Description", 2048, true], ["mediaType", "File format (MIME)", 128, false]]) {
       const input = el("input"); input.value = port[key] || ""; input.maxLength = maximum;
       input.addEventListener("input", () => {if (input.value) port[key] = input.value; else delete port[key]; changed();});
       advanced.append(field(label, input, wide ? "wide" : ""));
     }
+    advanced.append(field("Units", unitInput({doc, value: port.units, label: `${kind} ${index + 1} units`, onChange: units => {if (units) port.units = units; else delete port.units; if (port.nestedSchema && typeof port.nestedSchema === "object") {delete port.nestedSchema.units; if (port.nestedSchema["x-trail"]) delete port.nestedSchema["x-trail"].units;} changed();}})));
     schema = el("textarea"); schema.rows = 2; schema.spellcheck = false; schema.maxLength = 8192; schema.value = typeof port.nestedSchema === "string" ? port.nestedSchema : port.nestedSchema ? JSON.stringify(port.nestedSchema) : "";
     schema.setAttribute("aria-label", `${kind} ${index + 1} advanced schema`);
     schema.addEventListener("input", () => {if (schema.value) port.nestedSchema = schema.value; else delete port.nestedSchema; picker.refresh(port); changed();});
-    advanced.append(field("Nested schema (JSON, optional)", schema, "wide"));
-    details.append(advanced); row.append(details); return row;
+    const raw = el("details", "wide"); raw.append(el("summary", "", "Advanced JSON"), field("Nested schema", schema)); advanced.append(raw);
+    details.append(advanced); row.append(details);
+    if (["object", "array", "number", "integer", "string", "boolean"].includes(port.type)) {
+      let initial; try {initial = typeof port.nestedSchema === "string" ? JSON.parse(port.nestedSchema) : port.nestedSchema || {type: port.type, ...(port.type === "object" ? {properties: {}} : {})};} catch {initial = {};}
+      const rules = el("details", "port-contract"); rules.append(el("summary", "", port.type === "object" || port.type === "array" ? "Fields & rules" : "Value rules"));
+      const editor = createContractEditor({document: doc, value: initial, label: `${kind} ${index + 1}`, fixedType: true, onChange: next => {port.nestedSchema = next; const units = next.units ?? next["x-trail"]?.units; if (units) port.units = units; schema.value = JSON.stringify(next); picker.refresh(port); changed();}}); rules.append(editor.element); row.append(rules);
+    }
+    if (port.type === "file") {
+      const editor = createFileStructureEditor({document: doc, value: port.fileSchema, format: port.mediaType?.includes("hdf5") ? "hdf5" : "fits", onChange: next => {if (next) {port.fileSchema = next; port.mediaType = next.format === "fits" ? "application/fits" : "application/x-hdf5";} else delete port.fileSchema; changed();}}); row.append(editor.element);
+    }
+    return row;
   }
   function render(value) {
     closePicker(); task = value; root.replaceChildren();

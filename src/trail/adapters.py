@@ -118,7 +118,8 @@ def dispatch(adapter_id: str, parameters: dict, inputs: dict, *, _numeric_passth
         if not isinstance(result, dict) or set(result) != {field["name"] for field in entry.outputs}:
             raise ValidationError("Adapter returned undeclared outputs")
         for port in entry.outputs:
-            validate_value(result[port["name"]], variable(port, "Installed output"))
+            if port["name"] not in getattr(entry, "configurable_outputs", frozenset()):
+                validate_value(result[port["name"]], variable(port, "Installed output"))
         json_data(result, max_bytes=4_194_304)
         if state_path is not None:
             private_json(state_path.with_name(task_id + ".outputs.json"), result)

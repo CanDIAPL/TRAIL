@@ -1,0 +1,192 @@
+import {button, element, icon, fixedPath} from "./ui.js";
+import {clone, edgeKey, localValidation} from "./graph-model.js";
+import {unitInput} from "./contract-editor.js";
+import {canonicalUnit} from "./scientific-contracts.js";
+const sourceId = value => typeof value === "string" && /^source-[a-f0-9]{24}$/.test(value);
+
+export function previewPaths(graph, taskId, firstEdges, validation, sourceStatus = "compatible") {
+  const sourceState = sourceStatus === "compatible" ? "observed" : sourceStatus === "incompatible" ? "blocked" : "unverified";
+  const edges = {}, nodes = {[taskId]: sourceState}, queue = [taskId], visited = new Set();
+  const priority = {observed: 0, declared: 1, unverified: 2, blocked: 3};
+  while (queue.length) {
+    const current = queue.shift(); if (visited.has(current)) continue; visited.add(current);
+    for (const [index, edge] of graph.connections.entries()) if (edge.from.task === current) {
+      const key = edgeKey(edge), declared = validation.connections?.find(item => item.index === index);
+      const actual = current === taskId ? firstEdges[key] : null;
+      const state = actual ? actual.status === "compatible" ? "observed" : actual.status === "incompatible" ? "blocked" : "unverified" : declared?.compatible ? "declared" : "blocked";
+      edges[key] = {status: state, issues: actual?.issues || declared?.errors || []};
+      if (!(edge.to.task in nodes) || priority[state] > priority[nodes[edge.to.task]]) nodes[edge.to.task] = state;
+      if (["observed", "declared"].includes(state)) queue.push(edge.to.task);
+    }
+  }
+  return {edges, nodes};
+}
+
+/** Browser-owned data picker. Private tokens exist only until one create POST. */
+export function createSourceManager({document: doc = document, basePath, getState, onBind, onPreview, onStatus = () => {}}) {
+  const base = fixedPath(basePath), el = (tag, cls, text) => element(tag, cls, text, doc), btn = (text, name, cls) => button(text, name, cls, doc);
+  let csrf = "", identity = null, epoch = 0, tabRender = 0, inspectionRequest = 0, chosenTask = null, mode = "run", activeTab = "files", selected = null, inspecting = false;
+  const dialog = el("dialog", "source-dialog"), heading = el("div", "dialog-heading"), title = el("h2", "", "Choose data"), close = btn("", "close", "icon-button"); title.id = "source-dialog-heading"; dialog.setAttribute("aria-labelledby", title.id); close.setAttribute("aria-label", "Close data picker"); close.addEventListener("click", () => dialog.close()); heading.append(title, close);
+  const modeRow = el("div", "source-modes"), tabs = el("div", "source-tabs"), content = el("div", "source-picker-content"), status = el("p", "inline-status"), result = el("div", "source-result"), actions = el("div", "form-actions"); status.setAttribute("role", "status");
+  for (const [value, text, symbol] of [["run", "Pipeline input", "database"], ["sample", "Test sample", "flask"]]) {const control = btn(text, symbol); control.dataset.mode = value; control.addEventListener("click", () => {mode = value; renderMode();}); modeRow.append(control);}
+  for (const [value, text, symbol] of [["upload", "Upload", "upload"], ["files", "ARC / Vault", "folder"], ["silken", "SILKEN", "eye"], ["url", "URL", "link"]]) {const control = btn(text, symbol); control.dataset.tab = value; control.addEventListener("click", () => {activeTab = value; renderTab();}); tabs.append(control);}
+  const observedLabel = el("label", "check-label"), observed = el("input"); observed.type = "checkbox"; observedLabel.append(observed, el("span", "", "Use observed type and file structure")); const use = btn("Use for runs", "check", "primary"); use.disabled = true; actions.append(observedLabel, use); dialog.append(heading, modeRow, tabs, content, status, result, actions); doc.body.append(dialog);
+  const operationEpoch = () => `${epoch}:${getState().ownerEpoch}`;
+  const current = value => value === operationEpoch();
+  function renderMode() {for (const control of modeRow.children) control.setAttribute("aria-pressed", String(control.dataset.mode === mode)); use.querySelector("span").textContent = mode === "run" ? "Use for runs" : "Keep test sample";}
+  async function session() {
+    if (!base) throw new Error("This deployment has no SILKEN data service."); if (csrf) return;
+    const started = operationEpoch(), response = await fetch(base + "/session/identity", {credentials: "same-origin", cache: "no-store", redirect: "error"});
+    const data = await response.json(); if (!current(started)) throw new DOMException("The account changed.", "AbortError");
+    if (!response.ok || typeof data.csrf_token !== "string") throw new Error("Open SILKEN to start your signed-in data workspace."); csrf = data.csrf_token; identity = data;
+  }
+  async function api(suffix, {method = "GET", body, upload} = {}) {
+    await session(); const started = operationEpoch(), headers = {Accept: "application/json"};
+    if (method !== "GET") headers["X-CSRF-Token"] = csrf;
+    if (upload) {headers["Content-Type"] = "application/octet-stream"; headers["X-SILKEN-Filename"] = encodeURIComponent(upload.name);}
+    else if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(base + suffix, {method, credentials: "same-origin", cache: "no-store", redirect: "error", headers, ...(upload ? {body: upload} : body === undefined ? {} : {body: JSON.stringify(body)})});
+    let data; try {data = await response.json();} catch {data = {};}
+    if (!current(started)) throw new DOMException("The account changed.", "AbortError");
+    if (!response.ok) {if (response.status === 401) {csrf = ""; identity = null;} const message = typeof data.error === "string" ? data.error : typeof data.detail === "string" ? data.detail : "The data source could not be inspected."; throw new Error(message.slice(0, 240));}
+    return data;
+  }
+  async function inspect(id, expectedPort) {if (!sourceId(id)) throw new Error("Choose a valid owned data source."); return api(`/api/trail/sources/${id}/inspect`, {method: "POST", body: expectedPort ? {expectedPort} : {}});}
+  function configuredPort() {const port = chosenTask?.outputs[0]; return port && (port.fileSchema || port.nestedSchema || port.units || port.mediaType) ? port : undefined;}
+  function showInspection(data) {
+    result.replaceChildren(); const inspection = data.inspection || {}, source = data.source || {};
+    result.append(el("strong", "", source.label || "Selected data"));
+    const count = inspection.hdus?.length ?? inspection.datasets?.length;
+    result.append(el("p", "muted", `${inspection.format || source.format || "Data"}${count == null ? "" : ` · ${count} ${inspection.hdus ? "HDUs" : "datasets"}`}`));
+    const issues = data.compatibility?.issues || []; if (issues.length) {const list = el("ul", "source-issues"); for (const issue of issues) list.append(el("li", issue.severity === "error" ? "error" : "", issue.message || issue.code)); result.append(list);}
+    const file = data.suggestedPort?.fileSchema;
+    if (file) {
+      const tree = el("div", "inspection-tree");
+      for (const kind of ["hdus", "datasets", "groups"]) for (const member of file[kind] || []) {const name = member.path || member.selector?.name || `HDU ${member.selector?.index}`; tree.append(el("div", "", `${name}${member.data ? ` · ${member.data.dtype} [${member.data.shape.join(" × ")}] · ${member.data.units || "units not specified"}` : ""}`));} result.append(tree);
+    }
+    const missing = [];
+    const numeric = node => {
+      if (!node) return false; if (/^(?:float|int|uint|complex)/.test(node.dtype || "")) return true;
+      const types = (Array.isArray(node.type) ? node.type : [node.type]).filter(type => type !== "null");
+      return types.length === 1 && (["number", "integer"].includes(types[0]) || types[0] === "array" && numeric(node.items));
+    };
+    for (const collection of ["hdus", "datasets"]) for (const [index, member] of (inspection[collection] || []).entries()) {
+      const name = member.path || member.name || member.selector?.name || `HDU ${index}`;
+      if (numeric(member.data) && !canonicalUnit(member.data.units) && !["declared", "asserted", "conflicting"].includes(member.data.unitStatus)) missing.push({path: [collection, index, "data"], label: name});
+      for (const [columnName, column] of Object.entries(member.columns || {})) if (numeric(column) && !canonicalUnit(column.units) && !["declared", "asserted", "conflicting"].includes(column.unitStatus)) missing.push({path: [collection, index, "columns", columnName], label: `${name}.${columnName}`});
+    }
+    for (const column of inspection.columns || []) if (numeric(column) && !canonicalUnit(column.units || column.unit) && !["declared", "asserted", "conflicting"].includes(column.unitStatus)) missing.push({path: ["columns", column.name], label: column.name});
+    for (const option of inspection.unitDeclarationOptions || []) if (Array.isArray(option.path) && !missing.some(item => JSON.stringify(item.path) === JSON.stringify(option.path))) missing.push({path: option.path, label: `${option.label}${option.expectedUnits ? ` · needs ${option.expectedUnits}` : ""}`});
+    if (missing.length) {
+      const details = el("details", "source-unit-declarations"), entries = new Map(); details.append(el("summary", "", `${missing.length} numeric ${missing.length === 1 ? "field has" : "fields have"} no units`));
+      details.append(el("p", "muted", "If you know these units, declare them here. They remain marked as your declaration; the original file is unchanged."));
+      const rows = el("div", "source-unit-fields");
+      const confirmLabel = el("label", "check-label"), acknowledge = el("input"); acknowledge.type = "checkbox"; confirmLabel.append(acknowledge, el("span", "", "I have checked these units")); const apply = btn("Confirm units", "check"); apply.disabled = true;
+      const update = () => {apply.disabled = !acknowledge.checked || ![...entries.values()].some(item => canonicalUnit(item.units));};
+      for (const field of missing) {const label = el("label", "", field.label); label.append(unitInput({doc, label: `${field.label} declared units`, onChange: units => {entries.set(JSON.stringify(field.path), {path: field.path, units}); update();}})); rows.append(label);}
+      acknowledge.addEventListener("change", update);
+      apply.addEventListener("click", async () => {const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; use.disabled = true; apply.disabled = true; status.textContent = "Saving your unit declarations…"; try {const created = await api(`/api/trail/sources/${source.id}/units`, {method: "POST", body: {acknowledged: true, units: [...entries.values()].filter(item => canonicalUnit(item.units))}}); const next = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = next; showInspection(next); status.textContent = "Units recorded on a private, byte-identical source snapshot."; use.disabled = false;} catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") {status.textContent = error.message; use.disabled = false; update();}} finally {if (current(started) && requestId === inspectionRequest) inspecting = false;}});
+      details.append(rows, confirmLabel, apply); result.append(details);
+    }
+  }
+  async function create(body, upload) {
+    if (inspecting) return; const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; use.disabled = true; status.textContent = "Inspecting data…";
+    try {
+      const created = await api(upload ? "/api/trail/sources/upload" : "/api/trail/sources", {method: "POST", body, upload});
+      if (!sourceId(created.source?.id)) throw new Error("The source service returned an invalid data binding.");
+      const data = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = !chosenTask.outputs[0]?.fileSchema && !chosenTask.outputs[0]?.nestedSchema; use.disabled = false; status.textContent = "Ready. Review the structure and units.";
+    } catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;} finally {if (current(started) && requestId === inspectionRequest) inspecting = false;}
+  }
+  function input(label, type = "text", placeholder = "") {const field = el("label", "", label), control = el("input"); control.type = type; control.placeholder = placeholder; field.append(control); return {field, control};}
+  async function renderTab() {
+    const renderId = ++tabRender;
+    content.replaceChildren(); status.textContent = ""; for (const control of tabs.children) control.setAttribute("aria-pressed", String(control.dataset.tab === activeTab));
+    if (activeTab === "upload") {const file = input("Local file", "file"); file.control.accept = ".fits,.fit,.fts,.h5,.hdf5,.csv,.json"; file.control.addEventListener("change", () => {const chosen = file.control.files?.[0]; if (chosen) create(undefined, chosen);}); content.append(file.field);}
+    if (activeTab === "url") {
+      const url = input("Data URL", "url", "https://…"), token = input("Bearer token · optional", "password"); token.control.autocomplete = "off"; token.control.maxLength = 8192; url.control.maxLength = 4096;
+      const fetchButton = btn("Inspect URL", "search"); fetchButton.addEventListener("click", async () => {let value; try {value = new URL(url.control.value); if (!["http:", "https:"].includes(value.protocol) || value.username || value.password || token.control.value && value.protocol !== "https:") throw new Error();} catch {status.textContent = "Use a public HTTP(S) URL. A bearer token requires HTTPS."; return;} const bearerToken = token.control.value; token.control.value = ""; await create({kind: "url", url: value.href, ...(bearerToken ? {bearerToken} : {})});});
+      content.append(url.field, token.field, el("small", "muted", "The token is used once to fetch this file and is never saved in the pipeline."), fetchButton);
+    }
+    if (activeTab === "files") {
+      const path = input("Folder", "text", "/arc/home/…"), locations = el("div", "source-locations"), files = el("div", "source-files"); path.control.value = "/arc";
+      async function browse(location) {const started = operationEpoch(); status.textContent = "Loading files…"; files.replaceChildren(); try {const tree = await api("/api/ide/tree", {method: "POST", body: {path: location, depth: 0, directories_only: false}}); if (!current(started) || activeTab !== "files") return; path.control.value = tree.path || location; status.textContent = ""; if (location !== "/arc" && location !== "/vault") {const up = btn("Parent folder", "folder", "ghost"); up.addEventListener("click", () => browse(location.slice(0, location.lastIndexOf("/")) || "/arc")); files.append(up);} for (const item of tree.children || []) {if (!["file", "directory"].includes(item.kind)) continue; const row = btn(item.name, item.kind === "directory" ? "folder" : "database", "source-file"); row.title = item.path; row.addEventListener("click", () => item.kind === "directory" ? browse(item.path) : create({kind: "storage", path: item.path})); files.append(row);} if (!(tree.children || []).length) files.append(el("p", "muted", "No files in this folder."));} catch (error) {if (current(started) && error.name !== "AbortError") status.textContent = error.message;}}
+      for (const [name, location] of [["ARC", "/arc"], ["Projects", "/arc/projects"], ["Vault", "/vault"]]) {const control = btn(name, "folder", "ghost"); control.addEventListener("click", () => browse(location)); locations.append(control);} const go = btn("Browse", "search"); go.addEventListener("click", () => browse(path.control.value)); path.control.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); browse(path.control.value);}}); content.append(locations, path.field, go, files); browse("/arc");
+    }
+    if (activeTab === "silken") {
+      const query = input("Find a layer or catalogue", "search"), choices = el("div", "source-files"), workspaceLabel = el("label", "", "Saved workspace"), workspace = el("select");
+      workspace.setAttribute("aria-label", "SILKEN saved workspace"); workspaceLabel.append(workspace); content.append(workspaceLabel, query.field, choices);
+      let catalogue = {items: []}, catalogRequest = 0;
+      const binding = item => ({kind: "catalog", catalogKey: item.catalogKey, ...(workspace.value ? {workspaceSessionId: workspace.value} : {})});
+      function render() {
+        choices.replaceChildren();
+        for (const item of catalogue.items || []) {
+          if (!`${item.label} ${item.kind}`.toLowerCase().includes(query.control.value.toLowerCase())) continue;
+          const card = el("div", "source-catalogue-item"), choose = btn(item.label, item.kind === "image-layer" ? "eye" : "database", "source-file"); choose.title = `${item.scope || "SILKEN"} · ${item.kind}`;
+          choose.addEventListener("click", () => {
+            if (item.availability !== "selection_required") {create(binding(item)); return;}
+            card.replaceChildren(el("strong", "", item.label));
+            if (item.kind === "image-layer") {
+              const ra = input("RA · deg", "number"), dec = input("Dec · deg", "number"), fov = input("Field of view · deg", "number");
+              for (const field of [ra, dec, fov]) {field.control.step = "any"; card.append(field.field);} fov.control.value = "0.02";
+              const selected = btn("Inspect region", "search"); selected.addEventListener("click", () => {
+                const selection = {kind: "sky-region", ra: Number(ra.control.value), dec: Number(dec.control.value), fov: Number(fov.control.value)};
+                if (!ra.control.value || !dec.control.value || !(selection.ra >= 0 && selection.ra < 360 && selection.dec >= -90 && selection.dec <= 90 && selection.fov > 0)) {status.textContent = "Choose a valid sky position and field of view."; return;}
+                create({...binding(item), selection});
+              }); card.append(selected);
+            } else {
+              const columns = input("Columns · comma separated", "text"), limit = input("Rows", "number"); limit.control.value = "1000"; limit.control.min = "1"; limit.control.max = "5000";
+              const selected = btn("Inspect rows", "search"); selected.addEventListener("click", () => create({...binding(item), selection: {kind: "catalog-query", columns: columns.control.value.split(",").map(value => value.trim()).filter(Boolean), limit: Number(limit.control.value)}})); card.append(columns.field, limit.field, selected);
+            }
+          });
+          card.append(choose, el("small", "muted", `${item.kind} · ${item.scope || "SILKEN"}`)); choices.append(card);
+        }
+        if (!choices.children.length) choices.append(el("p", "muted", "No matching layers or catalogues in this workspace."));
+      }
+      async function loadCatalogue() {
+        const requestId = ++catalogRequest, workspaceId = workspace.value || ""; status.textContent = "Loading SILKEN data…"; choices.replaceChildren();
+        try {
+          const response = await api(`/api/trail/sources/catalog${workspaceId ? `?workspaceSessionId=${encodeURIComponent(workspaceId)}` : ""}`);
+          if (renderId !== tabRender || requestId !== catalogRequest || activeTab !== "silken") return;
+          catalogue = response; workspace.replaceChildren(); const currentWorkspace = el("option", "", "Current saved workspace"); currentWorkspace.value = ""; workspace.append(currentWorkspace);
+          for (const item of catalogue.workspaces || []) {if (!item.id) continue; const option = el("option", "", item.label || item.id); option.value = item.id; workspace.append(option);}
+          workspace.value = workspaceId; workspaceLabel.hidden = workspace.children.length < 2; status.textContent = ""; render();
+        } catch (error) {if (renderId === tabRender && requestId === catalogRequest && error.name !== "AbortError") status.textContent = error.message;}
+      }
+      workspace.addEventListener("change", loadCatalogue); query.control.addEventListener("input", render); await loadCatalogue();
+    }
+  }
+  use.addEventListener("click", () => {
+    if (!selected || !chosenTask || use.disabled) return;
+    const source = selected.source, suggested = observed.checked ? selected.suggestedPort : null;
+    onBind(chosenTask.id, {sourceId: source.id, label: String(source.label || "Data sample").slice(0, 120)}, mode, suggested); dialog.close(); onStatus(mode === "sample" ? "Test sample saved. Check its path without running tools." : "Data bound to this pipeline input.");
+  });
+  async function check(task) {
+    const state = getState(), sample = state.samples[task.id]; if (!sample) return open(task, "sample");
+    const started = operationEpoch(), revision = state.revision; onStatus("Checking sample types, units and file structure…");
+    try {
+      const self = await inspect(sample.sourceId, task.outputs[0]); if (!current(started) || getState().revision !== revision) return;
+      const first = {}, summary = [...(self.compatibility?.issues || [])];
+      for (const edge of state.graph.connections.filter(edge => edge.from.task === task.id)) {
+        if (self.compatibility?.status !== "compatible") first[edgeKey(edge)] = self.compatibility;
+        else if (!edge.from.path?.length && !edge.conversion) {const target = state.graph.tasks.find(tool => tool.id === edge.to.task)?.inputs.find(port => port.name === edge.to.input); const checked = await inspect(sample.sourceId, target); first[edgeKey(edge)] = checked.compatibility; summary.push(...(checked.compatibility?.issues || []));}
+        else first[edgeKey(edge)] = {status: "unverified", issues: [{message: "This projection or conversion is checked from its declared contract; no transformed sample was executed."}]};
+        if (!current(started) || getState().revision !== revision) return;
+      }
+      const preview = previewPaths(state.graph, task.id, first, state.validation || localValidation(state.graph, state.baseTypes), self.compatibility?.status); onPreview({...preview, taskId: task.id, label: sample.label, issues: summary});
+      onStatus("Sample checked. Solid paths use inspected data; dashed paths use declared contracts. No science job was run.");
+    } catch (error) {if (current(started) && error.name !== "AbortError") onStatus(error.message, true);}
+  }
+  function open(task, nextMode = "run") {
+    epoch++; inspecting = false; chosenTask = clone(task); mode = nextMode; selected = null; use.disabled = true; result.replaceChildren(); observedLabel.hidden = true; title.textContent = nextMode === "sample" ? "Choose test sample" : "Choose pipeline data"; renderMode(); if (!dialog.open) dialog.showModal(); renderTab();
+    const binding = mode === "sample" ? getState().samples[task.id]?.sourceId : getState().configuration.parameters[task.id]?.sourceId;
+    if (sourceId(binding)) {const started = operationEpoch(), requestId = ++inspectionRequest; inspect(binding, configuredPort()).then(data => {if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = false; use.disabled = false;}).catch(error => {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;});}
+  }
+  function inspector(task) {
+    const root = el("div", "source-controls"), binding = getState().configuration.parameters[task.id]?.sourceId, sample = getState().samples[task.id];
+    const bind = btn(binding ? "Change run data" : "Choose run data", "database"), choose = btn(sample ? "Change sample" : "Test sample", "flask", "ghost"); bind.addEventListener("click", () => open(task, "run")); choose.addEventListener("click", () => open(task, "sample")); root.append(bind, choose);
+    if (binding) root.append(el("small", "muted", "Run data bound privately."));
+    if (sample) {const checkButton = btn("Check path", "activity"), clear = btn("", "close", "icon-button ghost"); checkButton.addEventListener("click", () => check(task)); clear.setAttribute("aria-label", "Remove test sample"); clear.addEventListener("click", () => onBind(task.id, null, "sample")); root.append(el("small", "muted", `Sample: ${sample.label}`), checkButton, clear);}
+    return root;
+  }
+  return {open, check, inspector, reset: () => {epoch++; csrf = ""; identity = null; chosenTask = null; selected = null; inspecting = false; content.replaceChildren(); result.replaceChildren(); if (dialog.open) dialog.close();}, inspect};
+}

@@ -6,7 +6,7 @@ import re
 from .metadata import ValidationError
 
 VALIDATION_CATEGORIES = frozenset({
-    "data_bounds", "response_shape", "publication_response_shape", "port_collection",
+    "data_bounds", "file_schema_contract", "response_shape", "publication_response_shape", "port_collection",
     "port_identifier", "schema_contract", "port_metadata", "port_type_or_cardinality",
     "unsupported_port_field", "schema_shape", "duplicate_port", "invocation_shape",
     "evidence_collection", "evidence_reference", "warning_collection", "warning_value",
@@ -15,7 +15,7 @@ VALIDATION_CATEGORIES = frozenset({
     "publication_evidence_reference", "publication_missing_fields",
     "publication_logo_candidate", "publication_interface_kind",
     "publication_interface_shape", "publication_interface_unknown_ports",
-    "publication_configuration_selection", "publication_configuration_binding",
+    "publication_configuration_selection", "publication_configuration_binding", "publication_configuration_array_items", "publication_configuration_reclassification",
     "publication_configuration_type", "publication_configuration_cardinality",
     "publication_configuration_schema_shape", "publication_configuration_schema_fields",
     "publication_configuration_additional_properties", "publication_configuration_nullable",
@@ -38,13 +38,13 @@ ERROR_CODES = frozenset({
     "source_too_large", "source_timeout",
 })
 _PUBLICATION_FIELDS = (
-    "name|fullName|shortName|summary|description|version|notes|license|language|category|"
+    "name|fullName|shortName|summary|description|version|notes|headless|license|language|category|"
     "status|maturity|logoIcon|bannerId|websiteUrl|documentationUrl|accessRequirements|"
     "deploymentTargets|workflowSlugs|tags|useCases|runtime|packages|links|distributions|authors|affiliations"
 )
 _LOCATION = re.compile(
     r"(?:\$|inputs|outputs|evidence|warnings|invocation|publication|missingFields|logoCandidate|"
-    r"(?:inputs|outputs|evidence|warnings)\[[0-9]{1,2}\](?:\.(?:name|dataset|nestedSchema))?|"
+    r"(?:inputs|outputs|evidence|warnings)\[[0-9]{1,2}\](?:\.(?:name|dataset|nestedSchema|fileSchema))?|"
     r"publication\.(?:" + _PUBLICATION_FIELDS + r")(?:\.evidence(?:\[[0-9]{1,2}\])?)?|"
     r"dataInterface(?:\.(?:configurationPort|transportInputs))?|"
     r"configuration(?:\.(?:type|cardinality|nestedSchema|nullable|defaultValue|required|properties|additionalProperties))?|"

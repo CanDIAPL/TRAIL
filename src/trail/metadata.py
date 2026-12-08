@@ -63,7 +63,7 @@ def identifier(value: Any, label: str) -> str:
 def variable(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValidationError(f"{label} must be an object")
-    allowed = {"name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema", "semanticType", "mediaType", "nullable"}
+    allowed = {"name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema", "fileSchema", "semanticType", "mediaType", "nullable"}
     if set(value) - allowed:
         raise ValidationError(f"Unknown {label} field: {sorted(set(value) - allowed)[0]}")
     name = identifier(value.get("name"), f"{label}.name")
@@ -88,6 +88,8 @@ def variable(value: Any, label: str) -> dict[str, Any]:
         raise ValidationError("units must be a bounded text label")
     if "nestedSchema" in value and not isinstance(value["nestedSchema"], dict):
         raise ValidationError("nestedSchema must be a JSON object")
+    if "fileSchema" in value and not isinstance(value["fileSchema"], dict):
+        raise ValidationError("fileSchema must be a JSON object")
     result = dict(value, name=name, dataset=dataset, type=dtype, cardinality=cardinality, required=required, description=description)
     json_data(result, max_bytes=32768)
     try:

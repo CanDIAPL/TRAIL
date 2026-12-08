@@ -13,7 +13,7 @@ export const shortError = error => shortErrors[error?.code] || String(error?.mes
 
 export function createCanvas({document: doc = document, viewport, stage, nodes, edges, empty, onSelect, onMove, onConnect, onAdd, onDisconnect, onNotice, onAddPath = () => {}, onConversion = () => {}, typeLabel}) {
   let graph = {tasks: [], connections: [], externalInputs: []}, positions = {}, validation = {connections: []}, extraOutputs = [];
-  let selected = null, wire = null, drag = null, frame = 0, ignoreReleaseClick = false;
+  let selected = null, wire = null, drag = null, frame = 0, ignoreReleaseClick = false, samplePreview = null;
   const nodeElements = new Map(), portElements = new Map(), expanded = new Set(), knownRoots = new Set(), knownPaths = new Set(), searches = new Map(), rowLimits = new Map();
   const samePrefix = (path, prefix) => prefix.length <= path.length && prefix.every((token, index) => token === path[index]);
   const rootKey = (task, output) => outputKey({task, output});
@@ -58,6 +58,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       const key = edgeKey(connection), offer = result?.offer;
       const description = invalid ? shortError(result.errors?.[0]) : warning ? connection.allowNumericMismatch ? "Numeric types differ; passed unchanged" : "Choose how to handle numeric types" : state === "pending" ? "Checking connection" : connection.conversion ? "Converter added; declared types compatible" : "Compatible";
       const group = svg("g", {class: "edge" + (invalid ? " invalid" : warning ? " warning" : state === "pending" ? " pending" : "") + (selected?.edge === key ? " selected" : ""), tabindex: 0, role: "button", "aria-label": `${outputLabel(connection.from)} to ${connection.to.task}.${connection.to.input}: ${description}${connection.conversion && offer ? ". " + offer.sourceLabel + " to " + offer.targetLabel : ""}`, "data-connection-index": index, "data-connection-key": key, "data-compatible": result ? String(result.compatible) : "pending", "data-status": state}, doc);
+      if (samplePreview) {const preview = samplePreview.edges[key]; group.classList.add(preview ? `sample-${preview.status}` : "sample-muted"); if (preview) group.setAttribute("data-sample-status", preview.status);}
       const gap = to.x - from.x, midpoint = {x: (from.x + to.x) / 2, y: (from.y + to.y) / 2};
       let d = path(from, to);
       // A close or backwards connection needs a short detour to keep its control outside the tool cards.
@@ -242,7 +243,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
   }
 
   function renderNode(task) {
-    const node = el("article", "graph-node" + (selected?.task === task.id ? " selected" : ""));
+    const node = el("article", "graph-node" + (selected?.task === task.id ? " selected" : "") + (task.adapter === "candiapl.source.v1" ? " source-node" : ""));
     node.dataset.taskId = task.id;
     node.setAttribute("aria-label", `${task.id} tool`);
     const location = positions[task.id] || {x: 50, y: 60};
@@ -250,7 +251,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     const heading = el("div", "node-heading");
     heading.tabIndex = 0; heading.setAttribute("role", "button"); heading.setAttribute("aria-label", `Move or select ${task.id}. Use arrow keys to move.`);
     const title = el("div"); title.append(el("div", "node-name", task.id), el("div", "node-adapter", task.adapter));
-    heading.append(icon("box", doc), title);
+    heading.append(icon(task.adapter === "candiapl.source.v1" ? "database" : "box", doc), title);
     heading.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
       event.preventDefault(); event.stopPropagation();
@@ -360,6 +361,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     revealOutput(reference) {expanded.add(rootKey(reference.task, reference.output)); for (let length = 0; length < (reference.path?.length || 0); length++) expanded.add(outputKey({...reference, path: reference.path.slice(0, length)})); renderNodes();},
     dimensions(task) {const rect = nodeElements.get(task)?.getBoundingClientRect(); return {width: rect?.width || 238, height: rect?.height || 150};},
     validate(nextValidation) {validation = nextValidation; queueDraw();},
+    preview(value) {samplePreview = value; for (const [id, node] of nodeElements) {for (const name of ["observed", "declared", "blocked", "unverified"]) node.classList.toggle(`sample-${name}`, value?.nodes[id] === name); node.classList.toggle("sample-muted", !!value && !value.nodes[id]);} queueDraw();},
     select(value) {selected = value; for (const [id, node] of nodeElements) node.classList.toggle("selected", selected?.task === id); queueDraw();},
     move(task, value) {positions[task] = value; const node = nodeElements.get(task); if (node) node.style.transform = `translate(${value.x}px, ${value.y}px)`; bounds(); queueDraw();},
     focus(task) {nodeElements.get(task)?.querySelector(".node-heading")?.focus({preventScroll: true});},

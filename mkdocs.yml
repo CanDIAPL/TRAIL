@@ -48,5 +48,7 @@ nav:
       - Type conversions: type-conversions.md
       - Cutout to AstroPhot: science-preparation.md
       - Auto-fill and output handoffs: editor-autofill.md
+      - Scientific data and sources: scientific-data.md
+      - Saved and public pipelines: pipeline-library.md
   - Deployment and security: deployment.md
   - License: license.md

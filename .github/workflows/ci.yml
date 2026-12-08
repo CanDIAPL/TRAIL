@@ -57,6 +57,7 @@ jobs:
         run: |
           node --check src/trail/static/app.js
           node --test tests/gateway-ui.test.mjs
+          node --test tests/scientific-contracts.test.mjs
           node --test tests/copilot-autofill.test.mjs
 
   docs:

@@ -15,6 +15,36 @@ _ROOT_FIELDS = {"type", "properties", "required", "additionalProperties", "title
 _SCOPE_FIELDS = {"$ref", "$dynamicRef", "$recursiveRef", "$id", "$anchor", "$dynamicAnchor", "$recursiveAnchor"}
 
 
+def publication_projection_context():
+    """Publish exactly the restrictions enforced by configuration projection."""
+    return {
+        "selectionKeys": ["kind", "configurationPort", "transportInputs"],
+        "configurationPortMustNameAnActualInput": True,
+        "transportInputs": {"maximum": 16, "distinctActualInputsOnly": True, "configurationPortExcluded": True},
+        "container": {"type": "object", "cardinality": "one", "nullable": False, "defaultValueForbidden": True},
+        "rootSchema": {
+            "type": "object", "minDocumentedProperties": 1, "maxDocumentedProperties": 32,
+            "allowedKeys": sorted(_ROOT_FIELDS), "additionalProperties": "boolean only",
+            "required": "An array containing only names of declared properties.",
+        },
+        "properties": {
+            "physicalTypes": sorted(_PHYSICAL_TYPES),
+            "nullable": "At most one physical type plus null.",
+            "names": "Safe distinct identifiers that do not collide with retained input/output ports.",
+            "scopedKeywordsForbiddenAtAnyDepth": sorted(_SCOPE_FIELDS),
+            "recursiveArrayItemsRequired": True,
+            "preserveSupportedConstraintsDefaultsAndNullability": True,
+        },
+        "projectedInputLimit": 32,
+        "evidence": "Every port needs inspected-source evidence. The configuration container's citations accompany its derived fields.",
+        "unsafeProjection": (
+            "Do not remove source-established root defaults, nullability, cross-field constraints or scoped references "
+            "to make projection pass. Do not relabel a structured JSON configuration as direct. If its data contract "
+            "cannot safely be established, use unknown I/O with an explicit review reason and preserve supported metadata."
+        ),
+    }
+
+
 def _has_scoped_reference(value):
     # Relocating a child changes the meaning of parent-relative schema
     # references. Fail closed rather than rewrite or fetch their targets.

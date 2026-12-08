@@ -16,7 +16,7 @@ from .type_catalog import BASE_TYPES
 from .value_schema import explicit_json_type, schema_type
 
 MAX_PATH_SEGMENTS = 128
-PROJECTION_FIELDS = {"type", "cardinality", "required", "nullable", "units", "semanticType", "mediaType", "nestedSchema"}
+PROJECTION_FIELDS = {"type", "cardinality", "required", "nullable", "units", "semanticType", "mediaType", "nestedSchema", "fileSchema"}
 _UNKNOWN = object()
 _JSON_TYPES = {"object", "array", "string", "integer", "number", "boolean", "null"}
 
@@ -44,6 +44,8 @@ def _root_schema(output: dict) -> dict:
         schema["type"] = output["type"]
     if output.get("nullable"):
         schema["nullable"] = True
+    if output.get("units") and output["type"] in {"array", "number", "integer"} and not schema.get("units") and not schema.get("x-trail", {}).get("units"):
+        schema["units"] = output["units"]
     # Cardinality many is one list inside the root envelope, never Butler
     # multiple datasets. nestedSchema describes each declared base value.
     if output["cardinality"] == "many":
@@ -75,7 +77,10 @@ def _selected_schema(output: dict, path: list[str | int]):
             elif current.get("items") is False:
                 raise ValidationError(f"Selected output path {path_label(path[:index + 1])} is absent from the closed array schema")
             elif type(current.get("items")) is dict:
-                current = current["items"]
+                units = current.get("units", current.get("x-trail", {}).get("units"))
+                current = copy.deepcopy(current["items"])
+                if units and _schema_type(current)[0] in {"array", "number", "integer"} and not current.get("units") and not current.get("x-trail", {}).get("units"):
+                    current["units"] = units
             else:
                 return _UNKNOWN
     return current
@@ -113,7 +118,7 @@ def projection_contract(output: dict, source: dict) -> tuple[list[str | int], di
     inferred = {"name": "selectedValue", "type": "json" if dtype == "null" else dtype,
                 "cardinality": "one", "required": True, "nullable": nullable}
     annotation = schema.get("x-trail", {})
-    annotation_fields = {"type", "nullable", "units", "semanticType", "mediaType", "dtype"}
+    annotation_fields = {"type", "nullable", "units", "semanticType", "mediaType", "dtype", "fileSchema"}
     if type(annotation) is not dict or set(annotation) - annotation_fields:
         raise ValidationError("Selected schema x-trail annotation has unsupported fields")
     if annotation:
@@ -128,7 +133,7 @@ def projection_contract(output: dict, source: dict) -> tuple[list[str | int], di
         # Precision remains attached to the physical schema node. It is not a
         # top-level Port field and must survive numeric leaf projections.
         inferred.update({key: value for key, value in annotation.items() if key != "dtype"})
-    for key in ("units", "semanticType", "mediaType"):
+    for key in ("units", "semanticType", "mediaType", "fileSchema"):
         if key in schema:
             inferred[key] = schema[key]
     inferred["nestedSchema"] = copy.deepcopy(schema)
@@ -164,9 +169,7 @@ def select_value(root: Any, path: list[str | int], *, label: str) -> Any:
 def _validate_selected(value: Any, port: dict, label: str) -> None:
     # Optional describes absent *connections*, not a present JSON null member.
     if value is None:
-        if port.get("nullable") is True:
-            return
-        if port["type"] not in {"json", "any"}:
+        if port.get("nullable") is not True and port["type"] not in {"json", "any"}:
             raise ValidationError(f"Selected output {label} is null but destination {port['name']} is not nullable")
         # A present JSON null still obeys an explicit nested schema. Optional
         # describes missing connections and must not bypass that constraint.

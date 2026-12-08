@@ -27,6 +27,7 @@ from .jobs import IdempotencyConflict, JobStore
 from .handoffs import HandoffError, HandoffStore
 from .metadata import ValidationError
 from .orchestrator import JobManager
+from .pipeline_library import PipelineLibrary, PipelineLibraryError, trusted_profile, verify_library_origin
 from .registry import catalog, integration_health, preset_catalog, public_catalog
 from .security import authenticated_owner
 from .type_catalog import public_types
@@ -47,6 +48,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     api_token = token if token is not None else os.environ.get("TRAIL_API_TOKEN", "")
     store = JobStore(state_root)
     handoffs = HandoffStore(store)
+    pipelines = PipelineLibrary(state_root)
     manager = JobManager(store, int(os.environ.get("TRAIL_CONCURRENCY", "2")))
     autofill = autofill or AutofillService(state_root, configured_provider())
     jobs_path = ui_path("TRAIL_UI_JOBS_PATH")
@@ -72,6 +74,7 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     app = FastAPI(title="TRAIL", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.store = store
     app.state.handoffs = handoffs
+    app.state.pipelines = pipelines
     app.state.autofill = autofill
     static_root = Path(__file__).parent / "static"
     base_path = os.environ.get("TRAIL_BASE_PATH", "/launch/trail").rstrip("/")
@@ -135,6 +138,10 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         }, sort_keys=True))
         return JSONResponse({"error": exc.message, "code": exc.code,
                              "requestId": reference, "diagnostic": diagnostic}, status_code=exc.status)
+
+    @app.exception_handler(PipelineLibraryError)
+    async def pipeline_library_error(request, exc):
+        return JSONResponse({"error": exc.code, "message": exc.message}, status_code=exc.status)
 
     @app.exception_handler(HandoffError)
     async def handoff_error(request, exc):
@@ -207,6 +214,75 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
             payload = {**payload, "pipeline": enrich_registered_output_schemas(payload["pipeline"], entries)}
         return compile_graph(payload, set(entries))
 
+    def library_call(operation):
+        try:
+            return operation()
+        except ValidationError:
+            # Library errors must not disclose arbitrary private field values.
+            raise PipelineLibraryError() from None
+
+    @app.get("/api/pipelines")
+    async def pipeline_list(request: Request, collection: str | None = None, offset: int = 0, limit: int = 100):
+        owner, _ = identity(request)
+        return library_call(lambda: pipelines.list(owner, trusted_profile(request.headers), collection, offset=offset, limit=limit))
+
+    @app.post("/api/pipelines", status_code=201)
+    async def pipeline_create(request: Request):
+        owner, _ = identity(request)
+        payload = await body(request)
+        return {"pipeline": library_call(lambda: pipelines.create(owner, trusted_profile(request.headers), payload))}
+
+    @app.get("/api/pipelines/public/{pipeline_id}/revisions/{revision}")
+    async def pipeline_public(pipeline_id: str, revision: int, request: Request):
+        owner, _ = identity(request)
+        return {"pipeline": library_call(lambda: pipelines.get_public(owner, pipeline_id, revision))}
+
+    @app.post("/api/pipelines/public/{pipeline_id}/revisions/{revision}/fork", status_code=201)
+    async def pipeline_fork(pipeline_id: str, revision: int, request: Request):
+        owner, _ = identity(request)
+        payload = await body(request)
+        return {"pipeline": library_call(lambda: pipelines.fork(owner, trusted_profile(request.headers), pipeline_id, revision, payload))}
+
+    @app.get("/api/pipelines/{pipeline_id}/revisions/{revision}")
+    async def pipeline_private_revision(pipeline_id: str, revision: int, request: Request):
+        owner, _ = identity(request)
+        return {"pipeline": library_call(lambda: pipelines.get(owner, pipeline_id, revision))}
+
+    @app.get("/api/pipelines/{pipeline_id}")
+    async def pipeline_private(pipeline_id: str, request: Request):
+        owner, _ = identity(request)
+        return {"pipeline": library_call(lambda: pipelines.get(owner, pipeline_id))}
+
+    @app.put("/api/pipelines/{pipeline_id}")
+    async def pipeline_update(pipeline_id: str, request: Request):
+        owner, _ = identity(request)
+        payload = await body(request)
+        return {"pipeline": library_call(lambda: pipelines.update(owner, trusted_profile(request.headers), pipeline_id, payload))}
+
+    @app.post("/api/pipelines/{pipeline_id}/export")
+    async def pipeline_export(pipeline_id: str, request: Request):
+        owner, _ = identity(request)
+        payload = await body(request)
+        return library_call(lambda: pipelines.export(owner, pipeline_id, payload))
+
+    @app.post("/api/pipelines/{pipeline_id}/publish", status_code=201)
+    async def pipeline_publish(pipeline_id: str, request: Request):
+        owner, _ = identity(request)
+        payload = await body(request)
+        return {"pipeline": library_call(lambda: pipelines.publish(owner, trusted_profile(request.headers), pipeline_id, payload))}
+
+    @app.post("/api/pipelines/{pipeline_id}/unpublish")
+    async def pipeline_unpublish(pipeline_id: str, request: Request):
+        owner, _ = identity(request)
+        payload = await body(request)
+        return {"pipeline": library_call(lambda: pipelines.unpublish(owner, pipeline_id, payload))}
+
+    @app.delete("/api/pipelines/{pipeline_id}")
+    async def pipeline_delete(pipeline_id: str, request: Request):
+        owner, _ = identity(request)
+        payload = await body(request)
+        return {"pipeline": library_call(lambda: pipelines.delete(owner, pipeline_id, payload))}
+
     @app.get("/api/jobs")
     async def jobs(request: Request, limit: int = 50):
         owner, _ = identity(request)
@@ -215,7 +291,10 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     @app.post("/api/jobs", status_code=202)
     async def submit(request: Request):
         owner, who = identity(request)
-        return store.create(owner, who, await body(request), request.headers.get("idempotency-key"))
+        payload = await body(request)
+        if isinstance(payload, dict) and "pipelineLibrary" in payload:
+            verify_library_origin(pipelines, owner, payload, catalog(refresh_published=True))
+        return store.create(owner, who, payload, request.headers.get("idempotency-key"))
 
     @app.get("/api/jobs/{job_id}")
     async def get_job(job_id: str, request: Request, offset: int = 0, limit: int = 100):

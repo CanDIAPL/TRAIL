@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 
 from .value_schema import ArrayItemsRequired, JSON_TYPE_UNION, SchemaError, check_port_schema, port_schema, schema_compatibility_error
+from .scientific_contracts import canonical_unit, file_schema_compatibility_error
 
 
 BASE_TYPES = {
@@ -78,7 +79,7 @@ def public_types() -> dict:
         "baseTypes": [{"id": name, **value} for name, value in BASE_TYPES.items()],
         "semanticTypes": [{"id": name, "label": label} for name, label in SEMANTIC_TYPES.items()],
         "cardinalities": ["one", "optional", "many", "unknown"],
-        "rules": {"direction": "output-to-input", "constraints": ["semanticType", "mediaType", "units", "nestedSchema", "nullable"], "implicitConversions": False,
+        "rules": {"direction": "output-to-input", "constraints": ["semanticType", "mediaType", "units", "nestedSchema", "fileSchema", "nullable"], "implicitConversions": False,
                   "arrayItems": "nestedSchema.items", "arrayCardinality": "independent-outer-multiplicity",
                   "numericDtypes": ["float32", "float64"], "precisionScope": "parsed-json-values",
                   "arrayItemsRequired": True,
@@ -111,10 +112,16 @@ def compatibility_errors(output: dict, input_: dict) -> list[dict]:
         issue("optional_output", "Optional outputs cannot satisfy required inputs")
     labels = {"semanticType": "astronomy data types", "mediaType": "file formats", "units": "units"}
     for field, label in labels.items():
-        if input_.get(field) and output.get(field) != input_[field]:
+        expected, actual = input_.get(field), output.get(field)
+        if field == "units":
+            expected, actual = canonical_unit(expected), canonical_unit(actual)
+        if expected and actual != expected:
             issue(field + "_mismatch", "Connected ports must have matching " + label)
     if input_.get("nestedSchema"):
         mismatch = schema_compatibility_error(port_schema(output), port_schema(input_))
         if mismatch:
             issue("nestedSchema_mismatch", "Connected ports have incompatible nested schemas: " + mismatch)
+    mismatch = file_schema_compatibility_error(output.get("fileSchema"), input_.get("fileSchema"))
+    if mismatch:
+        issue("fileSchema_mismatch", mismatch)
     return errors

@@ -36,7 +36,10 @@
           <span class="toolbar-separator" aria-hidden="true"></span>
           <button id="new-draft" class="icon-button" type="button" title="New pipeline" aria-label="New pipeline"><span data-icon="plus"></span></button>
           <button id="import-draft" class="icon-button" type="button" title="Open pipeline JSON" aria-label="Open pipeline JSON"><span data-icon="upload"></span></button>
-          <button id="export-draft" class="icon-button" type="button" title="Save pipeline draft" aria-label="Save pipeline draft"><span data-icon="download"></span></button>
+          <button id="export-draft" class="icon-button" type="button" title="Download pipeline JSON" aria-label="Download pipeline JSON"><span data-icon="download"></span></button>
+          <button id="pipeline-library" type="button" title="My pipelines and public templates"><span data-icon="folder"></span><span>Pipelines</span></button>
+          <button id="save-pipeline" type="button" title="Save privately to your account"><span data-icon="save"></span><span>Save</span></button>
+          <button id="publish-pipeline" class="icon-button" type="button" title="Review and publish a public template" aria-label="Publish pipeline"><span data-icon="globe"></span></button>
           <button id="arrange" class="icon-button" type="button" title="Arrange tools" aria-label="Arrange tools"><span data-icon="layout"></span></button>
           <button id="generate" type="button" disabled><span data-icon="code"></span><span>Generate</span></button>
           <button id="run-open" class="primary" type="button" disabled><span data-icon="play"></span><span>Run</span></button>
@@ -46,6 +49,7 @@
         <aside class="tool-palette" aria-label="Tools">
           <div class="panel-heading"><h2>Tools</h2><span id="tool-count" class="muted"></span></div>
           <label class="search-field"><span data-icon="search"></span><input id="tool-search" type="search" placeholder="Find a tool" aria-label="Find a tool" autocomplete="off"></label>
+          <button id="add-source" class="add-source" type="button"><span data-icon="database"></span>Add source</button>
           <div id="tool-list" class="tool-list" aria-live="polite"></div>
           <p class="palette-hint"><span data-icon="grip"></span>Drag a tool onto the canvas.</p>
         </aside>

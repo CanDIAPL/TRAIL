@@ -16,6 +16,8 @@ from pathlib import Path
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_diagnostics import SuggestionValidationError
 from .autofill_provider import ProviderResult
+from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS,
+    PUBLICATION_CORRECTION_MIN_SECONDS, PUBLICATION_MODEL_SECONDS, correction_feedback, correction_context)
 from .autofill_publication import (PUBLICATION_PROMPT_VERSION, publication_configuration,
                                    publication_context, publication_identity, validate_publication, publication_cacheable)
 from .autofill_documents import DocumentError, collect_publication_context
@@ -23,6 +25,7 @@ from .autofill_interface import publication_interface
 from .metadata import IDENTIFIER, RESERVED, ValidationError, json_data, variable
 from .type_catalog import public_types
 from .value_schema import ArrayItemsRequired, SchemaError
+from .scientific_contracts import ScientificContractError
 
 PROMPT_VERSION = "trail-port-autofill-strict-arrays-v3"
 
@@ -32,7 +35,9 @@ def _port_error(exc: ValidationError, location: str) -> SuggestionValidationErro
     # field names or values, which can contain private repository/model text.
     message = str(exc)
     category = "port_metadata"
-    if isinstance(exc.__cause__, SchemaError):
+    if isinstance(exc.__cause__, ScientificContractError):
+        category, location = "file_schema_contract", location + ".fileSchema"
+    elif isinstance(exc.__cause__, SchemaError):
         category, location = "schema_contract", location + ".nestedSchema"
     elif message.startswith("Suggested port.name must"):
         category, location = "port_identifier", location + ".name"
@@ -61,7 +66,7 @@ def numbered_source_files(files: list[dict]) -> list[dict]:
     return result
 
 
-def validate_suggestion(value: dict, source: dict) -> dict:
+def validate_suggestion(value: dict, source: dict, *, configuration_port: str | None = None) -> dict:
     """Model output can propose data contracts; it cannot introduce execution."""
     try:
         json_data(value, max_bytes=131072)
@@ -85,6 +90,9 @@ def validate_suggestion(value: dict, source: dict) -> dict:
                 # Name/shape checks precede schema validation. Keep other valid
                 # suggestions; never turn uncertain arrays into implicit Any.
                 name = item["name"]
+                if kind == "inputs" and name == configuration_port:
+                    raise SuggestionValidationError("publication_configuration_array_items", location + ".nestedSchema",
+                        "The selected configuration has an incomplete recursive Array item type") from None
                 if name in names:
                     raise SuggestionValidationError("duplicate_port", location + ".name", "Suggested port names must be distinct") from None
                 names.add(name)
@@ -120,6 +128,46 @@ def validate_suggestion(value: dict, source: dict) -> dict:
         warnings = warnings[:15] + [warning[:512]]
     result.update(invocation=copy.deepcopy(invocation), evidence=copy.deepcopy(evidence), warnings=warnings)
     return result
+
+
+def _request_clock():
+    return time.monotonic()
+
+
+def _scientific_review_warning(issue):
+    path = issue["path"]
+    if len(path) > 360:
+        path = path[:357] + "..."
+    messages = {
+        "units_missing": "Add source-supported numeric units; use 1 only for an established dimensionless quantity.",
+        "file_structure_missing": "Describe source-supported FITS/HDF5 contents and payload units.",
+    }
+    message = messages.get(issue["code"], issue["message"][:120])
+    return ("Review " + path + ": " + message)[:512]
+
+
+def _publication_timeout():
+    return AutofillError("provider_timeout", "Publication Auto-fill exceeded its bounded request deadline", 504)
+
+
+async def _within_request(factory, deadline):
+    """Stop waiting on one caller while owned shielded reads retain their slots."""
+    if deadline is None:
+        return await factory()
+    remaining = deadline - _request_clock()
+    if remaining <= 0:
+        raise _publication_timeout()
+    try:
+        return await asyncio.wait_for(factory(), timeout=remaining)
+    except asyncio.TimeoutError:
+        raise _publication_timeout() from None
+
+
+def _model_budget(deadline):
+    if deadline is None:
+        return None
+    return min(PUBLICATION_MODEL_SECONDS,
+               deadline - _request_clock() - PUBLICATION_FINALIZE_RESERVE_SECONDS)
 
 
 class SuggestionCache:
@@ -183,9 +231,10 @@ class AutofillService:
     async def analyze(self, owner: str, request: dict, bound_repository: str | None, *, source_access=None):
         revision = source_revision(request, bound_repository)
         publication = publication_configuration(request)
+        deadline = _request_clock() + PUBLICATION_REQUEST_SECONDS if publication else None
         prompt_version = PUBLICATION_PROMPT_VERSION if publication else PROMPT_VERSION
         reader = self.source_reader.for_access(source_access)
-        authorization = await self._authorize(reader, revision)
+        authorization = await _within_request(lambda: self._authorize(reader, revision), deadline)
         config = self.provider.cache_identity()
         identity = {"owner": owner, **revision.public(), **authorization.cache_identity(), "prompt": prompt_version, "schemaVersion": 1, "provider": config}
         if publication:
@@ -195,7 +244,7 @@ class AutofillService:
         if cached is not None and publication and time.time() - cached.get("_publicationObservedAt", 0) > 3600:
             cached = None
         if cached is not None:
-            return await self._result(cached, reader, revision, authorization, cached=True) if publication else {**cached, "cached": True}
+            return await _within_request(lambda: self._result(cached, reader, revision, authorization, cached=True), deadline) if publication else {**cached, "cached": True}
         task = self._pending.get(key)
         shared = task is not None
         if task is None:
@@ -203,7 +252,7 @@ class AutofillService:
                 raise AutofillError("provider_unavailable", "The configured Copilot model and effort are unavailable")
             if len(self._pending) >= self._max_pending:
                 raise AutofillError("autofill_busy", "Autofill is busy; retry shortly", 429)
-            task = asyncio.create_task(self._generate(owner, key, revision, config, reader, authorization, publication))
+            task = asyncio.create_task(self._generate(owner, key, revision, config, reader, authorization, publication, deadline))
             self._pending[key] = task
             def finished(done):
                 if self._pending.get(key) is done:
@@ -211,12 +260,12 @@ class AutofillService:
                 if not done.cancelled():
                     done.exception()  # Retrieve failures even if all consumers disconnect.
             task.add_done_callback(finished)
-        result = await asyncio.shield(task)
+        result = await _within_request(lambda: asyncio.shield(task), deadline)
         # A long model call or shared task must not outlive revoked GitHub access.
-        current = await self._authorize(reader, revision)
+        current = await _within_request(lambda: self._authorize(reader, revision), deadline)
         if current.cache_identity() != authorization.cache_identity():
             raise AutofillError("repository_not_authorized", "Repository access changed during analysis; try again", 403)
-        return await self._result(result, reader, revision, current, cached=shared) if publication else {**copy.deepcopy(result), "cached": shared}
+        return await _within_request(lambda: self._result(result, reader, revision, current, cached=shared), deadline) if publication else {**copy.deepcopy(result), "cached": shared}
 
     async def _authorize(self, reader, revision):
         if len(self._authorizations) >= self._max_pending:
@@ -265,10 +314,14 @@ class AutofillService:
         value["cached"] = cached and cacheable
         return value
 
-    async def _generate(self, owner, key, revision, config, reader, authorization, publication=None):
+    async def _generate(self, owner, key, revision, config, reader, authorization, publication=None, deadline=None):
         async with self._bounded_slot():
+            if deadline is not None and _model_budget(deadline) <= 0:
+                raise _publication_timeout()
             if publication:
                 source = await asyncio.to_thread(reader.read, revision, authorization, publication=True)
+                if deadline is not None and _model_budget(deadline) <= 0:
+                    raise _publication_timeout()
                 source = await asyncio.to_thread(collect_publication_context, source, revision, reader=self.document_reader)
             else:
                 source = await asyncio.to_thread(reader.read, revision, authorization)
@@ -279,26 +332,80 @@ class AutofillService:
                 context.update(mode="publication", publication=publication_context(publication),
                     brandingCandidates=[{key: item[key] for key in ("id", "sourceUrl", "sourcePath", "description")}
                                         for item in source.get("_brandingCandidates", [])])
+            correction = None
+            attempts = 0
             try:
-                raw = await self.provider.suggest(context)
-                observation = raw.observation if isinstance(raw, ProviderResult) else {}
-                raw = raw.suggestion if isinstance(raw, ProviderResult) else raw
-                if publication:
-                    json_data(raw, max_bytes=131072)
-                    if not isinstance(raw, dict) or set(raw) != {"inputs", "outputs", "invocation", "evidence", "warnings",
-                                                               "publication", "dataInterface", "logoCandidate", "missingFields"}:
-                        raise SuggestionValidationError("publication_response_shape", "$", "Autofill returned an unsupported publication shape")
-                    suggestion = validate_suggestion({key: raw[key] for key in ("inputs", "outputs", "invocation", "evidence", "warnings")}, source)
-                    suggestion = publication_interface(suggestion, raw["dataInterface"])
-                    metadata, citations, warnings, missing, logo = validate_publication(raw, source, publication)
-                    source_urls = {item["path"]: item.get("sourceUrl") for item in source["files"]}
-                    for item in suggestion["evidence"]:
-                        if source_urls.get(item["path"]):
-                            item["source"] = source_urls[item["path"]]
-                    suggestion["evidence"].extend(citations)
-                    suggestion["warnings"].extend(warnings + source.get("_publicationWarnings", []))
-                else:
-                    suggestion = validate_suggestion(raw, source)
+                for attempt in range(2 if publication else 1):
+                    budget = _model_budget(deadline)
+                    if budget is not None and budget <= 0:
+                        raise _publication_timeout()
+                    if publication and self.provider.cache_identity() != config:
+                        raise AutofillError("provider_unavailable", "The selected provider changed during analysis", 503)
+                    attempts += 1
+                    try:
+                        # Providers receive independent copies. Correction cannot
+                        # mutate the original snapshot/catalogue through its first input.
+                        operation = self.provider.suggest(copy.deepcopy(context))
+                        raw = await asyncio.wait_for(operation, timeout=budget) if budget is not None else await operation
+                    except asyncio.TimeoutError:
+                        raise _publication_timeout() from None
+                    if deadline is not None and _request_clock() >= deadline:
+                        raise _publication_timeout()
+                    observation = raw.observation if isinstance(raw, ProviderResult) else {}
+                    raw = raw.suggestion if isinstance(raw, ProviderResult) else raw
+                    try:
+                        if publication:
+                            json_data(raw, max_bytes=131072)
+                            if not isinstance(raw, dict) or set(raw) != {"inputs", "outputs", "invocation", "evidence", "warnings",
+                                                                       "publication", "dataInterface", "logoCandidate", "missingFields"}:
+                                raise SuggestionValidationError("publication_response_shape", "$", "Autofill returned an unsupported publication shape")
+                            selection = raw["dataInterface"]
+                            prior = context.get("correction", {}).get("previousSuggestion", {})
+                            prior_selection = prior.get("dataInterface") if isinstance(prior, dict) else None
+                            if (correction is not None and isinstance(prior_selection, dict)
+                                    and prior_selection.get("kind") == "json-configuration"
+                                    and isinstance(selection, dict) and selection.get("kind") == "direct"):
+                                raise SuggestionValidationError("publication_configuration_reclassification", "dataInterface",
+                                    "A correction cannot evade configuration projection by selecting a direct interface")
+                            configuration_port = selection.get("configurationPort") if isinstance(selection, dict) and selection.get("kind") == "json-configuration" else None
+                            suggestion = validate_suggestion(
+                                {key: raw[key] for key in ("inputs", "outputs", "invocation", "evidence", "warnings")},
+                                source, configuration_port=configuration_port)
+                            suggestion = publication_interface(suggestion, selection)
+                            metadata, citations, warnings, missing, logo = validate_publication(raw, source, publication)
+                            if selection.get("kind") == "unknown":
+                                warnings.insert(0, "A supported scientific data interface was not established from the inspected sources. Review inputs and outputs before publication.")
+                            if metadata.get("headless") is True:
+                                # Missing scientific details are reviewable gaps in a
+                                # draft, not grounds to discard validated metadata.
+                                from .scientific_contracts import headless_interface_issues
+                                issues = headless_interface_issues(suggestion["inputs"], suggestion["outputs"])
+                                review_warnings = [_scientific_review_warning(item) for item in issues[:15]]
+                                if len(issues) > 15:
+                                    review_warnings.append("Additional scientific I/O details need review before headless publication.")
+                                warnings = review_warnings + warnings
+                            source_urls = {item["path"]: item.get("sourceUrl") for item in source["files"]}
+                            for item in suggestion["evidence"]:
+                                if source_urls.get(item["path"]):
+                                    item["source"] = source_urls[item["path"]]
+                            suggestion["evidence"].extend(citations)
+                            suggestion["warnings"].extend(warnings + source.get("_publicationWarnings", []))
+                        else:
+                            suggestion = validate_suggestion(raw, source)
+                    except ValidationError as exc:
+                        feedback = correction_feedback(exc) if publication and attempt == 0 else None
+                        if feedback is None or _model_budget(deadline) < PUBLICATION_CORRECTION_MIN_SECONDS:
+                            raise
+                        # A rejected oversized/non-JSON candidate is never put back
+                        # into a prompt. Every retry uses the complete strict validator.
+                        json_data(raw, max_bytes=131072)
+                        candidate_context = correction_context(context, copy.deepcopy(raw), feedback)
+                        if len(json.dumps(candidate_context, allow_nan=False).encode()) > 900000:
+                            raise exc
+                        correction = feedback
+                        context = candidate_context
+                        continue
+                    break
             except ValidationError as exc:
                 diagnostic = exc.diagnostic if isinstance(exc, SuggestionValidationError) else {"stage": "validation", "category": "invalid_contract", "location": "$"}
                 error = AutofillError("suggestion_invalid", f"Copilot returned an invalid suggestion ({diagnostic['category']} at {diagnostic['location']}); review this field's contract", 502)
@@ -309,11 +416,21 @@ class AutofillService:
             except Exception:
                 # SDK exceptions can include request content or authentication details.
                 raise AutofillError("provider_failed", "Copilot could not complete this analysis", 502) from None
+            if publication:
+                observation = {**observation, "validationAttempts": attempts}
+                if correction is not None:
+                    observation["initialValidation"] = {key: correction[key] for key in ("stage", "category", "location")}
+                    suggestion["warnings"].append("An initial AI draft failed validation. One corrected draft was checked against the same inspected sources; review the suggestions for accuracy.")
             if source["truncated"]:
                 suggestion["warnings"].append("Analysis used a bounded subset of source files; review uncovered entry points manually.")
-            cacheable = not publication or publication_cacheable(metadata)
+            identity_cacheable = not publication or publication_cacheable(metadata)
+            corrected_unknown = bool(publication and correction is not None and raw["dataInterface"]["kind"] == "unknown")
+            cacheable = identity_cacheable and not corrected_unknown
             if publication and not cacheable:
-                suggestion["warnings"].insert(0, "Only partial publication metadata could be established from the inspected sources. Identity or descriptive text remains missing; this incomplete result was not cached.")
+                message = ("Publication metadata was recovered, but a safe scientific I/O contract remains unestablished after correction. This partial result was not cached."
+                           if identity_cacheable else
+                           "Only partial publication metadata could be established from the inspected sources. Identity or descriptive text remains missing; this incomplete result was not cached.")
+                suggestion["warnings"].insert(0, message)
             result = {"schemaVersion": 1, "reviewRequired": True, "inferenceContract": prompt_version,
                       "source": {key: value for key, value in source.items() if key != "files" and not key.startswith("_")},
                       "provider": {**config, **observation}, "suggestion": {key: suggestion[key] for key in ("inputs", "outputs", "invocation")},

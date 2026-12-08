@@ -14,8 +14,9 @@ import urllib.parse
 
 from .metadata import ValidationError, json_data
 from .autofill_diagnostics import SuggestionValidationError
+from .autofill_interface import publication_projection_context
 
-PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-claims-config-v2"
+PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-bounded-correction"
 CATALOGUE_KEYS = {
     "icons", "banners", "categories", "languages", "licenses", "publicationKinds",
     "packageEcosystems", "accessOptions", "runtimeModes", "maturity",
@@ -34,8 +35,8 @@ LIST_FIELDS = {
     "accessRequirements": (16, "accessOptions"), "deploymentTargets": (12, "deploymentTargets"),
     "workflowSlugs": (5, "workflowSlugs"), "tags": (24, None), "useCases": (24, None),
 }
-ALLOWED_FIELDS = set(TEXT_FIELDS) | set(CHOICE_FIELDS) | URL_FIELDS | set(LIST_FIELDS) | {"runtime", "packages", "links", "distributions", "authors", "affiliations"}
-CORE_FIELDS = ("name", "fullName", "shortName", "summary", "description", "license", "language",
+ALLOWED_FIELDS = set(TEXT_FIELDS) | set(CHOICE_FIELDS) | URL_FIELDS | set(LIST_FIELDS) | {"headless", "runtime", "packages", "links", "distributions", "authors", "affiliations"}
+CORE_FIELDS = ("name", "fullName", "shortName", "summary", "description", "headless", "license", "language",
                "category", "version", "documentationUrl", "runtime", "inputs", "outputs")
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -114,6 +115,50 @@ def publication_context(catalogue):
     return {
         "fields": sorted(ALLOWED_FIELDS),
         "textLimits": TEXT_FIELDS,
+        "limits": {"responseBytes": 131072, "portsPerDirection": 32, "portEvidence": 64,
+                   "publicationEvidence": 96, "citationsPerClaim": 8, "warnings": 16, "warningCharacters": 512},
+        "listLimits": {key: maximum for key, (maximum, _) in LIST_FIELDS.items()},
+        "collectionLimits": {"packages": 40, "links": 12, "distributions": 18, "authors": 20, "affiliations": 12},
+        "projection": publication_projection_context(),
+        "headless": {
+            "type": "boolean", "evidenceRequired": True,
+            "meaning": "Supports documented noninteractive execution with scientific data inputs and outputs.",
+            "notImplied": ["A ready container", "Publication approval", "Execution permissions", "An installed adapter"],
+            "unestablished": "Omit headless and list it in missingFields; do not guess true or false.",
+        },
+        "numericUnits": {
+            "requiredForHeadlessPublication": True, "dimensionless": "1",
+            "inheritance": "Only homogeneous array items may inherit declared array/port units; never object properties.",
+            "unknown": "Leave units omitted and explain the review gap. Do not invent dimensionless or a physical unit.",
+            "coverage": "Every declared numeric scalar, array item, nested property and numeric binary payload.",
+        },
+        "fileSchema": {
+            "separateFromNestedSchema": True, "schemaVersion": 1,
+            "nestedLocations": ["fileSchema", "x-trail.fileSchema"],
+            "duplicateDeclarations": "Two declarations on the same node must be equal.",
+            "limits": {"bytes": 32768, "members": 64, "axes": 32},
+            "dtype": ["bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64",
+                      "float16", "float32", "float64", "complex64", "complex128", "string"],
+            "data": {"required": ["dtype", "shape"], "optional": ["units"],
+                     "shapeAxis": "A nonnegative integer, null for unknown extent, or an object with minimum/maximum nonnegative integer bounds."},
+            "fits": {
+                "required": ["schemaVersion", "format", "hdus"], "format": "fits",
+                "hdu": {"required": ["selector", "kind", "required"],
+                        "optional": ["data", "header", "columns"],
+                        "selector": "Exactly name plus optional positive extver, or nonnegative index; unique, names case-insensitive.",
+                        "kind": ["image", "table", "header"],
+                        "rules": "image requires data; table requires columns; header has no payload. required is boolean.",
+                        "headerAndColumns": "JSON Schema objects preserving documented properties, required members, constants and enums."},
+            },
+            "hdf5": {
+                "required": ["schemaVersion", "format", "datasets"], "optional": ["groups"], "format": "hdf5",
+                "dataset": {"required": ["path", "required", "data"], "optional": ["attributes"]},
+                "group": {"required": ["path", "required"], "optional": ["attributes"]},
+                "paths": "Unique absolute internal group/dataset paths; not filesystem or network paths.",
+                "attributes": "JSON Schema objects preserving documented required members, constants and enums.",
+            },
+            "sourceSupport": "Only declare inspected-source-supported file structure, dtype, shape, header/dataset requirements and units. Missing structure stays missing for review.",
+        },
         "catalogue": catalogue,
         "unsupportedFieldsMustBeOmitted": True,
         "executionAndPermissionsExcluded": True,
@@ -159,6 +204,10 @@ def _list(value, maximum):
 
 
 def _metadata_value(key, value, catalogue):
+    if key == "headless":
+        if type(value) is not bool:
+            raise ValidationError("Headless capability must be an evidence-backed boolean")
+        return value
     if key in TEXT_FIELDS:
         return _text(value, TEXT_FIELDS[key])
     if key in URL_FIELDS:

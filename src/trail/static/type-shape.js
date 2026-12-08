@@ -26,7 +26,7 @@ export function schemaPort(schema) {
   if (!kind) return {type: "", nestedSchema: copy(schema || {})};
   const annotation = object(schema["x-trail"]) ? schema["x-trail"] : {};
   const port = {type: annotation.type || (kind.type === "null" ? "json" : kind.type), nullable: kind.nullable || annotation.nullable === true, nestedSchema: copy(schema)};
-  for (const key of ["units", "semanticType", "mediaType"]) if (own(schema, key) || own(annotation, key)) port[key] = own(schema, key) ? schema[key] : annotation[key];
+  for (const key of ["units", "semanticType", "mediaType", "fileSchema"]) if (own(schema, key) || own(annotation, key)) port[key] = own(schema, key) ? schema[key] : annotation[key];
   return port;
 }
 export function arrayItem(port) {
@@ -58,6 +58,7 @@ export function chooseType(port, preset) {
   const next = {...port};
   for (const key of ["type", "semanticType", "mediaType"]) delete next[key];
   if (port.type !== preset.port.type) delete next.nestedSchema;
+  if (preset.port.type !== "file" || port.mediaType !== preset.port.mediaType) delete next.fileSchema;
   Object.assign(next, copy(preset.port));
   if (preset.port.type === "number") {
     const old = parseTypeSchema(port.type === "number" ? port.nestedSchema : undefined);
@@ -77,7 +78,7 @@ export function schemaForType(port) {
   if (physical) schema.type = port.nullable ? [physical, "null"] : physical;
   const annotation = object(schema["x-trail"]) ? {...schema["x-trail"]} : {};
   if (physical && physical !== port.type) annotation.type = port.type;
-  for (const key of ["semanticType", "mediaType", "units"]) if (port[key]) annotation[key] = port[key];
+  for (const key of ["semanticType", "mediaType", "units", "fileSchema"]) if (port[key]) annotation[key] = port[key];
   if (Object.keys(annotation).length) schema["x-trail"] = annotation;
   if (port.type === "argv" && !own(schema, "items")) schema.items = {type: "string"};
   return schema;

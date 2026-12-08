@@ -1,4 +1,4 @@
-import {clone, draftConfiguration, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
+import {clone, draftConfiguration, draftSamples, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
@@ -7,6 +7,8 @@ import {createMotion} from "./motion.js";
 import {arrayItemsError} from "./value-schema.js";
 import {conversionExecution, conversionFields} from "./conversion-contract.js";
 import {createScienceSettings, defaultScienceSettings, scienceAdapter, preparationOffer, insertPreparation, validateScienceSettings} from "./science-settings.js";
+import {createSourceManager} from "./sources.js";
+import {createPipelineLibrary} from "./pipeline-library.js";
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -17,7 +19,7 @@ export function createTrailApp(doc = document, browser = window) {
   const sessionPath = fixedPath(doc.body.dataset.sessionPath);
   const outputPath = fixedPath(doc.body.dataset.outputPath);
   const state = {
-    graph: emptyGraph(), positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}, selected: null, tools: [], adapters: [], types: [], baseTypes: [], view: "canvas",
+    graph: emptyGraph(), positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}, samples: {}, samplePreview: null, selected: null, tools: [], adapters: [], types: [], baseTypes: [], view: "canvas",
     revision: 0, ownerEpoch: 0, account: "", authenticated: !sessionPath, validation: null, local: null, validating: false,
     compiling: false, definition: null, definitionId: "", definitionDirty: false, files: [], runAttempt: null, submitting: false,
   };
@@ -56,15 +58,29 @@ export function createTrailApp(doc = document, browser = window) {
     onRender: motion.view,
     ...(outputPath ? {onOutput: viewOutput} : {}),
   });
+  const sources = createSourceManager({document: doc, basePath: outputPath, getState: () => state, onStatus: status,
+    onBind: (id, binding, mode, suggestedPort) => {
+      const graph = clone(state.graph), task = graph.tasks.find(item => item.id === id); if (!task || task.adapter !== "candiapl.source.v1") return;
+      const samples = clone(state.samples), configuration = clone(state.configuration);
+      if (mode === "sample") {if (binding) samples[id] = binding; else delete samples[id];}
+      else {if (binding) configuration.parameters[id] = {sourceId: binding.sourceId}; else delete configuration.parameters[id];}
+      if (suggestedPort) task.outputs[0] = {...clone(suggestedPort), name: "value", dataset: task.outputs[0].dataset || `${id}_value`, required: true, cardinality: "one"};
+      commit(graph, {configuration, samples});
+      for (const control of $("run-parameters").querySelectorAll("[data-run-source]")) control.textContent = configuration.parameters[control.dataset.runSource]?.sourceId ? "Data selected · change" : "Choose data";
+    }, onPreview: preview => {state.samplePreview = preview; canvas.preview(preview); renderInspector();},
+  });
+  function documentValue() {return {...graphRequest(state.graph), layout: {nodes: clone(state.positions), outputPaths: clone(state.outputPaths)}, configuration: clone(state.configuration), samples: clone(state.samples)};}
+  function openDocument(value) {const imported = importDraft(value); drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths, configuration: imported.configuration || {parameters: {}, inputs: {}}, samples: imported.samples || {}}); switchView("canvas");}
+  const library = createPipelineLibrary({document: doc, apiPath, request, getDocument: documentValue, onOpen: openDocument, onStatus: status, isAuthenticated: () => state.authenticated});
 
-  function snapshot() {return {graph: clone(state.graph), positions: clone(state.positions), outputPaths: clone(state.outputPaths), configuration: clone(state.configuration)};}
+  function snapshot() {return {graph: clone(state.graph), positions: clone(state.positions), outputPaths: clone(state.outputPaths), configuration: clone(state.configuration), samples: clone(state.samples)};}
   function remember(value = snapshot()) {history.push(value); if (history.length > 40) history.shift(); future.length = 0;}
   function clearGenerated() {
     state.files = [];
     $("generated-result").hidden = true; $("generated-empty").hidden = false;
     $("generated-code").textContent = ""; $("generated-hash").textContent = "";
   }
-  function commit(next, {positions = state.positions, outputPaths = state.outputPaths, configuration = state.configuration, record = true} = {}) {
+  function commit(next, {positions = state.positions, outputPaths = state.outputPaths, configuration = state.configuration, samples = state.samples, record = true} = {}) {
     const incomplete = graphArrayError(next); if (incomplete) throw new Error(incomplete);
     closeConversionPrompt(false);
     if (record) remember();
@@ -72,6 +88,7 @@ export function createTrailApp(doc = document, browser = window) {
     const retained = Object.fromEntries(["parameters", "inputs"].map(kind => [kind, Object.fromEntries(Object.entries(configuration?.[kind] || {}).filter(([id]) => taskIds.has(id)).map(([id, value]) => [id, kind === "inputs" ? Object.fromEntries(Object.entries(value).filter(([name]) => next.tasks.find(task => task.id === id).inputs.some(port => port.name === name))) : value]))]));
     for (const task of next.tasks) if (!scienceAdapter(task) && !Object.hasOwn(retained.parameters, task.id)) retained.parameters[task.id] = {};
     state.configuration = draftConfiguration(next, retained);
+    state.samples = draftSamples(next, Object.fromEntries(Object.entries(samples || {}).filter(([id]) => next.tasks.some(task => task.id === id && task.adapter === "candiapl.source.v1")))); state.samplePreview = null; canvas.preview(null);
     state.graph = next; state.positions = positions; state.outputPaths = outputPaths.filter(from => next.tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output))); state.revision++;
     state.validation = null; state.compiling = false;
     validationRequest.invalidate(); compilationRequest.invalidate(); clearGenerated();
@@ -100,6 +117,10 @@ export function createTrailApp(doc = document, browser = window) {
       commit({...state.graph, tasks: [...state.graph.tasks, task]}, {positions: locations}); select({task: task.id});
       status("");
     } catch (error) {status(error.message, true);}
+  }
+  function addSource() {
+    try {const adapter = state.adapters.find(item => item.id === "candiapl.source.v1"); if (!adapter) throw new Error("The data source service is not installed in this deployment."); const task = taskFromTool(state.graph, {...adapter, id: "source", name: "Source", adapter: adapter.id, runnable: true}, state.adapters); commit({...state.graph, tasks: [...state.graph.tasks, task]}); select({task: task.id}); sources.open(task);}
+    catch (error) {status(error.message, true);}
   }
   function select(value) {if (conversionPrompt && value?.edge !== conversionPrompt.key) closeConversionPrompt(false); state.selected = value; canvas.select(value); renderInspector();}
   function edgeDiagnostics(index) {
@@ -303,8 +324,9 @@ export function createTrailApp(doc = document, browser = window) {
 
   function renderPalette() {
     const term = $("tool-search").value.trim().toLowerCase();
-    const matches = state.tools.filter(tool => [tool.label, tool.name, tool.id, tool.description].join(" ").toLowerCase().includes(term));
-    $("tool-count").textContent = String(state.tools.length);
+    const tools = state.tools.filter(tool => tool.id !== "candiapl.source.v1" && tool.adapter !== "candiapl.source.v1");
+    const matches = tools.filter(tool => [tool.label, tool.name, tool.id, tool.description].join(" ").toLowerCase().includes(term));
+    $("tool-count").textContent = String(tools.length);
     const cards = matches.map(tool => {
       const card = el("div", "palette-tool"); card.draggable = true; card.dataset.toolId = tool.id; card.title = tool.description || tool.label || tool.id;
       const mark = el("span", "tool-icon"); mark.append(icon("box", doc));
@@ -469,11 +491,18 @@ export function createTrailApp(doc = document, browser = window) {
     name.addEventListener("change", () => {
       try {
         const next = renameTask(state.graph, task.id, name.value.trim()), positions = {...state.positions, [name.value.trim()]: state.positions[task.id]};
-        delete positions[task.id]; state.selected = {task: name.value.trim()}; drafts.delete(task.id); const outputPaths = state.outputPaths.map(from => from.task === task.id ? {...from, task: name.value.trim()} : from); commit(next, {positions, outputPaths, configuration: renameConfiguration(task.id, name.value.trim())}); status("");
+        delete positions[task.id]; state.selected = {task: name.value.trim()}; drafts.delete(task.id); const outputPaths = state.outputPaths.map(from => from.task === task.id ? {...from, task: name.value.trim()} : from); const samples = Object.fromEntries(Object.entries(state.samples).map(([id, sample]) => [id === task.id ? name.value.trim() : id, sample])); commit(next, {positions, outputPaths, samples, configuration: renameConfiguration(task.id, name.value.trim())}); status("");
       } catch (error) {name.value = task.id; status(error.message, true);}
     });
     nameLabel.append(name); root.append(nameLabel, el("p", "inspector-adapter", task.adapter === "unbound" ? "Runtime adapter not installed" : task.adapter));
     if (task.description) root.append(el("p", "inspector-description", task.description));
+    if (task.adapter === "candiapl.source.v1") {
+      root.append(sources.inspector(task));
+      if (state.samplePreview?.taskId === task.id) {
+        const summary = el("div", "sample-summary"); summary.append(el("h3", "", "Sample path"), el("p", "muted", "Solid: inspected data. Dashed: declared downstream contracts. No tools were run."));
+        if (state.samplePreview.issues.length) {const issues = el("ul", "source-issues"); for (const issue of state.samplePreview.issues) issues.append(el("li", "", issue.message || issue.code)); summary.append(issues);} root.append(summary);
+      }
+    }
     if (scienceAdapter(task)) {
       const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task), onSave: value => {const configuration = clone(state.configuration); configuration.parameters[task.id] = value; commit(state.graph, {configuration}); status("Tool settings saved with this pipeline draft.");}});
       root.append(editor.element);
@@ -598,6 +627,9 @@ export function createTrailApp(doc = document, browser = window) {
     $("run-parameters").append(el("h3", "", "Tool settings"));
     for (const task of state.graph.tasks) {
       const details = el("details", "run-settings"); details.open = true; details.append(el("summary", "", task.id));
+      if (task.adapter === "candiapl.source.v1") {
+        const choose = btn(state.configuration.parameters[task.id]?.sourceId ? "Data selected · change" : "Choose data", "database"); choose.dataset.runSource = task.id; choose.addEventListener("click", () => sources.open(task, "run")); details.append(choose, el("small", "muted", "Test samples are excluded from runs.")); $("run-parameters").append(details); continue;
+      }
       if (scienceAdapter(task)) {
         const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task)});
         scienceRunEditors.set(task.id, editor); details.append(editor.element); $("run-parameters").append(details); continue;
@@ -614,6 +646,7 @@ export function createTrailApp(doc = document, browser = window) {
   function runMode() {const bulk = $("run-mode").value === "bulk"; $("run-single").hidden = bulk; $("run-bulk").hidden = !bulk; $("run-item-id").required = !bulk;}
   function singleSlice() {
     const parameters = {}, inputs = {};
+    for (const task of state.graph.tasks.filter(task => task.adapter === "candiapl.source.v1")) {const sourceId = state.configuration.parameters[task.id]?.sourceId; if (!/^source-[a-f0-9]{24}$/.test(sourceId || "")) throw new Error(`${task.id}: choose data for this run. Test samples are not run inputs.`); parameters[task.id] = {sourceId};}
     for (const [taskId, editor] of scienceRunEditors) parameters[taskId] = editor.read();
     for (const control of $("run-parameters").querySelectorAll("textarea[data-task]")) {
       let value;
@@ -635,6 +668,7 @@ export function createTrailApp(doc = document, browser = window) {
       const raw = $("run-mode").value === "bulk" ? JSON.parse($("run-bulk-json").value) : [singleSlice()];
       const slices = validateSlices(state.graph, raw);
       for (const slice of slices) for (const task of state.graph.tasks) {
+        if (task.adapter === "candiapl.source.v1" && !/^source-[a-f0-9]{24}$/.test(slice.parameters[task.id]?.sourceId || "")) throw new Error(`${task.id}: choose data for each run item.`);
         if (scienceAdapter(task)) validateScienceSettings(task, slice.parameters[task.id] || {});
         if (task.adapter === "astrophot.joint.v1") {
           const settings = slice.parameters[task.id] || {};
@@ -643,6 +677,7 @@ export function createTrailApp(doc = document, browser = window) {
       }
       const name = $("run-name").value.trim(); if (!name) throw new Error("Give this run a name.");
       body = {schemaVersion: 1, pipeline: clone(state.graph), name, slices};
+      const origin = library.origin(body.pipeline, slices); if (origin) body.pipelineLibrary = origin;
       if ($("run-mode").value === "single") state.configuration = draftConfiguration(state.graph, {parameters: slices[0].parameters, inputs: slices[0].inputs});
       if (new TextEncoder().encode(JSON.stringify(body)).byteLength > 1_048_576) throw new Error("Split this submission into smaller runs (maximum 1 MiB).");
     } catch (error) {inline("run-status", error instanceof SyntaxError ? "Check the run items JSON." : error.message, true); return;}
@@ -659,7 +694,7 @@ export function createTrailApp(doc = document, browser = window) {
       if (owner !== state.ownerEpoch) return;
       if (typeof result.id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(result.id)) throw new Error("The run was not acknowledged. Retry uses the same submission key.");
       state.runAttempt = null;
-      $("run-dialog").close(); switchView("runs"); status("Run submitted."); monitor.update();
+      $("run-dialog").close(); switchView("runs"); status(library.active() && !body.pipelineLibrary ? "Custom build submitted. Save it to record a library revision on future runs." : "Run submitted."); monitor.update();
     } catch (error) {if (owner === state.ownerEpoch && error.name !== "AbortError") inline("run-status", error.message + " Retry keeps the same submission key.", true);}
     finally {if (owner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = false; updateControls();}}
   }
@@ -684,9 +719,9 @@ export function createTrailApp(doc = document, browser = window) {
   function resetAccount(account) {
     state.ownerEpoch++; state.account = account; state.authenticated = !!account;
     validationRequest.invalidate(); compilationRequest.invalidate(); catalogueRequest.invalidate(); clearTimeout(validationTimer);
-    history.length = 0; future.length = 0; drafts.clear(); state.graph = emptyGraph(); state.positions = {}; state.outputPaths = []; state.tools = []; state.adapters = []; state.selected = null;
+    history.length = 0; future.length = 0; drafts.clear(); state.graph = emptyGraph(); state.positions = {}; state.outputPaths = []; state.configuration = {parameters: {}, inputs: {}}; state.samples = {}; state.samplePreview = null; state.tools = []; state.adapters = []; state.selected = null;
     state.definition = null; state.definitionId = ""; state.validation = null; state.compiling = false; state.submitting = false; state.runAttempt = null;
-    monitor.reset(); if ($("run-dialog").open) $("run-dialog").close(); commit(state.graph, {record: false}); renderPalette();
+    monitor.reset(); sources.reset(); library.reset(); if ($("run-dialog").open) $("run-dialog").close(); commit(state.graph, {record: false}); renderPalette();
   }
   async function ensureSession() {
     if (!sessionPath) return state.authenticated;
@@ -742,8 +777,8 @@ export function createTrailApp(doc = document, browser = window) {
   }
   $("tool-search").addEventListener("input", renderPalette);
   $("pipeline-id").addEventListener("change", () => commit({...state.graph, id: $("pipeline-id").value.trim()}));
-  $("undo").addEventListener("click", () => {if (!history.length) return; future.push(snapshot()); const previous = history.pop(); commit(previous.graph, {positions: previous.positions, outputPaths: previous.outputPaths, configuration: previous.configuration, record: false});});
-  $("redo").addEventListener("click", () => {if (!future.length) return; history.push(snapshot()); const next = future.pop(); commit(next.graph, {positions: next.positions, outputPaths: next.outputPaths, configuration: next.configuration, record: false});});
+  $("undo").addEventListener("click", () => {if (!history.length) return; future.push(snapshot()); const previous = history.pop(); commit(previous.graph, {positions: previous.positions, outputPaths: previous.outputPaths, configuration: previous.configuration, samples: previous.samples, record: false});});
+  $("redo").addEventListener("click", () => {if (!future.length) return; history.push(snapshot()); const next = future.pop(); commit(next.graph, {positions: next.positions, outputPaths: next.outputPaths, configuration: next.configuration, samples: next.samples, record: false});});
   $("arrange").addEventListener("click", () => {
     const levels = new Map(state.graph.tasks.map(task => [task.id, 0]));
     for (let pass = 0; pass < state.graph.tasks.length; pass++) for (const edge of state.graph.connections) levels.set(edge.to.task, Math.min(state.graph.tasks.length - 1, Math.max(levels.get(edge.to.task) || 0, (levels.get(edge.from.task) || 0) + 1)));
@@ -752,14 +787,16 @@ export function createTrailApp(doc = document, browser = window) {
     commit(state.graph, {positions});
   });
   $("import-draft").addEventListener("click", () => $("draft-file").click());
-  $("new-draft").addEventListener("click", () => {drafts.clear(); commit(emptyGraph(), {positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}}); status("New pipeline. Undo restores the previous draft.");});
+  $("new-draft").addEventListener("click", () => {drafts.clear(); library.newDocument(); commit(emptyGraph(), {positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}, samples: {}}); status("New pipeline. Undo restores the previous draft.");});
   $("draft-file").addEventListener("change", async () => {
     const file = $("draft-file").files?.[0], owner = state.ownerEpoch; if (!file) return;
-    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const imported = importDraft(JSON.parse(await file.text())); if (owner !== state.ownerEpoch) return; drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths, configuration: imported.configuration || {parameters: {}, inputs: {}}}); status("Pipeline draft opened.");}
+    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const value = JSON.parse(await file.text()); if (owner !== state.ownerEpoch) return; openDocument(value); library.newDocument(); status("Pipeline draft opened.");}
     catch (error) {if (owner === state.ownerEpoch) status(error instanceof SyntaxError ? "Choose a valid pipeline JSON file." : error.message, true);}
     finally {$("draft-file").value = "";}
   });
-  $("export-draft").addEventListener("click", () => {try {download((state.graph.id || "pipeline") + ".json", JSON.stringify({...graphRequest(state.graph), layout: {nodes: state.positions, outputPaths: state.outputPaths}, configuration: state.configuration}, null, 2) + "\n", "application/json");} catch (error) {status(error.message, true);}});
+  $("export-draft").addEventListener("click", () => {try {download((state.graph.id || "pipeline") + ".json", JSON.stringify(documentValue(), null, 2) + "\n", "application/json");} catch (error) {status(error.message, true);}});
+  $("add-source").addEventListener("click", addSource);
+  for (const [id, action] of [["pipeline-library", () => library.open()], ["save-pipeline", () => library.save()], ["publish-pipeline", () => library.publish()]]) $(id).addEventListener("click", async () => {try {if (await ensureSession()) await action();} catch (error) {status(error.message, true);}});
   $("generate").addEventListener("click", () => generate()); $("generate-from-wrappers").addEventListener("click", () => generate()); $("generate-task").addEventListener("click", () => generate(true));
   $("back-to-canvas").addEventListener("click", () => switchView("canvas")); $("wrapper-tool").addEventListener("change", () => loadDefinition($("wrapper-tool").value));
   $("apply-definition").addEventListener("click", applyDefinition); $("definition-form").addEventListener("submit", event => {event.preventDefault(); applyDefinition();});

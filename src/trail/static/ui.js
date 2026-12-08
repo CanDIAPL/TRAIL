@@ -1,5 +1,11 @@
 const NS = "http://www.w3.org/2000/svg";
 const paths = {
+  save: ["M4 3h13l4 4v14H3V3z", "M7 3v6h10V3M7 21v-8h10v8"],
+  folder: ["M3 6h7l2 2h9v12H3z"],
+  globe: ["M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0", "M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18"],
+  lock: ["M5 10h14v11H5z", "M8 10V7a4 4 0 0 1 8 0v3"],
+  database: ["M3 6c0-5 18-5 18 0s-18 5-18 0v12c0 5 18 5 18 0V6", "M3 12c0 5 18 5 18 0"],
+  flask: ["M9 3h6M10 3v7L4 20h16L14 10V3", "M8 15h8"],
   workflow: ["M4 5h5v5H4z", "M15 14h5v5h-5z", "M9 7.5h5a3.5 3.5 0 0 1 3.5 3.5v3", "M4 17h6", "M7 14v6"],
   code: ["m8 6-6 6 6 6", "m16 6 6 6-6 6", "m14 3-4 18"],
   activity: ["M3 12h4l3-8 4 16 3-8h4"],

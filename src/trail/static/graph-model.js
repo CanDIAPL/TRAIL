@@ -1,4 +1,5 @@
 import {connectionCompatibility, conversionFields} from "./conversion-contract.js";
+import {canonicalUnit, sameData} from "./scientific-contracts.js";
 /* Data-only graph editing. View coordinates never enter compiler or run requests. */
 import {arrayItemsError, compatibleSchemasForPorts, explicitJsonType, portSchema, schemaValueMatches, validSchema, validPortSchema} from "./value-schema.js";
 export const LIMITS = Object.freeze({tasks: 16, connections: 64, ports: 32});
@@ -12,7 +13,7 @@ export const outputKey = from => `${from.task}:${from.output}${from.path?.length
 export const edgeKey = edge => `${outputKey(edge.from)}>${edge.to.task}:${edge.to.input}`;
 export const OUTPUT_PATH_LIMIT = 128;
 const projectionTypes = new Set(["any", "json", "object", "array", "string", "number", "integer", "boolean", "file", "directory", "table", "argv"]);
-const projectionFields = ["type", "cardinality", "required", "nullable", "units", "semanticType", "mediaType", "nestedSchema"];
+const projectionFields = ["type", "cardinality", "required", "nullable", "units", "semanticType", "mediaType", "nestedSchema", "fileSchema"];
 const selectorError = (code, message) => Object.assign(new Error(message), {code});
 
 export function outputPath(value = []) {
@@ -73,6 +74,7 @@ function rootSchema(port) {
   const item = schemaObject(schema) ? clone(schema) : {};
   if (!own(item, "type") && ["object", "array", "string", "number", "integer", "boolean", "null"].includes(port.type)) item.type = port.type;
   if (port.nullable) item.nullable = true;
+  if (port.units && ["array", "number", "integer"].includes(port.type) && !item.units && !item["x-trail"]?.units) item.units = port.units;
   return port.cardinality === "many" ? {type: "array", items: item} : item;
 }
 function selectedSchema(port, path) {
@@ -89,7 +91,7 @@ function selectedSchema(port, path) {
       if (typeof token !== "number") throw selectorError("path_type", "Array items need integer indexes.");
       if (Array.isArray(schema.prefixItems) && token < schema.prefixItems.length) schema = schema.prefixItems[token];
       else if (schema.items === false) throw selectorError("path_missing", "Index is absent from this tuple schema.");
-      else if (schemaObject(schema.items)) schema = schema.items;
+      else if (schemaObject(schema.items)) {const units = schema.units ?? schema["x-trail"]?.units; schema = clone(schema.items); if (units && ["array", "number", "integer"].includes(schemaType(schema)?.type) && !schema.units && !schema["x-trail"]?.units) schema.units = units;}
       else return {known: false};
     } else throw selectorError("path_type", "This value has no nested fields.");
   }
@@ -101,13 +103,13 @@ function selectedSchema(port, path) {
 function inferredProjection(selected) {
   const value = {type: selected.type === "null" ? "json" : selected.type, cardinality: "one", required: true, nullable: selected.nullable};
   const annotation = own(selected.schema, "x-trail") ? selected.schema["x-trail"] : {};
-  const allowed = ["type", "nullable", "units", "semanticType", "mediaType", "dtype"];
+  const allowed = ["type", "nullable", "units", "semanticType", "mediaType", "dtype", "fileSchema"];
   if (!schemaObject(annotation) || Object.keys(annotation).some(key => !allowed.includes(key))) throw selectorError("projection_invalid", "The field schema has an invalid type annotation.");
   const type = own(annotation, "type") ? annotation.type : value.type;
   const representations = {file: ["string", "object"], directory: ["string", "object"], table: ["object", "array"], argv: ["array"], number: ["integer", "number"], json: ["object", "array", "string", "number", "integer", "boolean", "null"], any: ["object", "array", "string", "number", "integer", "boolean", "null"]};
   if (!projectionTypes.has(type) || !selected.wildcard && !(representations[type] || [type]).includes(selected.type) || annotation.nullable === false && selected.nullable) throw selectorError("projection_invalid", "The field type annotation conflicts with its JSON value.");
   Object.assign(value, Object.fromEntries(Object.entries(annotation).filter(([key]) => key !== "dtype")));
-  for (const key of ["units", "semanticType", "mediaType"]) if (own(selected.schema, key)) value[key] = selected.schema[key];
+  for (const key of ["units", "semanticType", "mediaType", "fileSchema"]) if (own(selected.schema, key)) value[key] = selected.schema[key];
   value.nestedSchema = clone(selected.schema);
   return projectionDeclaration(value);
 }
@@ -129,6 +131,7 @@ export function resolveOutput(port, from = {}) {
     const inferred = inferredProjection(selected);
     if (declared && Object.keys(reference.projection).some(key => {
       if (key === "nestedSchema") return !schemaCompatible(inferred[key], declared[key]) || !schemaCompatible(declared[key], inferred[key]);
+      if (key === "fileSchema") return !sameData(inferred[key], declared[key]);
       return inferred[key] !== declared[key];
     })) throw selectorError("projection_mismatch", "Declared type differs from the known field schema.");
     return {known: true, port: inferred, schema: selected.schema, errors: []};
@@ -275,7 +278,8 @@ export function compatiblePorts(output, input, baseTypes = []) {
     ["mediaType", "media_mismatch", "Different file formats"],
     ["units", "units_mismatch", "Different units"],
   ]) {
-    if (input[field] && output[field] !== input[field]) errors.push(problem(code, message));
+    if (field === "units") {if (canonicalUnit(input[field]) && canonicalUnit(output[field]) !== canonicalUnit(input[field])) errors.push(problem(code, message));}
+    else if (input[field] && output[field] !== input[field]) errors.push(problem(code, message));
   }
   if (output.nullable === true && !["json", "any"].includes(input.type) && input.nullable !== true) errors.push(problem("nullable_mismatch", "Input does not accept null"));
   if (!compatibleSchemasForPorts(output, input)) errors.push(problem("nestedSchema_mismatch", "Incompatible array items or schemas"));
@@ -352,7 +356,7 @@ export function draftConfiguration(graph, raw = {}) {
     result[kind] = {};
     for (const [taskId, value] of Object.entries(values)) {
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Each tool's saved settings must be an object.");
-      if (kind === "parameters" && ["identity", "jobId", "sliceId", "taskId"].some(key => own(value, key))) throw new Error("Execution identity cannot be stored in tool settings.");
+      if (kind === "parameters" && ["identity", "jobId", "sliceId", "taskId", "sourcePort"].some(key => own(value, key))) throw new Error("Execution identity cannot be stored in tool settings.");
       if (kind === "inputs") {
         const names = new Set(graph.tasks.find(task => task.id === taskId).inputs.map(port => port.name));
         if (Object.keys(value).some(key => !names.has(key))) throw new Error("Saved inputs refer to an unknown port.");
@@ -370,7 +374,7 @@ export function importDraft(value) {
   if (!Array.isArray(pipeline.tasks) || pipeline.tasks.length > LIMITS.tasks || !Array.isArray(pipeline.connections) || pipeline.connections.length > LIMITS.connections || !Array.isArray(pipeline.externalInputs || [])) throw new Error("The pipeline has too many tools or connections.");
   if (!validIdentifier(pipeline.id)) throw new Error("The pipeline name is invalid.");
   const names = new Set();
-  const fields = ["name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema", "semanticType", "mediaType", "nullable"];
+  const fields = ["name", "dataset", "type", "required", "cardinality", "description", "defaultValue", "units", "nestedSchema", "fileSchema", "semanticType", "mediaType", "nullable"];
   const tasks = pipeline.tasks.map(task => {
     if (!validIdentifier(task.id) || names.has(task.id)) throw new Error("Tool names must be valid and unique.");
     if (typeof task.adapter !== "string" || !/^[a-z][a-z0-9_.-]{0,95}$/.test(task.adapter)) throw new Error("A tool has an invalid adapter.");
@@ -408,7 +412,18 @@ export function importDraft(value) {
   }).filter(from => from.path?.length && tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output)));
   const graph = {id: pipeline.id, description: String(pipeline.description || "").slice(0, 2048), tasks, connections, externalInputs};
   const incomplete = graphArrayError(graph); if (incomplete) throw new Error(incomplete);
-  return {graph, positions, outputPaths, ...(own(value, "configuration") ? {configuration: draftConfiguration(graph, value.configuration)} : {})};
+  return {graph, positions, outputPaths, samples: draftSamples(graph, value.samples), ...(own(value, "configuration") ? {configuration: draftConfiguration(graph, value.configuration)} : {})};
+}
+
+/** Private test samples never become run bindings or public template values. */
+export function draftSamples(graph, value = {}) {
+  if (!schemaObject(value) || Object.keys(value).length > 16) throw new Error("Use one test sample per source.");
+  const result = {};
+  for (const [id, sample] of Object.entries(value)) {
+    if (!graph.tasks.some(task => task.id === id && task.adapter === "candiapl.source.v1") || !schemaObject(sample) || Object.keys(sample).some(key => !["sourceId", "label"].includes(key)) || typeof sample.sourceId !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(sample.sourceId) || typeof sample.label !== "string" || sample.label.length > 160 || /[\u0000-\u001f]/.test(sample.label)) throw new Error("A test sample must reference an owned source.");
+    result[id] = clone(sample);
+  }
+  return result;
 }
 
 export function inputValue(raw, port) {
@@ -433,9 +448,10 @@ export function inputValue(raw, port) {
 
 export function inputMatches(value, port) {
   if (!validPortSchema(port)) return false;
-  if (value === null && (port.nullable === true || port.required === false || port.cardinality === "optional")) return true;
+  const nullMatches = () => {try {const schema = portSchema(port); return !own(schema, "const") && !own(schema, "enum") || schemaValueMatches(null, {...schema, nullable: true});} catch {return false;}};
+  if (value === null && (port.nullable === true || port.required === false || port.cardinality === "optional")) return nullMatches();
   const matches = item => {
-    if (item === null && port.nullable === true) return true;
+    if (item === null && port.nullable === true) return nullMatches();
     if (port.type === "any" || port.type === "json") return true;
     if (port.type === "integer") return Number.isSafeInteger(item);
     if (port.type === "number") return typeof item === "number" && Number.isFinite(item);
@@ -449,7 +465,7 @@ export function inputMatches(value, port) {
   };
   const checked = item => {
     if (!matches(item)) return false;
-    if (item === null && port.nullable === true) return true;
+    if (item === null && port.nullable === true) return nullMatches();
     if (!port.nestedSchema) return true;
     try {const schema = portSchema(port); return validSchema(schema) && schemaValueMatches(item, schema);} catch {return false;}
   };

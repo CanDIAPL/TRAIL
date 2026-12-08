@@ -5,13 +5,14 @@ from __future__ import annotations
 from typing import Any
 import copy
 import math
+import re
 
 from .compiler import compile_graph
 from .metadata import ValidationError, json_data, variable
 from .registry import catalog, preset_catalog
-from .value_schema import SchemaError, check_port_schema, validate_schema_value
+from .value_schema import SchemaError, check_port_schema, validate_schema_value, json_equal
 
-RESERVED_PARAMETERS = {"identity", "jobId", "sliceId", "taskId"}
+RESERVED_PARAMETERS = {"identity", "jobId", "sliceId", "taskId", "sourcePort"}
 
 
 def validate_value(value: Any, port: dict) -> None:
@@ -21,6 +22,12 @@ def validate_value(value: Any, port: dict) -> None:
     except SchemaError as exc:
         raise ValidationError(str(exc)) from exc
     if value is None and (port.get("nullable") is True or port["cardinality"] == "optional" or not port["required"]):
+        schema = port.get("nestedSchema", {})
+        if isinstance(schema, dict) and ("const" in schema or "enum" in schema):
+            try:
+                validate_schema_value(value, {**schema, "nullable": True}, port["name"])
+            except SchemaError as exc:
+                raise ValidationError(str(exc)) from exc
         return
     dtype = port["type"]
     validators = {
@@ -47,6 +54,12 @@ def validate_value(value: Any, port: dict) -> None:
     if "nestedSchema" in port:
         for index, item in enumerate(values):
             if item is None and port.get("nullable") is True:
+                schema = port["nestedSchema"]
+                if isinstance(schema, dict) and ("const" in schema or "enum" in schema):
+                    try:
+                        validate_schema_value(item, {**schema, "nullable": True}, port["name"])
+                    except SchemaError as exc:
+                        raise ValidationError(str(exc)) from exc
                 continue
             location = f"{port['name']}" + (f"[{index}]" if port["cardinality"] == "many" else "")
             try:
@@ -96,18 +109,21 @@ def validate_registered_contracts(graph: dict, entries: dict) -> None:
             for name, port in declared.items():
                 if port["cardinality"] == "unknown":
                     raise ValidationError(f"Task {task['id']}.{name} needs a known cardinality")
+                if kind == "outputs" and name in getattr(adapter, "configurable_outputs", frozenset()):
+                    check_port_schema(port)
+                    continue
                 if any(port[field] != installed[name][field] for field in ("type", "cardinality", "required")):
                     raise ValidationError(f"Task {task['id']}.{name} changes a registered port type or cardinality")
                 if bool(port.get("nullable")) != bool(installed[name].get("nullable")):
                     raise ValidationError(f"Task {task['id']}.{name} changes registered nullable")
-                for field in ("units", "semanticType", "mediaType", "nestedSchema", "defaultValue"):
+                for field in ("units", "semanticType", "mediaType", "nestedSchema", "fileSchema", "defaultValue"):
                     # Only installed adapters can opt an additive output schema
                     # into legacy omission compatibility. Types, inputs, explicit
                     # schemas and every other constraint stay exact.
                     if (field == "nestedSchema" and kind == "outputs" and field not in port
                             and name in getattr(adapter, "allow_omitted_output_schema", frozenset())):
                         continue
-                    matches = port.get(field) == installed[name].get(field)
+                    matches = json_equal(port.get(field), installed[name].get(field))
                     if field == "defaultValue":
                         # Presence matters: an explicit null differs from no default.
                         import json
@@ -126,8 +142,16 @@ def validate_job(value: Any) -> dict:
         if preset is None:
             raise ValidationError("Pipeline preset is not enabled on this server")
         return preset.prepare(request=value, entries=entries)
-    if not isinstance(value, dict) or set(value) - {"schemaVersion", "pipeline", "name", "slices"} or value.get("schemaVersion") != 1:
+    if not isinstance(value, dict) or set(value) - {"schemaVersion", "pipeline", "name", "slices", "pipelineLibrary"} or value.get("schemaVersion") != 1:
         raise ValidationError("Expected schemaVersion 1, a declared pipeline graph, and slices")
+    origin = value.get("pipelineLibrary")
+    if origin is not None:
+        if (not isinstance(origin, dict) or set(origin) != {"id", "revision", "contentHash", "collection"}
+                or not isinstance(origin["id"], str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", origin["id"])
+                or type(origin["revision"]) is not int or origin["revision"] < 1
+                or not isinstance(origin["contentHash"], str) or not re.fullmatch(r"[a-f0-9]{64}", origin["contentHash"])
+                or origin["collection"] not in {"private", "candiapl", "community"}):
+            raise ValidationError("Pipeline library origin must name an exact immutable revision")
     compiled = compile_graph({"schemaVersion": 1, "pipeline": enrich_registered_output_schemas(value.get("pipeline"), entries)}, set(entries))
     graph = compiled["manifest"]
     validate_registered_contracts(graph, entries)
@@ -148,12 +172,16 @@ def validate_job(value: Any) -> dict:
         if not isinstance(id_, str) or not 1 <= len(id_) <= 128 or id_ in ids or any(ord(c) < 32 for c in id_):
             raise ValidationError("Slice IDs must be unique bounded strings")
         ids.add(id_)
-        parameters = slice_.get("parameters", {})
+        parameters = copy.deepcopy(slice_.get("parameters", {}))
         if not isinstance(parameters, dict) or set(parameters) - task_ids:
             raise ValidationError("Slice parameters must name declared tasks")
         for configuration in parameters.values():
             if not isinstance(configuration, dict) or RESERVED_PARAMETERS & set(configuration):
                 raise ValidationError("Parameters must be data objects; execution identity is server-controlled")
+        for task in graph["tasks"]:
+            if task["adapter"] == "candiapl.source.v1":
+                from .integrations.silken.sources import source_parameters
+                parameters[task["id"]] = source_parameters(parameters.get(task["id"], {}), task["outputs"][0])
         inputs = copy.deepcopy(slice_.get("inputs", {}))
         if not isinstance(inputs, dict) or set(inputs) - task_ids:
             raise ValidationError("External inputs must name declared tasks")
@@ -175,7 +203,8 @@ def validate_job(value: Any) -> dict:
             elif ports[key]["required"] and ports[key]["cardinality"] != "optional":
                 raise ValidationError(f"Slice {id_} is missing external input {key[0]}.{key[1]}")
         normalized.append({"id": id_, "target": {"id": id_}, "parameters": parameters, "inputs": inputs})
-    return {"schemaVersion": 1, "pipeline": graph, "name": name.strip(), "slices": normalized}
+    return {"schemaVersion": 1, "pipeline": graph, "name": name.strip(), "slices": normalized,
+            **({"pipelineLibrary": copy.deepcopy(origin)} if origin is not None else {})}
 
 
 def persisted_job(value: dict) -> dict:

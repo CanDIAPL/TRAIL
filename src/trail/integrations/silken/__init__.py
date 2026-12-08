@@ -9,6 +9,7 @@ from .schemas import FIT_SCHEMA
 from .preparation import ADAPTER_ID as PREPARATION_ID, run_preparation
 from .preparation_contract import PREPARATION_OUTPUTS
 from .conversions import convert_file, registered_conversion
+from .sources import run_source
 import copy
 
 
@@ -20,6 +21,9 @@ def register() -> Integration:
     return Integration(
         id="silken",
         adapters=(
+            Adapter("candiapl.source.v1", run_source, "Inspect and load an owned data source against its declared scientific contract.",
+                    (), (port("value", dtype="file", description="Data from a selected file, catalogue, or URL."),),
+                    label="Source", configurable_outputs=frozenset({"value"})),
             Adapter("candiapl.file.convert.v1", registered_conversion, "Internal owner-bound image conversion lifecycle.",
                     (port("file", dtype="file"),), (port("convertedFile", dtype="file"),), cancel_step, hidden=True),
             Adapter("candiapl.cutout.v1", run_cutout, "Existing CanDIAPL cutout runner; one coordinate per quantum.", (), (port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),), cancel_step),

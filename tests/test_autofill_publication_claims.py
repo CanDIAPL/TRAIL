@@ -260,7 +260,7 @@ class PublicationContractServiceTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(AutofillError) as caught:
                         await service.analyze("owner", request(), "owner/repo")
                     self.assertEqual(caught.exception.code, "suggestion_invalid")
-                self.assertEqual(provider.calls, 2)
+                self.assertEqual(provider.calls, 4)
                 with service.cache.connect() as db:
                     self.assertEqual(db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0], 0)
             finally:

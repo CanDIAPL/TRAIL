@@ -21,8 +21,9 @@ FLOAT_DTYPES = {"float32": 32, "float64": 64}
 ANNOTATIONS = {"title", "description", "$comment", "default", "examples", "$schema", "$id"}
 SUPPORTED = {"type", "nullable", "items", "prefixItems", "properties", "required",
              "additionalProperties", "x-trail", "units", "semanticType", "mediaType",
+             "fileSchema", "const", "enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
              "minItems", "maxItems", "minLength", "maxLength"} | ANNOTATIONS
-TRAIL_FIELDS = {"type", "nullable", "units", "semanticType", "mediaType", "dtype"}
+TRAIL_FIELDS = {"type", "nullable", "units", "semanticType", "mediaType", "dtype", "fileSchema"}
 
 
 class SchemaError(ValueError):
@@ -66,11 +67,30 @@ def schema_type(schema: Any) -> tuple[str | None, bool]:
 
 
 def check_port_schema(port: dict) -> None:
+    from .scientific_contracts import ScientificContractError, check_file_schema, canonical_unit, node_file_schema
+    if "fileSchema" in port:
+        try:
+            if port["type"] != "file":
+                raise ScientificContractError("fileSchema describes a File port; use a nested file annotation for a JSON object")
+            check_file_schema(port["fileSchema"])
+        except ScientificContractError as exc:
+            raise SchemaError(str(exc)) from exc
     if "nestedSchema" not in port:
         if port["type"] == "array":
             raise ArrayItemsRequired("Array requires an explicit recursive items schema")
         return
     schema = port["nestedSchema"]
+    if isinstance(schema, dict):
+        annotation = schema.get("x-trail", {})
+        units = schema.get("units", annotation.get("units") if isinstance(annotation, dict) else None)
+        if canonical_unit(port.get("units")) and canonical_unit(units) and canonical_unit(port["units"]) != canonical_unit(units):
+            raise SchemaError("Port units and nestedSchema units disagree")
+        try:
+            embedded = node_file_schema(schema)
+            if embedded is not None and "fileSchema" in port and not json_equal(embedded, port["fileSchema"]):
+                raise ScientificContractError("Port and nestedSchema file structures disagree")
+        except ScientificContractError as exc:
+            raise SchemaError(str(exc)) from exc
     if explicit_json_type(schema):
         if port["type"] not in {"json", "any"}:
             raise SchemaError("An explicit JSON/Any wildcard requires a JSON/Any port")
@@ -110,6 +130,24 @@ def check_schema(schema: Any, path: str = "nestedSchema", *, item=False, force_a
             raise SchemaError(f"{path}.{minimum} must not exceed {maximum}")
     if "nullable" in schema and type(schema["nullable"]) is not bool:
         raise SchemaError(f"{path}.nullable must be boolean")
+    for key in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+        if key in schema and (type(schema[key]) not in (int, float) or type(schema[key]) is float and not math.isfinite(schema[key])):
+            raise SchemaError(f"{path}.{key} must be a finite number")
+    if "minimum" in schema and "maximum" in schema and schema["minimum"] > schema["maximum"]:
+        raise SchemaError(f"{path} has reversed numeric bounds")
+    if "const" in schema:
+        _json_value(schema["const"], path + ".const")
+    if "enum" in schema:
+        values = schema["enum"]
+        if type(values) is not list or not 1 <= len(values) <= 64:
+            raise SchemaError(f"{path}.enum must contain 1–64 values")
+        for index, value in enumerate(values):
+            _json_value(value, path + f".enum[{index}]")
+            if any(json_equal(value, earlier) for earlier in values[:index]):
+                raise SchemaError(f"{path}.enum must contain distinct values")
+    for node in (schema, schema.get("x-trail", {})):
+        if isinstance(node, dict) and "units" in node and (type(node["units"]) is not str or len(node["units"]) > 64 or any(ord(c) < 32 for c in node["units"])):
+            raise SchemaError(f"{path}.units must be a short unit label")
     if "x-trail" in schema:
         annotation = schema["x-trail"]
         if type(annotation) is not dict or set(annotation) - TRAIL_FIELDS:
@@ -125,6 +163,18 @@ def check_schema(schema: Any, path: str = "nestedSchema", *, item=False, force_a
             physical, _ = schema_type(schema)
             if physical != "number" or annotation.get("type", "number") != "number":
                 raise SchemaError(f"{path}.x-trail.dtype requires physical JSON number; it does not describe file bytes")
+    from .scientific_contracts import ScientificContractError, canonical_unit, check_file_schema, node_file_schema
+    try:
+        file_schema = node_file_schema(schema)
+        if file_schema is not None:
+            if schema_type(schema)[0] not in {"string", "object"}:
+                raise ScientificContractError("fileSchema describes a string or object file reference")
+            check_file_schema(file_schema)
+        direct_units, annotated_units = canonical_unit(schema.get("units")), canonical_unit(schema.get("x-trail", {}).get("units"))
+        if direct_units and annotated_units and direct_units != annotated_units:
+            raise ScientificContractError("Direct and x-trail units disagree")
+    except ScientificContractError as exc:
+        raise SchemaError(f"{path}: {exc}") from exc
     for key in ("properties", "patternProperties", "dependentSchemas", "$defs", "definitions"):
         if key in schema:
             if type(schema[key]) is not dict:
@@ -182,7 +232,22 @@ def port_schema(port: dict) -> dict:
         schema["type"] = port["type"]
     if port["type"] == "argv" and not schema:
         schema = {"type": "array", "items": {"type": "string"}}
+    if port.get("units") and port["type"] in {"number", "integer", "array"}:
+        schema.setdefault("units", port["units"])
     return schema
+
+
+def json_equal(left, right):
+    """JSON numbers compare numerically; booleans are never numeric constants."""
+    if type(left) in (int, float) and type(right) in (int, float):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if type(left) is dict:
+        return left.keys() == right.keys() and all(json_equal(left[key], right[key]) for key in left)
+    if type(left) is list:
+        return len(left) == len(right) and all(json_equal(a, b) for a, b in zip(left, right))
+    return left == right
 
 
 def _precision(value: Any, dtype: str, path: str) -> None:
@@ -233,6 +298,10 @@ def validate_schema_value(value: Any, schema: Any, path: str = "$", *, _checked=
     if unsupported:
         raise SchemaError(f"{path} has unsupported schema constraint {sorted(unsupported)[0]}; use an explicit supported contract")
     dtype, nullable = schema_type(schema)
+    if "const" in schema and not json_equal(value, schema["const"]):
+        raise SchemaError(f"{path} must equal its declared fixed value")
+    if "enum" in schema and not any(json_equal(value, option) for option in schema["enum"]):
+        raise SchemaError(f"{path} must be one of its declared choices")
     if value is None and (nullable or schema.get("x-trail", {}).get("nullable") is True):
         return
     matches = {
@@ -252,6 +321,11 @@ def validate_schema_value(value: Any, schema: Any, path: str = "$", *, _checked=
         raise SchemaError(f"{path} does not match its declared {dtype} type")
     if type(value) is float and not math.isfinite(value):
         raise SchemaError(f"{path} must be finite")
+    if type(value) in (int, float):
+        for key, matches_bound in (("minimum", lambda a, b: a >= b), ("maximum", lambda a, b: a <= b),
+                                   ("exclusiveMinimum", lambda a, b: a > b), ("exclusiveMaximum", lambda a, b: a < b)):
+            if key in schema and not matches_bound(value, schema[key]):
+                raise SchemaError(f"{path} violates its declared {key}")
     bounds = ("minLength", "maxLength") if type(value) is str else ("minItems", "maxItems") if type(value) is list else None
     if bounds:
         minimum, maximum = bounds
@@ -291,6 +365,8 @@ def schema_compatibility_error(source: Any, target: Any, path: str = "$") -> str
         return None
     if target is False:
         return None if source is False else f"{path} does not guarantee a forbidden/empty value"
+    if source is False:
+        return None
     if type(source) is not dict or type(target) is not dict:
         return f"{path} has unspecified or unsupported item types"
     # Advanced/legacy contracts keep their exact comparison. They never gain a
@@ -318,19 +394,70 @@ def schema_compatibility_error(source: Any, target: Any, path: str = "$") -> str
     if expected_precision and (actual_precision, expected_precision) not in {(expected_precision, expected_precision), ("float32", "float64")}:
         return f"{path} does not guarantee {expected_precision}; unspecified precision or narrowing is not allowed"
     for key, expected in target_annotation.items():
-        if key not in {"dtype", "nullable"} and source_annotation.get(key) != expected:
+        if key not in {"dtype", "nullable", "units", "semanticType", "mediaType", "fileSchema"} and source_annotation.get(key) != expected:
             return f"{path} requires matching x-trail {key}"
+    from .scientific_contracts import canonical_unit, node_file_schema, file_schema_compatibility_error
     for key in ("units", "semanticType", "mediaType"):
-        if key in target and source.get(key) != target[key]:
+        wanted = target.get(key, target_annotation.get(key))
+        actual = source.get(key, source_annotation.get(key))
+        if key == "units":
+            wanted, actual = canonical_unit(wanted), canonical_unit(actual)
+            if source_type == target_type == "array":
+                continue  # Homogeneous items inherit a declared array unit below.
+        if wanted is not None and actual != wanted:
             return f"{path} requires matching {key}"
+    file_error = file_schema_compatibility_error(node_file_schema(source), node_file_schema(target), path + ".fileSchema")
+    if file_error:
+        return file_error
+    finite = [source["const"]] if "const" in source else source.get("enum")
+    if finite is not None:
+        try:
+            for value in finite:
+                validate_schema_value(value, target)
+            return None
+        except SchemaError:
+            return f"{path} allows a value outside the destination's fixed values or constraints"
+    if "const" in target or "enum" in target:
+        return f"{path} does not guarantee the destination's fixed value or choices"
+    def interval(schema):
+        lower = [(schema[key], key == "exclusiveMinimum") for key in ("minimum", "exclusiveMinimum") if key in schema]
+        upper = [(schema[key], key == "exclusiveMaximum") for key in ("maximum", "exclusiveMaximum") if key in schema]
+        return max(lower, default=(-math.inf, False)), min(upper, key=lambda item: (item[0], not item[1]), default=(math.inf, False))
+    low, high = interval(source); wanted_low, wanted_high = interval(target)
+    if low[0] < wanted_low[0] or low[0] == wanted_low[0] and wanted_low[1] and not low[1]:
+        return f"{path} does not guarantee the destination's lower numeric bound"
+    if high[0] > wanted_high[0] or high[0] == wanted_high[0] and wanted_high[1] and not high[1]:
+        return f"{path} does not guarantee the destination's upper numeric bound"
     if source_type == "array" or target_type == "array":
         if "prefixItems" in source or "prefixItems" in target or type(source.get("items")) is list or type(target.get("items")) is list:
             return None if source == target else f"{path} requires matching tuple schemas; no homogeneous item type is inferred"
         if "items" in target:
-            return schema_compatibility_error(source.get("items", True), target["items"], path + "[]")
-    # Keep previously exact object/property constraints; widening an object's
-    # schema is a different proof problem from homogeneous array elements.
-    object_fields = ("properties", "required", "additionalProperties")
-    if any(key in target for key in object_fields) and any(source.get(key) != target.get(key) for key in object_fields):
-        return f"{path} requires matching object properties and presence constraints"
+            def inherited(schema):
+                child = copy.deepcopy(schema.get("items", True))
+                units = schema.get("units", schema.get("x-trail", {}).get("units"))
+                if isinstance(child, dict) and units and schema_type(child)[0] in {"array", "number", "integer"}:
+                    if not child.get("units") and not child.get("x-trail", {}).get("units"):
+                        child["units"] = units
+                return child
+            return schema_compatibility_error(inherited(source), inherited(target), path + "[]")
+    if source_type == "object" or target_type == "object":
+        source_props, target_props = source.get("properties", {}), target.get("properties", {})
+        source_extra, target_extra = source.get("additionalProperties", True), target.get("additionalProperties", True)
+        if not set(target.get("required", [])) <= set(source.get("required", [])):
+            return f"{path} does not guarantee required object fields"
+        for name, required_schema in target_props.items():
+            candidate = source_props.get(name, source_extra)
+            if candidate is False:
+                continue  # This optional property cannot occur at the source.
+            error = schema_compatibility_error(candidate, required_schema, path + "." + name)
+            if error:
+                return error
+        for name, candidate in source_props.items():
+            if name not in target_props:
+                error = schema_compatibility_error(candidate, target_extra, path + "." + name)
+                if error:
+                    return error
+        error = schema_compatibility_error(source_extra, target_extra, path + ".*")
+        if error:
+            return error
     return None

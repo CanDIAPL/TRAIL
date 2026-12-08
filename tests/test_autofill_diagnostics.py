@@ -1,5 +1,7 @@
 """Finite diagnostics must identify a rejected claim without retaining source data."""
+import copy
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -117,7 +119,8 @@ class FailureReferenceHttpTests(unittest.TestCase):
             self.assertNotIn("private-source-secret", logs)
             self.assertNotIn("Bearer", logs)
             self.assertNotIn("def example", logs)
-            self.assertEqual(provider.calls, 2)
+            # Two explicit HTTP analyses, each with one bounded correction.
+            self.assertEqual(provider.calls, 4)
             with service.cache.connect() as db:
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0], 0)
 

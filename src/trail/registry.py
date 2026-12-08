@@ -25,6 +25,9 @@ class Adapter:
     publication_id: str | None = None
     revision_id: str | None = None
     contract_hash: str | None = None
+    # Installed source providers may validate an owner-bound file against the
+    # graph's explicit output contract. Browser requests cannot grant this.
+    configurable_outputs: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,8 @@ def _add_adapter(adapters: dict[str, Adapter], adapter: Adapter) -> None:
     schema_ports = {item["name"] for item in adapter.outputs if "nestedSchema" in item}
     if type(adapter.allow_omitted_output_schema) is not frozenset or not adapter.allow_omitted_output_schema <= schema_ports:
         raise RuntimeError("Legacy output-schema compatibility must name installed schema-bearing outputs")
+    if type(adapter.configurable_outputs) is not frozenset or not adapter.configurable_outputs <= {item["name"] for item in adapter.outputs}:
+        raise RuntimeError("Configurable output contracts must name installed outputs")
     if adapter.cancel is not None:
         _signature(adapter.cancel, {"state", "identity"}, "adapter cancellation")
     adapters[adapter.id] = adapter
@@ -147,5 +152,6 @@ def integration_health() -> dict:
 def public_catalog() -> list[dict]:
     return [{"id": a.id, "description": a.description, "inputs": list(a.inputs), "outputs": list(a.outputs),
              **({"label": a.label} if a.label else {}),
+             **({"configurableOutputs": sorted(a.configurable_outputs)} if a.configurable_outputs else {}),
              **({"publicationId": a.publication_id, "revisionId": a.revision_id, "contractHash": a.contract_hash} if a.publication_id else {})}
             for a in catalog().values() if not a.hidden]

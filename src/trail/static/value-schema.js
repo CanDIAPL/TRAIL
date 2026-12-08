@@ -1,10 +1,11 @@
 /* Supported JSON shape guarantees; no coercion, reference fetch or file inspection. */
+import {canonicalUnit, nodeFileSchema, validFileSchema, fileSchemasCompatible} from "./scientific-contracts.js";
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const jsonTypes = ["object", "array", "string", "integer", "number", "boolean", "null"];
 const annotations = ["title", "description", "$comment", "default", "examples", "$schema", "$id"];
-const supported = new Set(["type", "nullable", "items", "prefixItems", "properties", "required", "additionalProperties", "x-trail", "units", "semanticType", "mediaType", "minItems", "maxItems", "minLength", "maxLength", ...annotations]);
-const trailFields = ["type", "nullable", "units", "semanticType", "mediaType", "dtype"];
+const supported = new Set(["type", "nullable", "items", "prefixItems", "properties", "required", "additionalProperties", "x-trail", "units", "semanticType", "mediaType", "fileSchema", "const", "enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minItems", "maxItems", "minLength", "maxLength", ...annotations]);
+const trailFields = ["type", "nullable", "units", "semanticType", "mediaType", "dtype", "fileSchema"];
 const opaque = ["$ref", "$dynamicRef", "anyOf", "oneOf", "allOf", "not", "if", "then", "else"];
 const schemaMaps = ["properties", "patternProperties", "dependentSchemas", "$defs", "definitions"];
 const schemaLists = ["allOf", "anyOf", "oneOf"];
@@ -37,6 +38,16 @@ export function validSchema(schema, depth = 0, item = false, forceArray = false)
     if (own(schema, minimum) && own(schema, maximum) && schema[minimum] > schema[maximum]) return false;
   }
   if (own(schema, "nullable") && typeof schema.nullable !== "boolean") return false;
+  for (const key of ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]) if (own(schema, key) && (typeof schema[key] !== "number" || !Number.isFinite(schema[key]))) return false;
+  if (own(schema, "minimum") && own(schema, "maximum") && schema.minimum > schema.maximum) return false;
+  if (own(schema, "const") && !jsonValue(schema.const, depth)) return false;
+  if (own(schema, "enum") && (!Array.isArray(schema.enum) || !schema.enum.length || schema.enum.length > 64 || schema.enum.some((value, i) => !jsonValue(value, depth) || schema.enum.slice(0, i).some(earlier => sameJson(value, earlier))))) return false;
+  for (const node of [schema, schema["x-trail"] || {}]) if (own(node, "units") && (typeof node.units !== "string" || node.units.length > 64 || /[\u0000-\u001f]/.test(node.units))) return false;
+  try {
+    const file = nodeFileSchema(schema);
+    if (file != null && (!["string", "object"].includes(schemaType(schema).type) || !validFileSchema(file, child => validSchema(child, depth + 1)))) return false;
+    if (canonicalUnit(schema.units) && canonicalUnit(schema["x-trail"]?.units) && canonicalUnit(schema.units) !== canonicalUnit(schema["x-trail"].units)) return false;
+  } catch {return false;}
   if (own(schema, "x-trail")) {
     const annotation = schema["x-trail"];
     if (!object(annotation) || Object.keys(annotation).some(key => !trailFields.includes(key))) return false;
@@ -97,14 +108,19 @@ export function portSchema(port) {
   if (!object(schema)) throw new Error("A nested schema must be an object.");
   schema = {...schema};
   if (!own(schema, "type") && jsonTypes.includes(port.type)) schema.type = port.type;
+  if (port.units && ["number", "integer", "array"].includes(port.type) && !schema.units && !schema["x-trail"]?.units) schema.units = port.units;
   if (port.type === "argv" && empty(schema)) schema = {type: "array", items: {type: "string"}};
   return schema;
 }
 export function validPortSchema(port) {
   try {
+    if (own(port, "fileSchema") && (port.type !== "file" || !validFileSchema(port.fileSchema, validSchema))) return false;
     if (port.nestedSchema === undefined) return port.type !== "array";
     const schema = typeof port.nestedSchema === "string" ? JSON.parse(port.nestedSchema) : port.nestedSchema;
     if (!object(schema) || !validSchema(schema, 0, false, port.type === "array")) return false;
+    const embedded = nodeFileSchema(schema), units = schema.units ?? schema["x-trail"]?.units;
+    if (embedded != null && port.fileSchema != null && !sameJson(embedded, port.fileSchema)) return false;
+    if (canonicalUnit(port.units) && canonicalUnit(units) && canonicalUnit(port.units) !== canonicalUnit(units)) return false;
     if (explicitJsonType(schema)) return ["json", "any"].includes(port.type);
     const physical = schemaType(schema).type;
     const representations = {file: ["string", "object"], directory: ["string", "object"], table: ["object", "array"], argv: ["array"], number: ["integer", "number"], json: jsonTypes, any: jsonTypes};
@@ -116,6 +132,7 @@ export function schemasCompatible(source, target) {
   if (explicitJsonType(source)) return false;
   if (target === true || empty(target)) return true;
   if (target === false) return source === false;
+  if (source === false) return true;
   if (!object(source) || !object(target)) return false;
   if ([...Object.keys(source), ...Object.keys(target)].some(key => !supported.has(key))) return sameJson(source, target);
   const from = schemaType(source), to = schemaType(target);
@@ -130,19 +147,41 @@ export function schemasCompatible(source, target) {
   }
   const actual = object(source["x-trail"]) ? source["x-trail"] : {}, expected = object(target["x-trail"]) ? target["x-trail"] : {};
   if (expected.dtype && actual.dtype !== expected.dtype && !(actual.dtype === "float32" && expected.dtype === "float64")) return false;
-  if (Object.keys(expected).some(key => !["dtype", "nullable"].includes(key) && actual[key] !== expected[key])) return false;
-  if (["units", "semanticType", "mediaType"].some(key => own(target, key) && source[key] !== target[key])) return false;
+  if (Object.keys(expected).some(key => !["dtype", "nullable", "units", "semanticType", "mediaType", "fileSchema"].includes(key) && actual[key] !== expected[key])) return false;
+  for (const key of ["units", "semanticType", "mediaType"]) {
+    let wanted = target[key] ?? expected[key], value = source[key] ?? actual[key];
+    if (key === "units") {wanted = canonicalUnit(wanted); value = canonicalUnit(value); if (from.type === "array" && to.type === "array") continue;}
+    if (wanted != null && value !== wanted) return false;
+  }
+  if (!fileSchemasCompatible(nodeFileSchema(source), nodeFileSchema(target), schemasCompatible)) return false;
+  const finite = own(source, "const") ? [source.const] : source.enum;
+  if (finite !== undefined) return finite.every(value => schemaValueMatches(value, target));
+  if (own(target, "const") || own(target, "enum")) return false;
+  const interval = schema => {
+    const lows = ["minimum", "exclusiveMinimum"].filter(key => own(schema, key)).map(key => [schema[key], key === "exclusiveMinimum"]);
+    const highs = ["maximum", "exclusiveMaximum"].filter(key => own(schema, key)).map(key => [schema[key], key === "exclusiveMaximum"]);
+    return [lows.sort((a, b) => b[0] - a[0] || Number(b[1]) - Number(a[1]))[0] || [-Infinity, false], highs.sort((a, b) => a[0] - b[0] || Number(b[1]) - Number(a[1]))[0] || [Infinity, false]];
+  };
+  const [low, high] = interval(source), [min, max] = interval(target);
+  if (low[0] < min[0] || low[0] === min[0] && min[1] && !low[1] || high[0] > max[0] || high[0] === max[0] && max[1] && !high[1]) return false;
   if (from.type === "array" || to.type === "array") {
     if (own(source, "prefixItems") || own(target, "prefixItems") || Array.isArray(source.items) || Array.isArray(target.items)) return sameJson(source, target);
-    if (own(target, "items")) return schemasCompatible(own(source, "items") ? source.items : true, target.items);
+    const inherited = schema => {let child = own(schema, "items") ? schema.items : true; const units = schema.units ?? schema["x-trail"]?.units; if (object(child) && units && ["array", "number", "integer"].includes(schemaType(child).type) && !child.units && !child["x-trail"]?.units) child = {...child, units}; return child;};
+    if (own(target, "items")) return schemasCompatible(inherited(source), inherited(target));
   }
-  const fields = ["properties", "required", "additionalProperties"];
-  return !fields.some(key => own(target, key)) || fields.every(key => sameJson(source[key], target[key]));
+  if (from.type === "object" || to.type === "object") {
+    const fromFields = source.properties || {}, toFields = target.properties || {}, fromExtra = source.additionalProperties ?? true, toExtra = target.additionalProperties ?? true;
+    if ((target.required || []).some(key => !(source.required || []).includes(key))) return false;
+    for (const [key, constraint] of Object.entries(toFields)) {const candidate = own(fromFields, key) ? fromFields[key] : fromExtra; if (candidate !== false && !schemasCompatible(candidate, constraint)) return false;}
+    for (const [key, constraint] of Object.entries(fromFields)) if (!own(toFields, key) && !schemasCompatible(constraint, toExtra)) return false;
+    if (!schemasCompatible(fromExtra, toExtra)) return false;
+  }
+  return true;
 }
 export function compatibleSchemasForPorts(output, input) {
   try {
     const source = portSchema(output), target = portSchema(input);
-    return validPortSchema(output) && validPortSchema(input) && (!input.nestedSchema || schemasCompatible(source, target));
+    return validPortSchema(output) && validPortSchema(input) && fileSchemasCompatible(output.fileSchema, input.fileSchema, schemasCompatible) && (!input.nestedSchema || schemasCompatible(source, target));
   } catch {return false;}
 }
 export function schemaValueMatches(value, schema, depth = 0) {
@@ -151,6 +190,7 @@ export function schemaValueMatches(value, schema, depth = 0) {
   if (schema === true || empty(schema)) return true;
   if (schema === false || !object(schema) || Object.keys(schema).some(key => !supported.has(key))) return false;
   const kind = schemaType(schema);
+  if (own(schema, "const") && !sameJson(value, schema.const) || own(schema, "enum") && !schema.enum.some(option => sameJson(value, option))) return false;
   if (value === null && (kind.nullable || object(schema["x-trail"]) && schema["x-trail"].nullable === true)) return true;
   const matches = {string: typeof value === "string", integer: typeof value === "number" && Number.isSafeInteger(value), number: typeof value === "number", boolean: typeof value === "boolean", object: object(value), array: Array.isArray(value), null: value === null};
   if (own(schema, "type") && kind.type === null) {
@@ -158,6 +198,7 @@ export function schemaValueMatches(value, schema, depth = 0) {
     if (!Array.isArray(schema.type) || schema.type.length < 2 || schema.type.some(item => !primitives.includes(item)) || !schema.type.some(item => matches[item])) return false;
   }
   if (kind.type && !matches[kind.type] || typeof value === "number" && !Number.isFinite(value)) return false;
+  if (typeof value === "number" && (own(schema, "minimum") && value < schema.minimum || own(schema, "maximum") && value > schema.maximum || own(schema, "exclusiveMinimum") && value <= schema.exclusiveMinimum || own(schema, "exclusiveMaximum") && value >= schema.exclusiveMaximum)) return false;
   const bounds = typeof value === "string" ? ["minLength", "maxLength"] : Array.isArray(value) ? ["minItems", "maxItems"] : null;
   if (bounds) {
     const length = typeof value === "string" ? [...value].length : value.length, [minimum, maximum] = bounds;

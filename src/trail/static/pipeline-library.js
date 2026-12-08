@@ -1,0 +1,107 @@
+import {button, element, icon} from "./ui.js";
+import {sameData} from "./scientific-contracts.js";
+const safeId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{8,128}$/.test(value);
+
+/** A run may change only the inputs declared by its immutable saved revision. */
+export function matchingLibraryOrigin(record, pipeline, slices) {
+  if (!record?.document || !safeId(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1 || !/^[a-f0-9]{64}$/.test(record.contentHash || "") || !["private", "candiapl", "community"].includes(record.collection) || !sameData(record.document.pipeline, pipeline) || !Array.isArray(slices) || !slices.length) return null;
+  const copy = value => JSON.parse(JSON.stringify(value)), object = value => value && typeof value === "object" && !Array.isArray(value);
+  const remove = (value, path) => {let parent = value; for (const key of path.slice(0, -1)) {if (!object(parent) || !Object.hasOwn(parent, key)) return; parent = parent[key];} if (object(parent)) delete parent[path.at(-1)];};
+  const compact = value => Object.fromEntries(Object.entries(value).filter(([, child]) => !(object(child) && !Object.keys(child).length)));
+  for (const slice of slices) {
+    const expected = copy(record.document.configuration || {parameters: {}, inputs: {}}), actual = copy({parameters: slice.parameters || {}, inputs: slice.inputs || {}});
+    expected.parameters ||= {}; expected.inputs ||= {};
+    for (const descriptor of record.inputs || []) {
+      const binding = descriptor.binding; let path;
+      if (binding?.kind === "source") path = ["parameters", binding.taskId, "sourceId"];
+      else if (binding?.kind === "external") path = ["inputs", binding.taskId, binding.input];
+      else if (binding?.kind === "configuration" && Array.isArray(binding.parameterPath)) path = ["parameters", binding.taskId, ...binding.parameterPath];
+      else return null;
+      remove(actual, path); remove(expected, path);
+    }
+    if (!sameData({parameters: compact(actual.parameters), inputs: compact(actual.inputs)}, {parameters: compact(expected.parameters), inputs: compact(expected.inputs)})) return null;
+  }
+  return {id: record.id, revision: record.revision, contentHash: record.contentHash, collection: record.collection};
+}
+
+/** The service owns access, revisions and curation. The browser only edits copies. */
+export function createPipelineLibrary({document: doc = document, apiPath, request, getDocument, onOpen, onStatus = () => {}, isAuthenticated = () => true}) {
+  const el = (tag, cls, text) => element(tag, cls, text, doc), btn = (text, name, cls) => button(text, name, cls, doc);
+  let active = null, publicationDraft = null, collection = "mine", epoch = 0, busy = false, capabilities = {}, nextOffset = null, listingRequest = 0, listed = 0;
+  const dialog = el("dialog", "pipeline-library-dialog"), heading = el("div", "dialog-heading"), title = el("h2", "", "Pipelines"), close = btn("", "close", "icon-button"); title.id = "pipeline-library-heading"; dialog.setAttribute("aria-labelledby", title.id); close.setAttribute("aria-label", "Close pipelines"); close.addEventListener("click", () => dialog.close()); heading.append(title, close);
+  const tabs = el("div", "library-tabs"), status = el("p", "inline-status"), list = el("div", "pipeline-library-list"); status.setAttribute("role", "status");
+  for (const [id, label, symbol] of [["mine", "My pipelines", "lock"], ["candiapl", "CanDIAPL", "check"], ["community", "Community", "globe"]]) {const control = btn(label, symbol); control.dataset.collection = id; control.addEventListener("click", () => {collection = id; refresh();}); tabs.append(control);}
+  const more = btn("Load more", "chevron", "ghost"); more.hidden = true; more.addEventListener("click", () => {if (nextOffset !== null) refresh(nextOffset);});
+  dialog.append(heading, tabs, status, list, more); doc.body.append(dialog);
+  const publication = el("dialog", "pipeline-publish-dialog"), publishHeading = el("div", "dialog-heading"), publishTitle = el("h2", "", "Publish pipeline"), publishClose = btn("", "close", "icon-button"); publishTitle.id = "pipeline-publish-heading"; publication.setAttribute("aria-labelledby", publishTitle.id); publishClose.setAttribute("aria-label", "Close publication preview"); publishClose.addEventListener("click", () => publication.close()); publishHeading.append(publishTitle, publishClose);
+  const preview = el("div", "pipeline-publication-preview"), publishStatus = el("p", "inline-status"), publishActions = el("div", "form-actions"), publishButton = btn("Publish", "globe", "primary"), destination = el("select"); destination.setAttribute("aria-label", "Public pipeline collection"); publishActions.append(destination, publishButton); publication.append(publishHeading, preview, publishStatus, publishActions); doc.body.append(publication);
+  const nameLabel = el("label", "", "Pipeline name"), name = el("input"), descriptionLabel = el("label", "", "Description · optional"), description = el("input");
+  name.maxLength = 120; name.setAttribute("aria-label", "Published pipeline name"); description.maxLength = 2048; description.setAttribute("aria-label", "Published pipeline description"); nameLabel.append(name); descriptionLabel.append(description);
+  const record = result => result.pipeline || result;
+  function validRecord(value) {if (!safeId(value?.id) || !Number.isSafeInteger(value.revision) || value.revision < 1) throw new Error("The pipeline service returned an invalid revision."); return value;}
+  function checkSession() {if (!isAuthenticated()) throw new Error("Sign in through CanDIAPL to save pipelines.");}
+  async function refresh(offset = 0) {
+    checkSession(); const started = epoch, requestId = ++listingRequest, scope = collection; status.textContent = "Loading pipelines…"; more.disabled = true; if (!offset) {list.replaceChildren(); listed = 0; more.hidden = true;}
+    for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.collection === collection));
+    try {
+      const result = await request(`${apiPath}/pipelines?collection=${scope}&offset=${offset}&limit=50`); if (started !== epoch || requestId !== listingRequest || collection !== scope) return; capabilities = result.capabilities || {};
+      const items = Array.isArray(result.pipelines) ? result.pipelines : [];
+      listed += items.length; nextOffset = Number.isSafeInteger(result.nextOffset) && result.nextOffset > offset && result.nextOffset <= 100000 ? result.nextOffset : null; more.hidden = nextOffset === null; more.disabled = false;
+      status.textContent = listed ? `${listed} ${listed === 1 ? "pipeline" : "pipelines"}` : scope === "mine" ? "Save a build to keep it privately in your account." : "No published pipelines yet.";
+      for (const item of items) {
+        validRecord(item); const card = el("article", "pipeline-library-card"), info = el("div"), badge = el("span", `pipeline-badge ${collection}`, collection === "mine" ? "Private" : collection === "candiapl" ? "CanDIAPL" : "Community");
+        const row = el("div", "pipeline-card-heading"); row.append(icon(collection === "mine" ? "lock" : collection === "candiapl" ? "check" : "globe", doc), el("h3", "", item.name), badge); info.append(row);
+        if (item.description) info.append(el("p", "muted", item.description));
+        info.append(el("small", "muted", `${item.authorLabel || (collection === "candiapl" ? "CanDIAPL" : "")}${item.authorLabel ? " · " : ""}Revision ${item.revision} · ${(item.inputs || []).length} data ${(item.inputs || []).length === 1 ? "input" : "inputs"}`));
+        const actions = el("div", "library-card-actions"), open = btn("Open", "workflow"); open.addEventListener("click", async () => {
+          const started = ++epoch; listingRequest++; busy = false; publicationDraft = null; open.disabled = true;
+          try {const path = scope === "mine" ? `${apiPath}/pipelines/${item.id}` : `${apiPath}/pipelines/public/${item.id}/revisions/${item.revision}`; const loaded = validRecord(record(await request(path))); if (started !== epoch) return; onOpen(loaded.document); active = {...loaded, openedPublic: scope !== "mine"}; dialog.close(); onStatus(scope === "mine" ? "Private pipeline opened." : "Public template opened. Saving creates your own private copy.");}
+          catch (error) {if (started === epoch) status.textContent = error.message;} finally {open.disabled = false;}
+        }); actions.append(open);
+        if (collection === "mine") {
+          if (item.publication) {const unpublish = btn("Unpublish", "globe", "ghost"); unpublish.addEventListener("click", async () => {const started = epoch; try {const result = record(await request(`${apiPath}/pipelines/${item.id}/unpublish`, {method: "POST", body: {expectedRevision: item.revision}})); if (started !== epoch) return; if (active?.id === item.id) active = {...result, openedPublic: false}; await refresh(); onStatus("Removed from the public pipeline list. Existing runs retain their revision.");} catch (error) {if (started === epoch) status.textContent = error.message;}}); actions.append(unpublish);}
+          const remove = btn("", "trash", "icon-button ghost"); remove.setAttribute("aria-label", `Delete private pipeline ${item.name}`); remove.addEventListener("click", () => {
+          if (remove.dataset.confirmed !== "yes") {remove.dataset.confirmed = "yes"; remove.replaceChildren(icon("trash", doc), el("span", "", "Confirm delete")); return;}
+          const started = epoch; request(`${apiPath}/pipelines/${item.id}`, {method: "DELETE", body: {expectedRevision: item.revision}}).then(() => {if (started !== epoch) return; if (active?.id === item.id) active = null; refresh();}).catch(error => {if (started === epoch) status.textContent = error.message;});
+        }); actions.append(remove);}
+        card.append(info, actions); list.append(card);
+      }
+    } catch (error) {if (started === epoch && requestId === listingRequest) {status.textContent = error.message; more.disabled = false;}}
+  }
+  async function save() {
+    checkSession(); if (busy) return null; const started = epoch, document = getDocument(); busy = true;
+    onStatus("Saving private pipeline…");
+    try {
+      if (active?.openedPublic) {const fork = validRecord(record(await request(`${apiPath}/pipelines/public/${active.id}/revisions/${active.revision}/fork`, {method: "POST", body: {}}))); if (started !== epoch) return null; active = {...fork, openedPublic: false};}
+      const body = {name: active?.name || document.pipeline.id, description: active?.description || document.pipeline.description || "", document, ...(active ? {expectedRevision: active.revision} : {})};
+      const saved = validRecord(record(await request(active ? `${apiPath}/pipelines/${active.id}` : `${apiPath}/pipelines`, {method: active ? "PUT" : "POST", body})));
+      if (started !== epoch) return null; active = {...saved, openedPublic: false}; onStatus(`Saved privately · revision ${saved.revision}`); return saved;
+    } catch (error) {if (started === epoch) onStatus(error.message, true); throw error;} finally {if (started === epoch) busy = false;}
+  }
+  async function publish() {
+    const saved = await save(); if (!saved) return; const started = epoch;
+    const result = await request(`${apiPath}/pipelines/${saved.id}/export`, {method: "POST", body: {expectedRevision: saved.revision}}); if (started !== epoch) return;
+    const listing = await request(`${apiPath}/pipelines?collection=mine`); if (started !== epoch) return; capabilities = listing.capabilities || capabilities;
+    publicationDraft = saved; name.value = saved.name; description.value = saved.description || "";
+    preview.replaceChildren(nameLabel, descriptionLabel, el("p", "", "Everyone can open and fork this template. They attach their own data before running it."));
+    const sanitized = result.document || result.pipeline?.document;
+    if (sanitized) preview.append(el("p", "muted", `${sanitized.pipeline?.tasks?.length || 0} tools · ${sanitized.pipeline?.connections?.length || 0} connections`));
+    const warnings = result.reviewWarnings || []; if (warnings.length) {const items = el("ul", "issue-list"); for (const warning of warnings) items.append(el("li", "", typeof warning === "string" ? warning : warning.message)); preview.append(items);}
+    preview.append(el("p", "muted", "Private source bindings, sample data and credentials are excluded."));
+    destination.replaceChildren(); for (const [value, label] of [["community", "Community"], ...(capabilities.canPublishCanDIAPL ? [["candiapl", "CanDIAPL curated"]] : [])]) {const option = el("option", "", label); option.value = value; destination.append(option);} publishStatus.textContent = ""; publishButton.disabled = false; publication.showModal();
+  }
+  publishButton.addEventListener("click", async () => {
+    if (!active || active.openedPublic || !publicationDraft || publishButton.disabled) return; const started = epoch; publishButton.disabled = true; publishStatus.textContent = "Publishing reviewed template…";
+    try {
+      if (active.id !== publicationDraft.id || active.revision !== publicationDraft.revision) throw new Error("The saved build changed. Reopen its publication preview.");
+      const title = name.value.trim(), summary = description.value.trim(); if (!title) throw new Error("Give this pipeline a name.");
+      if (title !== publicationDraft.name || summary !== (publicationDraft.description || "")) {
+        const saved = validRecord(record(await request(`${apiPath}/pipelines/${active.id}`, {method: "PUT", body: {name: title, description: summary, expectedRevision: active.revision, document: publicationDraft.document, ...(publicationDraft.inputs ? {inputs: publicationDraft.inputs} : {})}})));
+        if (started !== epoch) return; active = {...saved, openedPublic: false}; publicationDraft = saved;
+      }
+      const response = await request(`${apiPath}/pipelines/${active.id}/publish`, {method: "POST", body: {expectedRevision: active.revision, collection: destination.value}}); const result = record(response); if (started !== epoch) return; active.revision = response.privateRevision || result.privateRevision || result.revision; active.publication = {id: result.id, revision: result.revision, collection: destination.value, contentHash: result.contentHash}; publication.close(); onStatus(`Published to ${destination.value === "candiapl" ? "CanDIAPL" : "Community"} · revision ${result.revision}`);
+    }
+    catch (error) {if (started === epoch) publishStatus.textContent = error.message;} finally {if (started === epoch) publishButton.disabled = false;}
+  });
+  return {open: async () => {checkSession(); if (!dialog.open) dialog.showModal(); await refresh();}, save, publish, origin: (pipeline, slices) => matchingLibraryOrigin(active, pipeline, slices), newDocument: () => {epoch++; listingRequest++; busy = false; active = null; publicationDraft = null; if (dialog.open) dialog.close(); if (publication.open) publication.close();}, reset: () => {epoch++; listingRequest++; active = null; publicationDraft = null; busy = false; capabilities = {}; nextOffset = null; listed = 0; more.hidden = true; list.replaceChildren(); preview.replaceChildren(); if (dialog.open) dialog.close(); if (publication.open) publication.close();}, active: () => active};
+}
