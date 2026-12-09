@@ -4,6 +4,11 @@ on:
   push:
     branches: [staging]
   workflow_dispatch:
+    inputs:
+      validate_runner:
+        description: Run a staging smoke test without switching off hosted staging CI
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +19,7 @@ concurrency:
 
 jobs:
   staging:
-    if: ${{ github.repository == 'CanDIAPL/TRAIL' && github.ref == 'refs/heads/staging' && vars.TRAIL_ARBUTUS_ENABLED == 'true' }}
+    if: ${{ github.repository == 'CanDIAPL/TRAIL' && github.ref == 'refs/heads/staging' && (vars.TRAIL_ARBUTUS_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.validate_runner)) }}
     runs-on:
       group: candiapl-trail-arbutus
       labels: [self-hosted, Linux, X64, arbutus, docker, trail-ci]
@@ -35,14 +40,31 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == CanDIAPL/TRAIL && "$GITHUB_REF" == refs/heads/staging ]]
           [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
-          docker_root="$(docker info --format '{{.DockerRootDir}}')"
-          for mount in "$RUNNER_TEMP" "$docker_root"; do
-            available="$(df -Pk -- "$mount" | awk 'END { print $4 }')"
-            [[ "$available" =~ ^[0-9]+$ ]] && (( available >= 10 * 1024 * 1024 )) || {
-              echo "::error::Less than 10 GiB is available on a TRAIL runner filesystem"
-              exit 1
+          check_disk() {
+            local label="$1" path="$2" available inodes
+            [[ "$path" == /* && -d "$path" ]] || {
+              echo "::error::The $label filesystem is not configured"
+              return 1
             }
-          done
+            available="$(df -Pk -- "$path" | awk 'END { print $4 }')"
+            inodes="$(df -Pi -- "$path" | awk 'END { print $4 }')"
+            [[ "$available" =~ ^[0-9]+$ && "$inodes" =~ ^[0-9]+$ ]] || return 1
+            printf '%s: %s MiB and %s inodes available\n' "$label" "$((available / 1024))" "$inodes"
+            if (( available < 10 * 1024 * 1024 || inodes < 50000 )); then
+              echo "::error::Insufficient TRAIL runner disk or inodes on $label"
+              return 1
+            fi
+          }
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          driver_status="$(docker info --format '{{json .DriverStatus}}')"
+          check_disk root /
+          check_disk checkout "$GITHUB_WORKSPACE"
+          check_disk runner-temp "$RUNNER_TEMP"
+          check_disk runner-tool-cache "${RUNNER_TOOL_CACHE:?Runner tool cache must be provisioned}"
+          check_disk docker "$docker_root"
+          if [[ "$driver_status" == *io.containerd.snapshotter.v1* ]]; then
+            check_disk containerd-image-store "${TRAIL_CONTAINERD_ROOT:?Configure this from the actual containerd image store on the runner}"
+          fi
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
