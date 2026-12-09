@@ -11,6 +11,7 @@ from .preparation import ADAPTER_ID as PREPARATION_ID, run_preparation
 from .preparation_contract import PREPARATION_OUTPUTS
 from .conversions import convert_file, registered_conversion
 from .sources import run_source
+from .conversion_qa import checkpoint_adapters
 import copy
 
 
@@ -22,6 +23,7 @@ def register() -> Integration:
     return Integration(
         id="silken",
         adapters=(
+            *checkpoint_adapters(),
             Adapter("candiapl.source.v1", run_source, "Inspect and load an owned data source against its declared scientific contract.",
                     (), (port("value", dtype="file", description="Data from a selected file, catalogue, or URL."),),
                     label="Source", configurable_outputs=frozenset({"value"})),
