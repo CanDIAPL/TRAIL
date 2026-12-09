@@ -51,13 +51,16 @@ def refine_full_name(publication, evidence, files):
                     "lineEnd": number, "confidence": "high"}
             if doc.get("sourceUrl"):
                 cite["source"] = doc["sourceUrl"]
-            candidates.setdefault(long.casefold(), (long, cite))
+            candidates.setdefault((long.casefold(), short), (long, match["short"], cite))
     if len(candidates) == 1:
-        long, cite = next(iter(candidates.values()))
+        long, short, cite = next(iter(candidates.values()))
         retained = [row for row in evidence if row.get("field") != "fullName"]
         if len(retained) < 96:
             publication["fullName"] = long
             evidence[:] = [*retained, cite]
+            if not publication.get("shortName") and len(evidence) < 96:
+                publication["shortName"] = short
+                evidence.append({**cite, "field": "shortName"})
             return
     if _name_key(publication.get("fullName")) in labels:
         publication.pop("fullName", None)

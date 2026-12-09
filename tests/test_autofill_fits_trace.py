@@ -54,7 +54,7 @@ def test_publication_prompt_follows_actual_fits_reads_and_writes_and_invalidates
         "actual omission default",
     ):
         assert requirement.casefold() in prompt.casefold()
-    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-verified-fits-v6"
+    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-verified-fits-v7"
 
 
 def test_fortran_cube_trace_does_not_treat_vendored_cfitsio_as_the_tool():
@@ -186,7 +186,8 @@ def test_known_fits_contracts_do_not_depend_on_model_output_or_cache(tmp_path):
             assert all("provider raw reply is private" not in str(x) for x in results)
             if pair == KIDNAS:
                 assert first["fullName"] == "3D-KInematic Data aNalysis Algorithm for Surveys"
-                assert all("fullName" not in result["missingFields"] for result in results)
+                assert first["shortName"] == "3KIDNAS"
+                assert all(not {"shortName", "fullName"}.intersection(result["missingFields"]) for result in results)
                 assert all(any(e.get("field") == "fullName" and e["path"] == "docs/source/overview.rst"
                                and e["lineStart"] == 2 for e in result["evidence"]) for result in results)
             all_outputs[pair] = first

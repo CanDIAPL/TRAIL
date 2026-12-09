@@ -399,10 +399,11 @@ class AutofillService:
                         entry["source"] = source_urls["README.md"]
                     evidence.append(entry)
         refine_full_name(identity, evidence, source["files"])
-        if "fullName" not in identity:
-            missing.append("fullName")
-        else:
-            missing = [field for field in missing if field != "fullName"]
+        for field in ("fullName", "shortName"):
+            if field not in identity:
+                missing.append(field)
+            else:
+                missing = [item for item in missing if item != field]
         credits = {field: identity.pop(field) for field in ("authors", "affiliations") if field in identity}
         cacheable = observation["metadataModelVerified"] and publication_cacheable(identity)
         result = {"schemaVersion": 1, "reviewRequired": True, "inferenceContract": PUBLICATION_PROMPT_VERSION,

@@ -18,7 +18,7 @@ from .autofill_interface import publication_projection_context
 
 from .autofill_identity import refine_full_name
 
-PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-verified-fits-v6"
+PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-verified-fits-v7"
 CATALOGUE_KEYS = {
     "icons", "banners", "categories", "languages", "licenses", "publicationKinds",
     "packageEcosystems", "accessOptions", "runtimeModes", "maturity",
