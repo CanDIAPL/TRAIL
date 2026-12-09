@@ -67,11 +67,11 @@ export function createSourceManager({document: doc = document, basePath, getStat
     const response = await fetch(base + suffix, {method, credentials: "same-origin", cache: "no-store", redirect: "error", headers, ...(upload ? {body: upload} : body === undefined ? {} : {body: JSON.stringify(body)})});
     let data; try {data = await response.json();} catch {data = {};}
     if (!current(started)) throw new DOMException("The account changed.", "AbortError");
-    if (!response.ok) {if (response.status === 401) {csrf = ""; identity = null;} const message = typeof data.error === "string" ? data.error : typeof data.detail === "string" ? data.detail : "The data source could not be inspected."; throw new Error(message.slice(0, 240));}
+    if (!response.ok) {if (response.status === 401) {csrf = ""; identity = null;} const message = [data.message, data.detail, data.error].find(value => typeof value === "string" && value.trim()) || "The data source could not be inspected."; throw new Error(message.trim().slice(0, 240));}
     return data;
   }
   async function inspect(id, expectedPort) {if (!sourceId(id)) throw new Error("Choose a valid owned data source."); return api(`/api/trail/sources/${id}/inspect`, {method: "POST", body: expectedPort ? {expectedPort} : {}});}
-  function configuredPort() {const port = chosenTask?.outputs[0]; return port && (port.fileSchema || port.nestedSchema || port.units || port.mediaType) ? port : undefined;}
+  function configuredPort() {const port = chosenTask?.outputs[0]; return port && (port.fileSchema || port.nestedSchema || port.units || port.mediaType || port.semanticType) ? port : undefined;}
   function showInspection(data) {
     result.replaceChildren(); const inspection = data.inspection || {}, source = data.source || {};
     result.append(el("strong", "", source.label || "Selected data"));
@@ -113,7 +113,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
     try {
       const created = await api(upload ? "/api/trail/sources/upload" : "/api/trail/sources", {method: "POST", body, upload});
       if (!sourceId(created.source?.id)) throw new Error("The source service returned an invalid data binding.");
-      const data = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = !chosenTask.outputs[0]?.fileSchema && !chosenTask.outputs[0]?.nestedSchema; use.disabled = false; status.textContent = "Ready. Review the structure and units.";
+      const data = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = !configuredPort(); use.disabled = false; status.textContent = "Ready. Review the structure and units.";
     } catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;} finally {if (current(started) && requestId === inspectionRequest) inspecting = false;}
   }
   function input(label, type = "text", placeholder = "") {const field = el("label", "", label), control = el("input"); control.type = type; control.placeholder = placeholder; field.append(control); return {field, control};}

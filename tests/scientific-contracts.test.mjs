@@ -160,6 +160,55 @@ test('URL source consumes the bearer once and sample binding contains only an ow
   }finally{runtime.restore();}
 });
 
+test('source picker shows actionable SILKEN response text rather than an internal error code',async()=>{
+  const bindings=[],state={ownerEpoch:1,revision:1,graph:graph(),configuration:{parameters:{},inputs:{}},samples:{},baseTypes:[]};
+  const guidance='Connect the current SILKEN workspace before selecting data.';
+  const runtime=fixtureRuntime('<html><body></body></html>',async url=>{
+    if(url.endsWith('/session/identity'))return response({csrf_token:'csrf-test'});
+    if(url.endsWith('/sources'))return {ok:false,status:503,json:async()=>({error:'source_runtime_unavailable',message:guidance})};
+    return response({path:'/arc',children:[]});
+  });
+  try{
+    const controller=createSourceManager({document:runtime.doc,basePath:'/workspace',getState:()=>state,onBind:(...args)=>bindings.push(args),onPreview(){}});
+    controller.open(state.graph.tasks[0]);await runtime.settle();runtime.doc.querySelector('[data-tab="url"]').click();
+    runtime.doc.querySelectorAll('input').find(node=>node.type==='url').value='https://data.example/science.fits';
+    runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Inspect URL').click();
+    for(let i=0;i<4;i++)await runtime.settle();
+    assert(runtime.doc.body.textContent.includes(guidance));
+    assert(!runtime.doc.body.textContent.includes('source_runtime_unavailable'));
+    assert.equal(bindings.length,0);
+  }finally{runtime.restore();}
+});
+
+test('source inspection preserves a deliberately declared FITS cube unless the user opts into replacement', async()=>{
+  const bindings=[], state={ownerEpoch:1,revision:1,graph:graph(),configuration:{parameters:{},inputs:{}},samples:{},baseTypes:[]};
+  const task=state.graph.tasks[0];
+  task.outputs[0]={...task.outputs[0],type:'file',semanticType:'cube',mediaType:'application/fits'};
+  const runtime=fixtureRuntime('<html><body></body></html>',async(url,options)=>{
+    if(url.endsWith('/session/identity'))return response({csrf_token:'csrf-test'});
+    if(url.endsWith('/sources'))return response({source:{id:sourceId,label:'Synthetic FITS cube'}});
+    if(url.endsWith('/inspect')){
+      const requested=JSON.parse(options.body);
+      assert.equal(requested.expectedPort.mediaType,'application/fits');
+      assert.equal(requested.expectedPort.semanticType,'cube');
+      return response({source:{id:sourceId,label:'Synthetic FITS cube'},inspection:{format:'fits',hdus:[]},compatibility:{status:'not_checked',issues:[]},suggestedPort:{name:'value',type:'file',mediaType:'application/fits'}});
+    }
+    return response({path:'/arc',children:[]});
+  });
+  try{
+    const controller=createSourceManager({document:runtime.doc,basePath:'/workspace',getState:()=>state,onBind:(...args)=>bindings.push(args),onPreview(){}});
+    controller.open(task);await runtime.settle();runtime.doc.querySelector('[data-tab="url"]').click();
+    runtime.doc.querySelectorAll('input').find(node=>node.type==='url').value='https://data.example/cube.fits';
+    runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Inspect URL').click();
+    for(let i=0;i<4;i++)await runtime.settle();
+    const observed=runtime.doc.querySelectorAll('input').find(node=>node.type==='checkbox');
+    assert.equal(observed.checked,false);
+    runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Use for runs').click();
+    assert.equal(bindings.length,1);
+    assert.equal(bindings[0][3],null);
+  }finally{runtime.restore();}
+});
+
 test('saved SILKEN workspace selection is carried through catalogue lookup and source creation',async()=>{
   const calls=[],state={ownerEpoch:1,revision:1,graph:graph(),configuration:{parameters:{},inputs:{}},samples:{},baseTypes:[]};
   const runtime=fixtureRuntime('<html><body></body></html>',async(url,options)=>{
