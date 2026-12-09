@@ -25,7 +25,6 @@ jobs:
       labels: [self-hosted, Linux, X64, arbutus, docker, trail-ci]
     timeout-minutes: 25
     env:
-      PYTHONPATH: src
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PIP_NO_CACHE_DIR: "1"
       HUSKY: "0"
@@ -88,6 +87,8 @@ jobs:
           npm run test:version
       - name: Run contract and browser checks
         shell: bash
+        env:
+          PYTHONPATH: src
         run: |
           set -euo pipefail
           scratch="$RUNNER_TEMP/trail-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
