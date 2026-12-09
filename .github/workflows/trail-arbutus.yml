@@ -1,0 +1,123 @@
+name: Pipeline checks on Arbutus
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trail-arbutus-staging-ci
+  cancel-in-progress: false
+
+jobs:
+  staging:
+    if: ${{ github.repository == 'CanDIAPL/TRAIL' && github.ref == 'refs/heads/staging' && vars.TRAIL_ARBUTUS_ENABLED == 'true' }}
+    runs-on:
+      group: candiapl-trail-arbutus
+      labels: [self-hosted, Linux, X64, arbutus, docker, trail-ci]
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_CACHE_DIR: "1"
+      HUSKY: "0"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+    steps:
+      - name: Verify trusted ref and available runner disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == CanDIAPL/TRAIL && "$GITHUB_REF" == refs/heads/staging ]]
+          [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          docker_root="$(docker info --format '{{.DockerRootDir}}')"
+          for mount in "$RUNNER_TEMP" "$docker_root"; do
+            available="$(df -Pk -- "$mount" | awk 'END { print $4 }')"
+            [[ "$available" =~ ^[0-9]+$ ]] && (( available >= 10 * 1024 * 1024 )) || {
+              echo "::error::Less than 10 GiB is available on a TRAIL runner filesystem"
+              exit 1
+            }
+          done
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Check synchronized versions and commit hooks
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/trail-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$scratch"
+          export npm_config_cache="$scratch/npm-cache"
+          npm ci --no-audit --no-fund
+          npm run check:version
+          npm run test:version
+      - name: Run contract and browser checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/trail-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python -m venv "$scratch/test"
+          "$scratch/test/bin/python" -m pip install --requirement requirements.lock
+          "$scratch/test/bin/python" -m pip install --no-deps -e . ./examples/adapters/numeric
+          "$scratch/test/bin/python" -m pip check
+          "$scratch/test/bin/python" -m unittest discover -s tests -v
+          node --check src/trail/static/app.js
+          node --test tests/gateway-ui.test.mjs
+          node --test tests/scientific-contracts.test.mjs
+          node --test tests/copilot-autofill.test.mjs
+      - name: Build documentation strictly
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/trail-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          python -m venv "$scratch/docs"
+          "$scratch/docs/bin/python" -m pip install --requirement docs/requirements.txt
+          "$scratch/docs/bin/python" -m pip check
+          "$scratch/docs/bin/python" -m mkdocs build --strict --site-dir "$scratch/site"
+      - name: Verify the installed Copilot SDK without external networking
+        shell: bash
+        run: |
+          set -euo pipefail
+          resource="trail-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker buildx create --name "$resource" --driver docker-container
+          docker buildx build --builder "$resource" --load --target copilot-handoff --tag "$resource:local" .
+          docker run --name "$resource" --rm --network none --cap-drop ALL \
+            --security-opt no-new-privileges "$resource:local"
+      - name: Clean up only this job's runner resources
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          resource="trail-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          : "${RUNNER_TEMP:?RUNNER_TEMP is required}"
+          : "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}"
+          [[ "$GITHUB_REPOSITORY" == CanDIAPL/TRAIL && "$GITHUB_REF" == refs/heads/staging ]]
+          failures=0
+          docker info >/dev/null || failures=1
+          if docker container inspect "$resource" >/dev/null 2>&1; then
+            docker container rm -f "$resource" || failures=1
+          fi
+          if docker buildx inspect "$resource" >/dev/null 2>&1; then
+            docker buildx rm "$resource" || failures=1
+          fi
+          if docker image inspect "$resource:local" >/dev/null 2>&1; then
+            docker image rm "$resource:local" || failures=1
+          fi
+          if [[ -d "$RUNNER_TEMP/$resource" ]]; then
+            rm -rf -- "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/$resource" || failures=1
+          fi
+          exit "$failures"

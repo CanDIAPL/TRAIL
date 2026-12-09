@@ -15,6 +15,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ github.event_name == 'pull_request' || vars.TRAIL_ARBUTUS_ENABLED != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -66,6 +67,7 @@ jobs:
           docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges trail-copilot-handoff:test
 
   docs:
+    if: ${{ github.event_name == 'pull_request' || vars.TRAIL_ARBUTUS_ENABLED != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
