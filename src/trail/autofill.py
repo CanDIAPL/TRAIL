@@ -17,6 +17,7 @@ from pathlib import Path
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_diagnostics import SuggestionValidationError
 from .autofill_fits_profiles import recipe_files, verified_fits_recipe
+from .autofill_identity import identity_files, refine_full_name
 from .autofill_provider import ProviderResult
 from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS, configuration_binding_facts,
     PUBLICATION_CORRECTION_MIN_SECONDS, PUBLICATION_MODEL_SECONDS, correction_feedback, correction_context)
@@ -364,10 +365,8 @@ class AutofillService:
         observation = {"scientificContract": "exact-source-audit", "metadataModelVerified": False, "validationAttempts": 0}
         budget = min(38, _model_budget(deadline))
         if budget >= 5 and self.provider.status().get("available") and self.provider.cache_identity() == config:
-            # Give the small identity pass repository metadata and README, not
-            # the entire scientific tree. All submitted citations still validate.
-            metadata_files = [f for f in source["files"] if
-                              f["path"] in {"README.md", ".candiapl-repository-metadata.json"}]
+            # Include bounded overview docs, not the scientific implementation.
+            metadata_files = identity_files(source["files"])
             context = {"schemaVersion": 1, "promptVersion": PUBLICATION_PROMPT_VERSION, "mode": "publication",
                        "revision": revision.public(), "types": public_types(), "files": numbered_source_files(metadata_files),
                        "verifiedFitsMetadataOnly": True,
@@ -399,6 +398,11 @@ class AutofillService:
                     if source_urls.get("README.md"):
                         entry["source"] = source_urls["README.md"]
                     evidence.append(entry)
+        refine_full_name(identity, evidence, source["files"])
+        if "fullName" not in identity:
+            missing.append("fullName")
+        else:
+            missing = [field for field in missing if field != "fullName"]
         credits = {field: identity.pop(field) for field in ("authors", "affiliations") if field in identity}
         cacheable = observation["metadataModelVerified"] and publication_cacheable(identity)
         result = {"schemaVersion": 1, "reviewRequired": True, "inferenceContract": PUBLICATION_PROMPT_VERSION,

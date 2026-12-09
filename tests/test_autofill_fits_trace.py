@@ -54,7 +54,7 @@ def test_publication_prompt_follows_actual_fits_reads_and_writes_and_invalidates
         "actual omission default",
     ):
         assert requirement.casefold() in prompt.casefold()
-    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-verified-fits-v5"
+    assert PUBLICATION_PROMPT_VERSION == "trail-publication-autofill-verified-fits-v6"
 
 
 def test_fortran_cube_trace_does_not_treat_vendored_cfitsio_as_the_tool():
@@ -148,12 +148,17 @@ def test_known_fits_contracts_do_not_depend_on_model_output_or_cache(tmp_path):
             value = super().read(revision, authorization)
             value["files"] = [{"path": p, "content": "audited line\n" * 350, "gitBlob": "b" * 40}
                               for p in recipe_files(revision)]
+            if (revision.repository, revision.commit) == KIDNAS:
+                value["files"].append({"path": "docs/source/overview.rst", "gitBlob": "c" * 40,
+                    "content": "Overview\nThe 3D-KInematic Data aNalysis Algorithm for Surveys (3KIDNAS), is a pipeline.\n"})
             return value
 
     class UnstableLuna(ProviderFixture):
         async def suggest(self, context):
             assert context["verifiedFitsMetadataOnly"]
-            assert all(row["path"] == "README.md" for row in context["files"])
+            assert all(row["path"] in {"README.md", "docs/source/overview.rst"} for row in context["files"])
+            if context["revision"]["repository"] == KIDNAS[0]:
+                assert any(row["path"] == "docs/source/overview.rst" for row in context["files"])
             self.calls += 1
             if self.calls % 2:
                 raise AutofillError("suggestion_invalid", "provider raw reply is private", 502)
@@ -179,6 +184,11 @@ def test_known_fits_contracts_do_not_depend_on_model_output_or_cache(tmp_path):
             for item in results[1:]:
                 assert json.dumps(item["suggestion"], sort_keys=True) == json.dumps(first, sort_keys=True)
             assert all("provider raw reply is private" not in str(x) for x in results)
+            if pair == KIDNAS:
+                assert first["fullName"] == "3D-KInematic Data aNalysis Algorithm for Surveys"
+                assert all("fullName" not in result["missingFields"] for result in results)
+                assert all(any(e.get("field") == "fullName" and e["path"] == "docs/source/overview.rst"
+                               and e["lineStart"] == 2 for e in result["evidence"]) for result in results)
             all_outputs[pair] = first
         assert provider.calls == 9
         astro = all_outputs[ASTROPHOT]

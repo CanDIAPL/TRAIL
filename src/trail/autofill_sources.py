@@ -19,6 +19,7 @@ from .metadata import ValidationError, json_data
 from .security import NoRedirect
 from .autofill_publication import publication_configuration
 from .autofill_fits_profiles import recipe_files
+from .autofill_identity import identity_document
 
 
 class AutofillError(Exception):
@@ -229,6 +230,8 @@ class GitHubSourceReader:
         if publication:
             if name in PUBLICATION_NAMES:
                 priority = -1
+            elif identity_document(item["path"]):
+                priority = 0
             elif priority == 2 and any(part in name for part in ("entrypoint", "fits", "cube", "wcs", "spectrum", "spectral")):
                 priority = 1
         return priority, item["path"].count("/"), item["path"]

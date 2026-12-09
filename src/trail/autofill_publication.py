@@ -16,7 +16,9 @@ from .metadata import ValidationError, json_data
 from .autofill_diagnostics import SuggestionValidationError
 from .autofill_interface import publication_projection_context
 
-PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-verified-fits-v5"
+from .autofill_identity import refine_full_name
+
+PUBLICATION_PROMPT_VERSION = "trail-publication-autofill-verified-fits-v6"
 CATALOGUE_KEYS = {
     "icons", "banners", "categories", "languages", "licenses", "publicationKinds",
     "packageEcosystems", "accessOptions", "runtimeModes", "maturity",
@@ -328,6 +330,7 @@ def validate_publication(value, source, catalogue):
             evidence.extend(checked)
         if len(evidence) > 96:
             raise SuggestionValidationError("publication_evidence_collection", "publication", "Publication evidence exceeds its supported bounds")
+    refine_full_name(publication, evidence, source["files"])
     missing = value.get("missingFields", [])
     if (not isinstance(missing, list) or len(missing) > 40
             or any(not isinstance(item, str) or item not in ALLOWED_FIELDS | {"inputs", "outputs", "logoUrl"} for item in missing)):
