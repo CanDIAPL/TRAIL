@@ -30,6 +30,12 @@ Read the [TRAIL documentation](https://candiapl-trail.readthedocs.io/en/latest/)
 
 The Markdown source is in [docs/](docs/index.md). Documentation builds use a separate, pinned environment; see the [local build instructions](docs/getting-started.md#building-the-documentation).
 
+## Staging CI
+
+Trusted `staging` pushes can run on TRAIL's dedicated Arbutus runner. Pull requests stay on standard GitHub-hosted runners; PR code does not run on the persistent VM.
+
+To verify the runner without changing staging routing, use **Pipeline checks on Arbutus → Run workflow** on `staging` with `validate_runner` enabled. Check that the job ran on `trail-runner` and that its cleanup step passed. If the runner goes offline, unset `TRAIL_ARBUTUS_ENABLED` to restore hosted checks for new staging pushes. This does not reroute jobs already queued.
+
 ## License
 
 TRAIL is licensed under the [GNU General Public License, version 3](LICENSE).
