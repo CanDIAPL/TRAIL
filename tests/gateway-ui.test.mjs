@@ -249,6 +249,41 @@ test('new pipeline is reversible and does not remove owner runs',async()=>{
   }finally{runtime.restore();}
 });
 
+test('focus refresh joins a delayed foreground generation preflight without cancelling the click',async()=>{
+  let sessionReads=0,compiles=0,holdSession=false,finishSession;
+  const waiting=new Promise(resolve=>{finishSession=resolve;});
+  const session=()=>response({authenticated:true,user:{subject:'owner-a'}});
+  const signed=html.replace('data-session-path=""','data-session-path="/api/session"');
+  const runtime=fixtureRuntime(signed,async(url,options={})=>{
+    if(url==='/api/session'){
+      sessionReads++;
+      if(!holdSession)return session();
+      return new Promise((resolve,reject)=>{
+        options.signal?.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true});
+        waiting.then(resolve,reject);
+      });
+    }
+    if(url.endsWith('/adapters'))return response({adapters:[adapters[0]]});
+    if(url.endsWith('/types'))return response(types);
+    if(url.endsWith('/validate-pipeline'))return response({valid:true,runnable:true,connections:[],errors:[],warnings:[]});
+    if(url.endsWith('/compile-pipeline')){compiles++;return response({source:'GENERATED_WITH_ONE_CLICK',manifest:{},sha256:'test'});}
+    return response({jobs:[]});
+  });
+  try{
+    createTrailApp(runtime.doc,runtime.browser);await runtime.settle();await runtime.settle();
+    runtime.doc.querySelector('.palette-tool button').click();await runtime.timers();
+    const generate=runtime.doc.getElementById('generate');assert.equal(generate.disabled,false);
+    holdSession=true;const initialReads=sessionReads;
+    generate.click();await runtime.settle();
+    runtime.browser.dispatch('focus');await runtime.settle();
+    const timer=[...runtime.intervals.values()].find(item=>item.delay===15000).callback();
+    finishSession(session());await timer;await runtime.settle();await runtime.settle();
+    assert.equal(sessionReads-initialReads,1,'the foreground click and background refresh must share the probe');
+    assert.equal(compiles,1,'the user must not have to click Generate twice');
+    assert.match(runtime.doc.getElementById('generated-code').textContent,/GENERATED_WITH_ONE_CLICK/);
+  }finally{finishSession(session());runtime.restore();}
+});
+
 test('session recovery clears its own warning without clearing a newer action error',async()=>{
   let sessionFailure=false,finishSession;
   const signed=html.replace('data-session-path=""','data-session-path="/api/session"');

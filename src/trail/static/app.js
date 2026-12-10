@@ -24,7 +24,8 @@ export function createTrailApp(doc = document, browser = window) {
     compiling: false, definition: null, definitionId: "", definitionDirty: false, files: [], runAttempt: null, submitting: false,
   };
   const history = [], future = [], drafts = new Map(), scienceRunEditors = new Map();
-  const validationRequest = latestRequest(), compilationRequest = latestRequest(), catalogueRequest = latestRequest(), sessionRequest = latestRequest();
+  const validationRequest = latestRequest(), compilationRequest = latestRequest(), catalogueRequest = latestRequest();
+  let sessionProbe = null;
   let validationTimer, sessionBusy = false, moveSnapshot = null, statusOwner = null, conversionPrompt = null;
   const status = (message = "", error = false, owner = null) => {statusOwner = owner; $("app-status").textContent = message; $("app-status").className = "app-status" + (error ? " error" : "");};
   const inline = (id, message = "", error = false) => {$(id).textContent = message; $(id).className = "inline-status" + (error ? " error" : "");};
@@ -725,21 +726,39 @@ export function createTrailApp(doc = document, browser = window) {
     state.definition = null; state.definitionId = ""; state.validation = null; state.compiling = false; state.submitting = false; state.runAttempt = null;
     monitor.reset(); sources.reset(); library.reset(); if ($("run-dialog").open) $("run-dialog").close(); commit(state.graph, {record: false}); renderPalette();
   }
-  async function ensureSession() {
-    if (!sessionPath) return state.authenticated;
-    const operation = sessionRequest.begin();
-    try {
-      const session = await requestJson(sessionPath, {signal: operation.signal});
-      if (!operation.current()) return false;
-      const subject = session.user?.subject;
-      const account = session.authenticated && typeof subject === "string" && subject ? subject : "";
-      const changed = account !== state.account;
-      if (changed) {resetAccount(account); if (account) await loadTools();}
-      if (!operation.current()) return false;
-      if (!account) status("Sign in through CanDIAPL to use your tools and runs.", true, "session");
-      else if (statusOwner === "session") status("");
-      return !!account && !changed;
-    } catch (error) {if (operation.current() && error.name !== "AbortError") status(error.message, true, "session"); return false;}
+  function ensureSession() {
+    if (!sessionPath) return Promise.resolve(state.authenticated);
+    if (sessionProbe?.owner === state.ownerEpoch) return sessionProbe.promise;
+    const probe = {owner: state.ownerEpoch, promise: null};
+    sessionProbe = probe;
+    const current = () => sessionProbe === probe && probe.owner === state.ownerEpoch;
+    probe.promise = (async () => {
+      try {
+        // Focus and periodic refresh must never abort a user's action; share
+        // the same read until the account context is replaced.
+        const session = await requestJson(sessionPath);
+        if (!current()) return false;
+        const subject = session.user?.subject;
+        const account = session.authenticated && typeof subject === "string" && subject ? subject : "";
+        if (account !== state.account) {
+          resetAccount(account);
+          // The new epoch may start a fresh check immediately, even while
+          // this check refreshes its catalogue. Never resume an old action.
+          if (account) await loadTools();
+          else status("Sign in through CanDIAPL to use your tools and runs.", true, "session");
+          return false;
+        }
+        if (!account) status("Sign in through CanDIAPL to use your tools and runs.", true, "session");
+        else if (statusOwner === "session") status("");
+        return !!account;
+      } catch (error) {
+        if (current() && error.name !== "AbortError") status(error.message, true, "session");
+        return false;
+      } finally {
+        if (sessionProbe === probe) sessionProbe = null;
+      }
+    })();
+    return probe.promise;
   }
   async function refreshSession() {
     if (!sessionPath || sessionBusy || doc.hidden) return;
