@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Reclaim aged BuildKit records on the dedicated TRAIL staging host only.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION BUILDX_BUILDER BUILDKIT_HOST
+readonly DEPLOY_LOCK=/var/lock/candiapl-trail-staging.lock
+readonly LOW_MIB=6144 CRITICAL_MIB=2048
+
+has_staging_release() {
+  local root="$1" active marker
+  [[ -L "$root/current" ]] || return 1
+  active="$(readlink -f -- "$root/current")" || return 1
+  [[ "$active" == "$root/releases/"* && "${active##*/}" =~ ^[a-f0-9]{40}$ &&
+    "$active" == "$root/releases/${active##*/}" && -f "$active/.source-complete" &&
+    ! -L "$active/.source-complete" ]] || return 1
+  IFS= read -r marker < "$active/.source-complete" || return 1
+  [[ "$marker" == "${active##*/}" ]]
+}
+verified_stage_host() {
+  [[ "$EUID" -eq 0 && "$(hostname -s)" == trail-staging ]] &&
+    has_staging_release /opt/trail-staging
+}
+take_deployment_lock() {
+  # Same file/FD as deploy/arbutus/deploy.sh, from build through activation.
+  exec 9>"$DEPLOY_LOCK"
+  flock -n 9
+}
+free_mib() {
+  df --output=avail -BM /var/lib/docker | awk 'NR==2 && $1 ~ /^[0-9]+M$/{sub(/M$/,"",$1); print $1; ok=1} END{exit !ok}'
+}
+is_local_docker() {
+  local endpoint root builder
+  endpoint="$(docker context inspect default --format '{{.Endpoints.docker.Host}}')" || return 1
+  [[ "$endpoint" == unix:///var/run/docker.sock || "$endpoint" == unix:///run/docker.sock ]] || return 1
+  root="$(docker --context default info --format '{{.DockerRootDir}}')" || return 1
+  [[ "$root" == /var/lib/docker ]] || return 1
+  builder="$(docker --context default buildx inspect default)" || return 1
+  grep -Eq '^Driver:[[:space:]]+docker[[:space:]]*$' <<<"$builder"
+}
+collect_cache() {
+  # BuildKit excludes actively referenced records from prune internally.
+  # Do not pass --all, and exclude mutable package/cache-mount records.
+  docker --context default buildx --builder default prune --force --filter "until=$1" \
+    --filter 'type!=exec.cachemount' --min-free-space 7gb --reserved-space 2gb |
+    tail -n 2
+}
+main() {
+  (( $# == 0 )) || return 64
+  if ! verified_stage_host; then echo 'Refusing cache cleanup outside an activated TRAIL staging host.' >&2; return 1; fi
+  local before after age
+  before="$(free_mib)" || return 1
+  [[ "$before" =~ ^[0-9]+$ ]] || return 1
+  if (( before >= LOW_MIB )); then
+    echo "No cleanup needed: Docker filesystem has $before MiB free."
+    return 0
+  fi
+  if ! take_deployment_lock; then
+    echo 'Skipping cache cleanup while a staging deployment holds its lock.'
+    return 0
+  fi
+  if ! verified_stage_host; then echo 'TRAIL staging release changed before cache cleanup.' >&2; return 1; fi
+  before="$(free_mib)" || return 1
+  [[ "$before" =~ ^[0-9]+$ ]] || return 1
+  if (( before >= LOW_MIB )); then return 0; fi
+  if ! is_local_docker; then echo 'Refusing to clean an unexpected Docker engine or builder.' >&2; return 1; fi
+  age=24h
+  if (( before < CRITICAL_MIB )); then age=6h; fi
+  if ! collect_cache "$age"; then echo 'Build cache cleanup failed; no broader cleanup attempted.' >&2; return 1; fi
+  after="$(free_mib)" || return 1
+  [[ "$after" =~ ^[0-9]+$ ]] || return 1
+  echo "TRAIL staging Docker disk: $before -> $after MiB free; unused cache older than $age only."
+  if (( after < CRITICAL_MIB )); then
+    echo 'TRAIL staging Docker disk remains below 2 GiB; cache-only cleanup was insufficient.' >&2
+    return 2
+  fi
+}
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

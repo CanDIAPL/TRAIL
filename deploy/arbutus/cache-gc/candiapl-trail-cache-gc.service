@@ -1,0 +1,14 @@
+[Unit]
+Description=Reclaim aged Docker build cache on the CanDIAPL TRAIL staging VM
+After=docker.service
+ConditionHost=trail-staging
+ConditionPathIsSymbolicLink=/opt/trail-staging/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/candiapl-trail-cache-gc
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+TimeoutStartSec=5min
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
