@@ -4,6 +4,7 @@ import test from 'node:test';
 import {createRunMonitor} from '../src/trail/static/run-monitor.js';
 import {createTrailApp} from '../src/trail/static/app.js';
 import {requestJson} from '../src/trail/static/ui.js';
+import {createPipelineLibrary} from '../src/trail/static/pipeline-library.js';
 import {fixtureDocument, fixtureRuntime} from './trail-dom-fixture.mjs';
 import './trail-graph-cases.mjs';
 import './trail-output-cases.mjs';
@@ -482,4 +483,55 @@ test('a test-only Source asks for run data and cannot submit its sample as a run
     assert.equal(runtime.doc.getElementById('graph-status').textContent,'Ready to run');
     assert.equal(calls.filter(call=>call.url.endsWith('/jobs')&&call.options?.method==='POST').length,0);
   }finally{runtime.restore();}
+});
+
+async function openSyntheticPublicFork({rejectFirst=false}={}){
+  const doc=fixtureDocument('<html><body></body></html>'), calls=[], statuses=[];
+  const base='/api/pipeline-builder', sourceId='fixture_public_revision', privateId='fixture_private_copy';
+  const original={pipeline:{id:'canary_graph',description:'Published source'}};
+  const draft={pipeline:{id:'canary_graph',description:'Private changes'}};
+  const current={id:sourceId,name:'Curated fixture',revision:4,collection:'candiapl',document:original,inputs:[]};
+  let opened, revision=1;
+  const forkPath=base+'/pipelines/public/'+sourceId+'/revisions/4/fork';
+  const library=createPipelineLibrary({document:doc,apiPath:base,getDocument:()=>draft,
+    onOpen:value=>{opened=value;},onStatus:message=>statuses.push(message),request:async (url,options)=>{
+      if(url.startsWith(base+'/pipelines?collection=mine'))return {pipelines:[]};
+      if(url.startsWith(base+'/pipelines?collection=candiapl'))return {pipelines:[current]};
+      if(url===base+'/pipelines/public/'+sourceId+'/revisions/4')return {pipeline:current};
+      calls.push({url,options});
+      if(rejectFirst){rejectFirst=false;throw Error('Draft refused');}
+      if(url===forkPath)return {pipeline:{...current,id:privateId,collection:'private',revision,document:options.body.document||original}};
+      if(url===base+'/pipelines/'+privateId)return {pipeline:{...current,id:privateId,collection:'private',revision:++revision,document:options.body.document}};
+      throw Error('Unexpected request in isolated fixture');
+    }});
+  await library.open();
+  doc.querySelector('[data-collection="candiapl"]').click();
+  await new Promise(setImmediate);
+  doc.querySelector('.library-card-actions button').click();
+  await new Promise(setImmediate);
+  assert.equal(opened,original);
+  return {library,calls,statuses,draft,forkPath};
+}
+
+test('saving edits from a public template makes one private request at revision one',async()=>{
+  const flow=await openSyntheticPublicFork();
+  const saved=await flow.library.save();
+  assert.equal(flow.calls.length,1);
+  assert.deepEqual(flow.calls[0],{url:flow.forkPath,options:{method:'POST',body:{document:flow.draft}}});
+  assert.equal(saved.revision,1);
+  assert.equal(saved.document,flow.draft);
+  assert.equal(flow.library.active().openedPublic,false);
+  assert.equal(flow.statuses.at(-1),'Saved privately · revision 1');
+  const next=await flow.library.save();
+  assert.equal(next.revision,2);
+  assert.equal(flow.calls[1].options.method,'PUT');
+});
+
+test('when first fork save is refused the UI retains the public source for retry',async()=>{
+  const flow=await openSyntheticPublicFork({rejectFirst:true});
+  await assert.rejects(flow.library.save(),/Draft refused/);
+  assert.equal(flow.library.active().openedPublic,true);
+  assert.equal((await flow.library.save()).revision,1);
+  assert.equal(flow.calls.length,2);
+  assert(flow.calls.every(call=>call.url===flow.forkPath&&call.options.method==='POST'));
 });

@@ -601,12 +601,14 @@ class PipelineLibrary:
         db.execute("UPDATE pipelines SET revision=? WHERE id=?", (record["revision"], record["id"]))
 
     def create(self, owner, profile, payload, *, forked=None):
-        name, description, document, inputs = self._payload(payload)
+        return self._create_record(owner, profile, *self._payload(payload), forked=forked)
+
+    def _create_record(self, owner, profile, name, description, document, inputs, *, forked=None, warnings=()):
         now, pipeline_id = time.time(), str(uuid.uuid4())
         record = {"id": pipeline_id, "revision": 1, "name": name, "description": description,
                   "visibility": "private", "collection": "private", "authorLabel": profile["authorLabel"],
                   "createdAt": now, "updatedAt": now, "document": document, "inputs": inputs,
-                  "contentHash": _hash(document, inputs), "reviewWarnings": [],
+                  "contentHash": _hash(document, inputs), "reviewWarnings": list(warnings),
                   "provenance": _provenance(document, forked)}
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -746,12 +748,20 @@ class PipelineLibrary:
             return self._decorate(db, owner, record, private=True)
 
     def fork(self, owner, profile, pipeline_id, revision, payload):
-        if not isinstance(payload, dict) or set(payload) - {"name"}:
+        if not isinstance(payload, dict) or set(payload) - {"name", "document"}:
             raise PipelineLibraryError()
         public = self.get_public(owner, pipeline_id, revision)
         source = {key: public[key] for key in ("id", "revision", "contentHash", "collection")}
-        return self.create(owner, profile, {"name": payload.get("name", public["name"]), "description": public["description"],
-            "document": public["document"], "inputs": public["inputs"]}, forked=source)
+        name = payload.get("name", public["name"])
+        if "document" not in payload:
+            return self.create(owner, profile, {"name": name, "description": public["description"],
+                "document": public["document"], "inputs": public["inputs"]}, forked=source)
+        # Validate the assembled draft and reconcile against the immutable
+        # source before creating anything. A rejected draft leaves no copy.
+        name, description, document, _ = self._payload(
+            {"name": name, "description": public["description"], "document": payload["document"]})
+        inputs, warnings = _reconcile_inputs(public, document)
+        return self._create_record(owner, profile, name, description, document, inputs, forked=source, warnings=warnings)
 
 
 def _lookup(value, path):

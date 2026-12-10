@@ -193,6 +193,34 @@ class PipelineLibraryStorageTests(unittest.TestCase):
         self.assertEqual(forked["provenance"]["forkedFrom"], {key: published[key] for key in ("id", "revision", "contentHash", "collection")})
         self.assertCode("pipeline_not_found", lambda: self.library.get(OWNER, forked["id"]))
 
+    def test_edited_public_fork_saves_one_private_revision_and_preserves_bindings(self):
+        custom = scalar_binding()
+        custom.update(label="Measured gain", nestedSchema={"type": "number", "units": "1", "minimum": 0.1, "maximum": 9})
+        private = self.create(document=scalar_document(), inputs=[custom])
+        public = self.library.publish(OWNER, PROFILE, private["id"], {"expectedRevision": 1, "collection": "community"})
+        changed = copy.deepcopy(public["document"])
+        changed["pipeline"]["description"] = "Edited in the private fork"
+        saved = self.library.fork(OTHER, PROFILE, public["id"], public["revision"], {"name": "First saved copy", "document": changed})
+        self.assertEqual(saved["revision"], 1)
+        self.assertEqual(saved["document"]["pipeline"]["description"], "Edited in the private fork")
+        self.assertEqual({item["key"]: item for item in saved["inputs"]}, {item["key"]: item for item in public["inputs"]})
+        self.assertEqual(saved["provenance"]["forkedFrom"]["contentHash"], public["contentHash"])
+        self.assertEqual(saved["visibility"], "private")
+        self.assertIsNone(saved["publication"])
+        self.assertCode("pipeline_not_found", lambda: self.library.get(OWNER, saved["id"]))
+        unchanged = self.library.get_public(OWNER, public["id"], public["revision"])
+        self.assertEqual(unchanged["contentHash"], public["contentHash"])
+        self.assertEqual(unchanged["document"], public["document"])
+        self.assertEqual(unchanged["inputs"], public["inputs"])
+
+    def test_invalid_edited_fork_leaves_no_owner_record(self):
+        private = self.create()
+        public = self.library.publish(OWNER, PROFILE, private["id"], {"expectedRevision": 1, "collection": "community"})
+        for document in (None, [], {"schemaVersion": 999}):
+            self.assertCode("pipeline_invalid", lambda: self.library.fork(
+                OTHER, PROFILE, public["id"], public["revision"], {"name": "Bad attempt", "document": document}))
+        self.assertEqual(self.library.list(OTHER, PROFILE, "mine")["pipelines"], [])
+
     def test_export_is_nonmutating_and_publication_checks_same_snapshot(self):
         record = self.create()
         exported = self.library.export(OWNER, record["id"], {"expectedRevision": 1})
@@ -486,6 +514,27 @@ class PipelineLibraryApiTests(unittest.TestCase):
         self.assertEqual(exact.status_code, 200)
         self.assertEqual(exact.json()["pipeline"]["revision"], 2)
         self.assertEqual(self.client.get(f"/api/pipelines/public/{record['id']}/revisions/2").status_code, 401)
+
+    def test_http_fork_saves_the_edited_draft_privately_in_one_revision(self):
+        source = self.client.post("/api/pipelines", headers=self.headers, json=payload()).json()["pipeline"]
+        public = self.client.post("/api/pipelines/" + source["id"] + "/publish", headers=self.headers,
+                                  json={"expectedRevision": 1, "collection": "community"}).json()["pipeline"]
+        editor = {**self.headers, "x-candiapl-subject": "other"}
+        fork_url = f"/api/pipelines/public/{public['id']}/revisions/{public['revision']}/fork"
+        rejected = self.client.post(fork_url, headers=editor, json={"document": {"schemaVersion": 999}})
+        self.assertEqual(rejected.json()["error"], "pipeline_invalid")
+        self.assertEqual(self.client.get("/api/pipelines?collection=mine", headers=editor).json()["pipelines"], [])
+        edited = copy.deepcopy(public["document"])
+        edited["pipeline"]["description"] = "An edit that is private from revision one"
+        response = self.client.post(fork_url, headers=editor, json={"name": "My edited copy", "document": edited})
+        self.assertEqual(response.status_code, 201, response.text)
+        saved = response.json()["pipeline"]
+        self.assertEqual((saved["name"], saved["revision"], saved["visibility"]), ("My edited copy", 1, "private"))
+        self.assertEqual(saved["document"]["pipeline"]["description"], edited["pipeline"]["description"])
+        self.assertEqual(saved["provenance"]["forkedFrom"]["contentHash"], public["contentHash"])
+        private_url = "/api/pipelines/" + saved["id"]
+        self.assertEqual(self.client.get(private_url, headers=self.headers).status_code, 404)
+        self.assertEqual(self.client.get(private_url, headers=editor).json()["pipeline"]["contentHash"], saved["contentHash"])
 
     def test_library_operations_never_submit_execute_or_infer(self):
         with patch.object(self.app.state.store, "create") as submit, patch.object(self.app.state.autofill, "analyze") as infer:

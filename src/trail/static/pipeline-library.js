@@ -72,9 +72,14 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
     checkSession(); if (busy) return null; const started = epoch, document = getDocument(); busy = true;
     onStatus("Saving private pipeline…");
     try {
-      if (active?.openedPublic) {const fork = validRecord(record(await request(`${apiPath}/pipelines/public/${active.id}/revisions/${active.revision}/fork`, {method: "POST", body: {}}))); if (started !== epoch) return null; active = {...fork, openedPublic: false};}
-      const body = {name: active?.name || document.pipeline.id, description: active?.description || document.pipeline.description || "", document, ...(active ? {expectedRevision: active.revision} : {})};
-      const saved = validRecord(record(await request(active ? `${apiPath}/pipelines/${active.id}` : `${apiPath}/pipelines`, {method: active ? "PUT" : "POST", body})));
+      let response;
+      if (active?.openedPublic) {
+        response = await request(`${apiPath}/pipelines/public/${active.id}/revisions/${active.revision}/fork`, {method: "POST", body: {document}});
+      } else {
+        const body = {name: active?.name || document.pipeline.id, description: active?.description || document.pipeline.description || "", document, ...(active ? {expectedRevision: active.revision} : {})};
+        response = await request(active ? `${apiPath}/pipelines/${active.id}` : `${apiPath}/pipelines`, {method: active ? "PUT" : "POST", body});
+      }
+      const saved = validRecord(record(response));
       if (started !== epoch) return null; active = {...saved, openedPublic: false}; onStatus(`Saved privately · revision ${saved.revision}`); return saved;
     } catch (error) {if (started === epoch) onStatus(error.message, true); throw error;} finally {if (started === epoch) busy = false;}
   }
