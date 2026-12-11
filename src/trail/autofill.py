@@ -372,19 +372,47 @@ class AutofillService:
                        "verifiedFitsMetadataOnly": True,
                        "portNames": {"pattern": IDENTIFIER.pattern, "reserved": sorted(RESERVED | set(keyword.kwlist))},
                        "publication": publication_context(publication), "brandingCandidates": []}
-            observation["validationAttempts"] = 1
-            try:
-                raw = await asyncio.wait_for(self.provider.suggest(context), timeout=budget)
-                observed = raw.observation if isinstance(raw, ProviderResult) else {}
-                raw = raw.suggestion if isinstance(raw, ProviderResult) else raw
-                json_data(raw, max_bytes=131072)
-                meta_source = {"files": metadata_files}
-                identity, citations, review, missing, _ = validate_publication(raw, meta_source, publication)
+            meta_source = {"files": metadata_files}
+            # Keep both calls in the same metadata budget. Do not replay a
+            # rejected model payload or ask it to revisit audited scientific I/O.
+            stop = _request_clock() + budget
+            for attempt in range(2):
+                remaining = min(stop - _request_clock(), _model_budget(deadline))
+                if remaining <= 0 or (attempt and remaining < PUBLICATION_CORRECTION_MIN_SECONDS):
+                    break
+                observation["validationAttempts"] = attempt + 1
+                try:
+                    raw = await asyncio.wait_for(self.provider.suggest(copy.deepcopy(context)), timeout=remaining)
+                    observed = raw.observation if isinstance(raw, ProviderResult) else {}
+                    raw = raw.suggestion if isinstance(raw, ProviderResult) else raw
+                    json_data(raw, max_bytes=131072)
+                    identity, citations, review, missing, _ = validate_publication(raw, meta_source, publication)
+                except (AutofillError, asyncio.TimeoutError, ValidationError, TypeError, ValueError) as exc:
+                    feedback = correction_feedback(exc)
+                    diag = getattr(exc, "diagnostic", {})
+                    if not isinstance(diag, dict):
+                        diag = {}
+                    malformed = (isinstance(exc, AutofillError) and exc.code == "suggestion_invalid"
+                                 and diag.get("stage") == "helper" and diag.get("phase") == "response"
+                                 and diag.get("category") == "response_invalid_json")
+                    if (attempt or not (feedback or malformed)
+                            or min(stop - _request_clock(), _model_budget(deadline)) < PUBLICATION_CORRECTION_MIN_SECONDS
+                            or self.provider.cache_identity() != config):
+                        break
+                    if malformed:
+                        context = {**context, "compactJsonRetry": True}
+                    else:
+                        context = {**context, "verifiedMetadataCorrection": feedback}
+                    observation["initialValidation"] = ({"stage": "helper", "category": "response_invalid_json", "location": "$"}
+                                                        if malformed else {k: v for k, v in feedback.items() if k != "expectedRule"})
+                    continue
                 identity["name"] = name
                 evidence.extend(citations)
                 warnings.extend(review)
-                observation.update({**observed, "scientificContract": "exact-source-audit", "metadataModelVerified": True})
-            except (AutofillError, asyncio.TimeoutError, ValidationError, TypeError, ValueError):
+                observation.update({**observed, "scientificContract": "exact-source-audit",
+                                    "metadataModelVerified": True, "validationAttempts": attempt + 1})
+                break
+            if not observation["metadataModelVerified"]:
                 warnings.append("Luna publication metadata did not validate; the independently confirmed scientific fields are still included.")
         else:
             warnings.append("Luna publication metadata was unavailable; the independently confirmed scientific fields are still included.")

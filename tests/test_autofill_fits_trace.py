@@ -191,7 +191,7 @@ def test_known_fits_contracts_do_not_depend_on_model_output_or_cache(tmp_path):
                 assert all(any(e.get("field") == "fullName" and e["path"] == "docs/source/overview.rst"
                                and e["lineStart"] == 2 for e in result["evidence"]) for result in results)
             all_outputs[pair] = first
-        assert provider.calls == 9
+        assert provider.calls == 17  # One opaque failure, then eight correctable invalid claims and bounded retries.
         astro = all_outputs[ASTROPHOT]
         props = astro["inputs"][0]["nestedSchema"]["items"]["properties"]
         assert all(props[key]["properties"]["hdu"]["default"] == 0 for key in ("image", "variance", "mask", "psf"))
@@ -204,3 +204,57 @@ def test_known_fits_contracts_do_not_depend_on_model_output_or_cache(tmp_path):
         assert recipe_files(SourceRevision(ASTROPHOT[0], ASTROPHOT[1], "docs")) == ()
 
     asyncio.run(verify())
+
+def test_verified_fits_metadata_retries_known_failures_without_replaying_or_reinferring(tmp_path):
+    import asyncio
+    from trail.autofill import AutofillError, AutofillService
+    from trail.autofill_fits_profiles import ASTROPHOT, recipe_files
+    from test_autofill import ProviderFixture, SourceFixture
+    from test_autofill_publication import catalogue
+
+    class Source(SourceFixture):
+        def read(self, revision, authorization=None, *, publication=False):
+            value = super().read(revision, authorization)
+            value["files"] = [{"path": path, "gitBlob": "b" * 40,
+              "content": ("# AstroPhot\nFit astronomical images with a model.\n" if path == "README.md"
+                          else "") + "audited line\n" * 350} for path in recipe_files(revision)]
+            return value
+
+    async def exercise(kind):
+        class Provider(ProviderFixture):
+            def __init__(self):
+                super().__init__()
+                self.contexts = []
+            async def suggest(self, context):
+                self.contexts.append(context)
+                if len(self.contexts) == 1:
+                    if kind == "json":
+                        err = AutofillError("suggestion_invalid", "never forward opaque text", 502)
+                        err.diagnostic = {"stage": "helper", "phase": "response", "category": "response_invalid_json"}
+                        raise err
+                    return {"publication": {"description": {"value": "never forward opaque text", "evidence": [
+                            {"path":"README.md","lineStart":1,"lineEnd":99999,"confidence":"high"}]}}}
+                assert context["verifiedFitsMetadataOnly"] is True
+                assert "never forward opaque text" not in str(context)
+                assert "previousSuggestion" not in context
+                if kind == "json":
+                    assert context["compactJsonRetry"] is True
+                else:
+                    assert context["verifiedMetadataCorrection"]["category"] == "publication_evidence_reference"
+                citation = {"path":"README.md","lineStart":2,"lineEnd":2,"confidence":"high"}
+                return {"publication": {
+                    "summary": {"value": "Fit astronomical images using an astronomical model.", "evidence": [citation]},
+                    "description": {"value": "AstroPhot fits astronomical images against a model.", "evidence": [citation]}},
+                    "missingFields": [], "logoCandidate": None}
+        provider = Provider()
+        repo,commit = ASTROPHOT
+        req={"schemaVersion":1,"mode":"publication","repository":repo,"commit":commit,"catalogue":catalogue()}
+        result = await AutofillService(tmp_path / kind, provider, source_reader=Source()).analyze("fixture", req, repo)
+        assert len(provider.contexts)==2
+        assert result["provider"]["metadataModelVerified"] and result["provider"]["validationAttempts"]==2
+        assert result["suggestion"]["summary"] == "Fit astronomical images using an astronomical model."
+        assert [p["name"] for p in result["suggestion"]["inputs"]]==["cutouts","models"]
+        assert "never forward opaque text" not in str(result)
+
+    asyncio.run(exercise("json"))
+    asyncio.run(exercise("citation"))
