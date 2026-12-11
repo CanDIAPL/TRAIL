@@ -35,7 +35,7 @@ ERROR_CODES = frozenset({
     "provider_output_limit", "provider_invalid_response", "context_too_large",
     "model_unavailable", "effort_unavailable", "effort_mismatch",
     "autofill_busy", "repository_not_authorized", "source_unavailable", "source_invalid",
-    "source_too_large", "source_timeout",
+    "source_too_large", "source_timeout", "source_rate_limited",
 })
 _PUBLICATION_FIELDS = (
     "name|fullName|shortName|summary|description|version|notes|headless|license|language|category|"

@@ -89,6 +89,13 @@ def source_errors():
     except AutofillError:
         raise
     except urllib.error.HTTPError as exc:
+        headers = exc.headers or {}
+        retry_after = headers.get("Retry-After", "")
+        if exc.code == 429 or (exc.code == 403 and (
+            headers.get("X-RateLimit-Remaining") == "0"
+            or re.fullmatch(r"[0-9]{1,8}", retry_after)
+        )):
+            raise AutofillError("source_rate_limited", "GitHub is limiting repository reads; try Auto-fill again later", 429) from None
         if exc.code in {401, 403, 404}:
             raise AutofillError("repository_not_authorized", "The connected GitHub account cannot read this repository revision", 403) from None
         raise AutofillError("source_upstream_error", "Repository source is temporarily unavailable", 503) from None
