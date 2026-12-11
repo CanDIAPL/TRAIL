@@ -40,6 +40,7 @@ class PipelineLibraryError(Exception):
         "pipeline_revision_conflict": (409, "This pipeline changed. Reload its latest revision before saving."),
         "pipeline_forbidden": (403, "This account cannot publish to the CanDIAPL collection."),
         "pipeline_invalid": (400, "The pipeline document or input declarations are invalid."),
+        "pipeline_fork_attempt_conflict": (409, "This save attempt already belongs to a different copy. Check My pipelines before retrying."),
         "pipeline_limit_reached": (409, "The private pipeline limit has been reached."),
         "pipeline_origin_mismatch": (400, "The run does not match the selected immutable pipeline and its declared inputs."),
     }
@@ -603,8 +604,10 @@ class PipelineLibrary:
     def create(self, owner, profile, payload, *, forked=None):
         return self._create_record(owner, profile, *self._payload(payload), forked=forked)
 
-    def _create_record(self, owner, profile, name, description, document, inputs, *, forked=None, warnings=()):
-        now, pipeline_id = time.time(), str(uuid.uuid4())
+    def _create_record(self, owner, profile, name, description, document, inputs, *, forked=None, warnings=(), attempt_id=None):
+        now = time.time()
+        pipeline_id = (str(uuid.uuid5(uuid.NAMESPACE_URL, _json(["trail:edited-pipeline-fork:v1", owner, attempt_id])))
+                       if attempt_id is not None else str(uuid.uuid4()))
         record = {"id": pipeline_id, "revision": 1, "name": name, "description": description,
                   "visibility": "private", "collection": "private", "authorLabel": profile["authorLabel"],
                   "createdAt": now, "updatedAt": now, "document": document, "inputs": inputs,
@@ -612,6 +615,15 @@ class PipelineLibrary:
                   "provenance": _provenance(document, forked)}
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if attempt_id is not None:
+                prior = db.execute("SELECT owner,deleted FROM pipelines WHERE id=?", (pipeline_id,)).fetchone()
+                if prior is not None:
+                    if prior["owner"] != owner or prior["deleted"]:
+                        raise PipelineLibraryError("pipeline_fork_attempt_conflict")
+                    saved = self._private(db, pipeline_id, 1)
+                    if any(saved[key] != record[key] for key in ("name", "description", "contentHash", "provenance")):
+                        raise PipelineLibraryError("pipeline_fork_attempt_conflict")
+                    return self._decorate(db, owner, saved, private=True)
             count = db.execute("SELECT COUNT(*) FROM pipelines WHERE owner=? AND deleted=0", (owner,)).fetchone()[0]
             if count >= MAX_PRIVATE_PIPELINES:
                 raise PipelineLibraryError("pipeline_limit_reached")
@@ -748,8 +760,17 @@ class PipelineLibrary:
             return self._decorate(db, owner, record, private=True)
 
     def fork(self, owner, profile, pipeline_id, revision, payload):
-        if not isinstance(payload, dict) or set(payload) - {"name", "document"}:
+        if not isinstance(payload, dict) or set(payload) - {"name", "document", "saveAttemptId"}:
             raise PipelineLibraryError()
+        attempt_id = None
+        if "saveAttemptId" in payload:
+            attempt_id = payload["saveAttemptId"]
+            try:
+                parsed = uuid.UUID(attempt_id) if type(attempt_id) is str and len(attempt_id) == 36 else None
+            except ValueError:
+                parsed = None
+            if parsed is None or parsed.version != 4 or str(parsed) != attempt_id or "document" not in payload:
+                raise PipelineLibraryError()
         public = self.get_public(owner, pipeline_id, revision)
         source = {key: public[key] for key in ("id", "revision", "contentHash", "collection")}
         name = payload.get("name", public["name"])
@@ -761,7 +782,7 @@ class PipelineLibrary:
         name, description, document, _ = self._payload(
             {"name": name, "description": public["description"], "document": payload["document"]})
         inputs, warnings = _reconcile_inputs(public, document)
-        return self._create_record(owner, profile, name, description, document, inputs, forked=source, warnings=warnings)
+        return self._create_record(owner, profile, name, description, document, inputs, forked=source, warnings=warnings, attempt_id=attempt_id)
 
 
 def _lookup(value, path):

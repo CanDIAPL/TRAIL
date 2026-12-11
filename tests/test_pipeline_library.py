@@ -213,6 +213,31 @@ class PipelineLibraryStorageTests(unittest.TestCase):
         self.assertEqual(unchanged["document"], public["document"])
         self.assertEqual(unchanged["inputs"], public["inputs"])
 
+    def test_retrying_an_edited_fork_after_lost_acknowledgement_is_owner_scoped(self):
+        import uuid
+
+        original = self.create()
+        public = self.library.publish(OWNER, PROFILE, original["id"], {"expectedRevision": 1, "collection": "community"})
+        document = source_document()
+        attempt = {"document": document, "saveAttemptId": str(uuid.uuid4())}
+
+        def save(owner=OTHER, body=attempt):
+            return self.library.fork(owner, PROFILE, public["id"], public["revision"], body)
+
+        initial = save()
+        with ThreadPoolExecutor(max_workers=6) as attempts:
+            repeated = list(attempts.map(lambda _: save(), range(6)))
+        self.assertTrue(all(item["id"] == initial["id"] and item["revision"] == 1 for item in repeated))
+        with self.library.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM pipelines WHERE owner=? AND deleted=0", (OTHER,)).fetchone()[0], 1)
+        altered = copy.deepcopy(attempt)
+        altered["document"]["layout"]["nodes"]["Science_data"]["x"] += 1
+        self.assertCode("pipeline_fork_attempt_conflict", lambda: save(body=altered))
+        self.assertNotEqual(save(owner=OWNER)["id"], initial["id"])
+        self.assertNotEqual(save(body={**attempt, "saveAttemptId": str(uuid.uuid4())})["id"], initial["id"])
+        self.library.delete(OTHER, initial["id"], {"expectedRevision": 1})
+        self.assertCode("pipeline_fork_attempt_conflict", save)
+
     def test_invalid_edited_fork_leaves_no_owner_record(self):
         private = self.create()
         public = self.library.publish(OWNER, PROFILE, private["id"], {"expectedRevision": 1, "collection": "community"})

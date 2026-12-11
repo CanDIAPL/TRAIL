@@ -65,6 +65,7 @@ export function fixedPath(value) {
 }
 
 const errors = {
+  pipeline_fork_attempt_conflict: "This save attempt already belongs to a different copy. Check My pipelines before retrying.",
   authentication_required: "Sign in through CanDIAPL to continue.",
   stable_identity_required: "Sign in again to continue.",
   pipeline_service_unavailable: "TRAIL is temporarily unavailable. Try again.",

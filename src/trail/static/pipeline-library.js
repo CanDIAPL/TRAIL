@@ -27,7 +27,7 @@ export function matchingLibraryOrigin(record, pipeline, slices) {
 /** The service owns access, revisions and curation. The browser only edits copies. */
 export function createPipelineLibrary({document: doc = document, apiPath, request, getDocument, onOpen, onStatus = () => {}, isAuthenticated = () => true}) {
   const el = (tag, cls, text) => element(tag, cls, text, doc), btn = (text, name, cls) => button(text, name, cls, doc);
-  let active = null, publicationDraft = null, collection = "mine", epoch = 0, busy = false, capabilities = {}, nextOffset = null, listingRequest = 0, listed = 0;
+  let active = null, pendingFork = null, publicationDraft = null, collection = "mine", epoch = 0, busy = false, capabilities = {}, nextOffset = null, listingRequest = 0, listed = 0;
   const dialog = el("dialog", "pipeline-library-dialog"), heading = el("div", "dialog-heading"), title = el("h2", "", "Pipelines"), close = btn("", "close", "icon-button"); title.id = "pipeline-library-heading"; dialog.setAttribute("aria-labelledby", title.id); close.setAttribute("aria-label", "Close pipelines"); close.addEventListener("click", () => dialog.close()); heading.append(title, close);
   const tabs = el("div", "library-tabs"), status = el("p", "inline-status"), list = el("div", "pipeline-library-list"); status.setAttribute("role", "status");
   for (const [id, label, symbol] of [["mine", "My pipelines", "lock"], ["candiapl", "CanDIAPL", "check"], ["community", "Community", "globe"]]) {const control = btn(label, symbol); control.dataset.collection = id; control.addEventListener("click", () => {collection = id; refresh();}); tabs.append(control);}
@@ -55,7 +55,7 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
         info.append(el("small", "muted", `${item.authorLabel || (collection === "candiapl" ? "CanDIAPL" : "")}${item.authorLabel ? " · " : ""}Revision ${item.revision} · ${(item.inputs || []).length} data ${(item.inputs || []).length === 1 ? "input" : "inputs"}`));
         const actions = el("div", "library-card-actions"), open = btn("Open", "workflow"); open.addEventListener("click", async () => {
           const started = ++epoch; listingRequest++; busy = false; publicationDraft = null; open.disabled = true;
-          try {const path = scope === "mine" ? `${apiPath}/pipelines/${item.id}` : `${apiPath}/pipelines/public/${item.id}/revisions/${item.revision}`; const loaded = validRecord(record(await request(path))); if (started !== epoch) return; onOpen(loaded.document); active = {...loaded, openedPublic: scope !== "mine"}; dialog.close(); onStatus(scope === "mine" ? "Private pipeline opened." : "Public template opened. Saving creates your own private copy.");}
+          try {const path = scope === "mine" ? `${apiPath}/pipelines/${item.id}` : `${apiPath}/pipelines/public/${item.id}/revisions/${item.revision}`; const loaded = validRecord(record(await request(path))); if (started !== epoch) return; onOpen(loaded.document); pendingFork = null; active = {...loaded, openedPublic: scope !== "mine"}; dialog.close(); onStatus(scope === "mine" ? "Private pipeline opened." : "Public template opened. Saving creates your own private copy.");}
           catch (error) {if (started === epoch) status.textContent = error.message;} finally {open.disabled = false;}
         }); actions.append(open);
         if (collection === "mine") {
@@ -74,7 +74,23 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
     try {
       let response;
       if (active?.openedPublic) {
-        response = await request(`${apiPath}/pipelines/public/${active.id}/revisions/${active.revision}/fork`, {method: "POST", body: {document}});
+        const path = `${apiPath}/pipelines/public/${active.id}/revisions/${active.revision}/fork`;
+        const snapshot = JSON.parse(JSON.stringify(document));
+        const attempt = pendingFork ??= {path, body: {document: snapshot, saveAttemptId: crypto.randomUUID()}};
+        let fork;
+        try {fork = validRecord(record(await request(attempt.path, {method: "POST", body: attempt.body})));}
+        catch (error) {
+          if (started === epoch && [400, 401, 403, 404, 413, 422].includes(error.status)) pendingFork = null;
+          throw error;
+        }
+        if (started !== epoch) return null;
+        pendingFork = null;
+        active = {...fork, openedPublic: false};
+        if (sameData(attempt.body.document, snapshot)) response = fork;
+        else {
+          // Acknowledge the original save before writing edits made since then.
+          response = await request(`${apiPath}/pipelines/${fork.id}`, {method: "PUT", body: {name: fork.name || document.pipeline.id, description: fork.description || "", document: snapshot, expectedRevision: fork.revision}});
+        }
       } else {
         const body = {name: active?.name || document.pipeline.id, description: active?.description || document.pipeline.description || "", document, ...(active ? {expectedRevision: active.revision} : {})};
         response = await request(active ? `${apiPath}/pipelines/${active.id}` : `${apiPath}/pipelines`, {method: active ? "PUT" : "POST", body});
@@ -108,5 +124,5 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
     }
     catch (error) {if (started === epoch) publishStatus.textContent = error.message;} finally {if (started === epoch) publishButton.disabled = false;}
   });
-  return {open: async () => {checkSession(); if (!dialog.open) dialog.showModal(); await refresh();}, save, publish, origin: (pipeline, slices) => matchingLibraryOrigin(active, pipeline, slices), newDocument: () => {epoch++; listingRequest++; busy = false; active = null; publicationDraft = null; if (dialog.open) dialog.close(); if (publication.open) publication.close();}, reset: () => {epoch++; listingRequest++; active = null; publicationDraft = null; busy = false; capabilities = {}; nextOffset = null; listed = 0; more.hidden = true; list.replaceChildren(); preview.replaceChildren(); if (dialog.open) dialog.close(); if (publication.open) publication.close();}, active: () => active};
+  return {open: async () => {checkSession(); if (!dialog.open) dialog.showModal(); await refresh();}, save, publish, origin: (pipeline, slices) => matchingLibraryOrigin(active, pipeline, slices), newDocument: () => {epoch++; listingRequest++; busy = false; active = null; pendingFork = null; publicationDraft = null; if (dialog.open) dialog.close(); if (publication.open) publication.close();}, reset: () => {epoch++; listingRequest++; active = null; pendingFork = null; publicationDraft = null; busy = false; capabilities = {}; nextOffset = null; listed = 0; more.hidden = true; list.replaceChildren(); preview.replaceChildren(); if (dialog.open) dialog.close(); if (publication.open) publication.close();}, active: () => active};
 }
