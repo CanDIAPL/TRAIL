@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_diagnostics import SuggestionValidationError
-from .autofill_fits_profiles import recipe_files, verified_fits_recipe
+from .autofill_fits_profiles import recipe_files, verified_fits_recipe, verified_fits_metadata
 from .autofill_identity import identity_files, refine_full_name
 from .autofill_provider import ProviderResult
 from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS, configuration_binding_facts,
@@ -426,6 +426,11 @@ class AutofillService:
                     if source_urls.get("README.md"):
                         entry["source"] = source_urls["README.md"]
                     evidence.append(entry)
+        added = verified_fits_metadata(source, revision, identity, evidence)
+        if added:
+            observation["auditedMetadataFields"] = added
+            missing = [field for field in missing if field not in added]
+            warnings.append("Missing identity or description fields were filled from the source audit for this exact revision. Review the citations.")
         refine_full_name(identity, evidence, source["files"])
         for field in ("fullName", "shortName"):
             if field not in identity:

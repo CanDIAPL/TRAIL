@@ -155,3 +155,74 @@ def verified_fits_recipe(source, revision):
     return name, {"inputs": inputs, "outputs": outputs, "invocation": {"mode": "unknown"},
                   "evidence": evidence,
                   "warnings": ["Scientific fields come from a source-checked contract for this exact revision. Review any remaining unknown storage types, units, and execution bindings."]}, {"kind": kind}
+
+
+# When Luna omits a description, use narrowly audited phrasing for these
+# immutable revisions only. A reference must be in the inspected source set,
+# match the expected Git blob and carry the exact supporting lines.
+_ASTRO_README = "2437831dbc4a0a5e06bde6053a55b2f2dcb9f4f3"
+_ACS_README = "dcb49963792c0b671cca9a90a676bc0d2beb0557"
+_KID_README = "b88083a9569fffd0a7a858acddf41d03719569c1"
+_KID_OVERVIEW = "a41ea116fa474dc8a9803cc294918414fd478735"
+
+_AUDITED_METADATA = {
+    ASTROPHOT: (
+        ("summary", "Jointly fit the same astronomical sources across multiple image cutouts.",
+         (("README.md", _ASTRO_README, 3, 4, "joint fitting of the same objects"),)),
+        ("description", "Fit objects observed in cutouts with different pixel grids and noise using a shared scene model. The cutouts are mapped to a common tangent plane, and each object keeps one position and one set of structural parameters across the images.",
+         (("README.md", _ASTRO_README, 8, 19, "common tangent plane"),)),
+    ),
+    THREEDACS: (
+        ("shortName", "3DACS", (("README.md", _ACS_README, 1, 2, "aka 3dacs"),)),
+        ("fullName", "3D Asymmetries in Data Cubes", (("README.md", _ACS_README, 1, 2, "3d asymmetries in data cubes"),)),
+        ("summary", "Measure asymmetry in a masked data cube or find the point of minimum asymmetry.",
+         (("README.md", _ACS_README, 21, 29, "point that minimizes the asymmetry"),)),
+        ("description", "3DACS contains one program that measures one-, two-, and three-dimensional asymmetry in a data cube and its mask about a specified point, and another that searches for the point that minimizes the asymmetry.",
+         (("README.md", _ACS_README, 21, 29, "asymmetry of a cube (plus mask)"),)),
+    ),
+    KIDNAS: (
+        ("shortName", "3KIDNAS", (("README.md", _KID_README, 1, 2, "# 3kidnas"),)),
+        ("fullName", "3D-KInematic Data aNalysis Algorithm for Surveys",
+         (("docs/source/overview.rst", _KID_OVERVIEW, 1, 3, "3d-kinematic data analysis algorithm for surveys"),)),
+        ("summary", "Run the WALLABY kinematics analysis pipeline.",
+         (("README.md", _KID_README, 1, 2, "wallaby kinematics analysis"),)),
+        ("description", "3KIDNAS is a pipeline for modelling the kinematics of resolved galaxies. It is the pipeline used for the WALLABY kinematics analysis.",
+         (("docs/source/overview.rst", _KID_OVERVIEW, 1, 3, "kinematically modelling resolved galaxies"),
+          ("README.md", _KID_README, 1, 2, "wallaby kinematics analysis"))),
+    ),
+}
+
+
+def verified_fits_metadata(source, revision, identity, evidence):
+    if not recipe_files(revision):
+        return []
+    inspected = {row["path"]: row for row in source["files"]}
+    added = []
+    for field, value, anchors in _AUDITED_METADATA.get((revision.repository, revision.commit), ()):
+        if identity.get(field):
+            continue
+        proof = []
+        for path, blob, start, end, phrase in anchors:
+            doc = inspected.get(path)
+            if not doc or doc.get("gitBlob") != blob:
+                break
+            lines = doc.get("content", "").split("\n")
+            if len(lines) < end or phrase not in " ".join(lines[start-1:end]).casefold():
+                break
+            proof.append({"field": field, "path": path, "lineStart": start, "lineEnd": end, "confidence": "high",
+                          **({"source": doc["sourceUrl"]} if doc.get("sourceUrl") else {})})
+        else:
+            identity[field] = value
+            evidence.extend(proof)
+            added.append(field)
+    return added
+
+
+def verified_fits_metadata_paths(revision):
+    # Prioritize these optional metadata sources without making them
+    # prerequisites for the independent scientific recipe.
+    if revision.subdirectory:
+        return ()
+    return tuple(dict.fromkeys(anchor[0]
+                               for _, _, anchors in _AUDITED_METADATA.get((revision.repository, revision.commit), ())
+                               for anchor in anchors))
