@@ -264,6 +264,16 @@ class GitHubSourceReader:
             eligible = [item for item in supported if item["size"] <= max_file_bytes]
             audited = set(recipe_files(revision)) if publication else set()
             audited_metadata = set(verified_fits_metadata_paths(revision)) if publication else set()
+            # A pinned source-audit contract already covers the model's
+            # scientific interface. Preserve every required code and doc blob,
+            # then limit extra context only for that exact complete recipe.
+            required = audited | audited_metadata
+            required_sizes = [item["size"] for item in eligible if item["path"] in required]
+            if (audited and 0 < len(required) <= 18 and not tree.get("truncated")
+                    and len(required_sizes) == len(required)
+                    and {item["path"] for item in eligible if item["path"] in required} == required
+                    and sum(required_sizes) <= max_total_bytes):
+                max_files = 18
             eligible.sort(key=lambda item: (item["path"] not in audited, item["path"] not in audited_metadata,
                                              self._priority(item, publication=publication)))
             files, total, omitted = [], 0, len(supported) - len(eligible)
