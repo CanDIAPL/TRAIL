@@ -553,3 +553,80 @@ test('when first fork save is refused the UI retains the public source for retry
   assert.equal(flow.calls.length,2);
   assert(flow.calls.every(call=>call.url===flow.forkPath&&call.options.method==='POST'));
 });
+
+function communityUnpublishFixture(action, refresh) {
+  const doc=fixtureDocument('<html><body></body></html>'), requests=[], statuses=[];
+  const row={id:'fixture_unpublish_01',revision:2,visibility:'private',name:'Community fixture',publication:{revision:2},inputs:[]};
+  const unpublished={...row,revision:3,publication:null};
+  let lists=0;
+  const library=createPipelineLibrary({document:doc,apiPath:'/api',getDocument:()=>({}),onOpen:()=>{},onStatus:text=>statuses.push(text),
+    request:async(url,options)=>{
+      if(url.startsWith('/api/pipelines?')) {
+        lists++;
+        return refresh?.(lists) || {pipelines:[lists===1?row:unpublished]};
+      }
+      assert.equal(url,'/api/pipelines/fixture_unpublish_01/unpublish');
+      requests.push(options);
+      return action(requests.length, unpublished);
+    }});
+  const button=()=>[...doc.querySelectorAll('button')].find(value=>value.textContent==='Unpublish');
+  const message=()=>doc.querySelector('.inline-status')?.textContent;
+  return {library,requests,statuses,button,message,unpublished};
+}
+
+test('Community Unpublish submits once during a pending response',async()=>{
+  let resolve;
+  const pending=new Promise(done=>{resolve=done;});
+  const x=communityUnpublishFixture(()=>pending);
+  await x.library.open();
+  const button=x.button();
+  button.click(); button.click();
+  assert.equal(button.getAttribute('aria-busy'),'true');
+  assert.deepEqual(x.requests,[{method:'POST',body:{expectedRevision:2}}]);
+  resolve({pipeline:x.unpublished});
+  await new Promise(setImmediate);
+  assert.equal(x.button(),undefined);
+  assert.deepEqual(x.statuses,['Removed from the public pipeline list. Existing runs retain their revision.']);
+});
+
+test('Community Unpublish restores retry on a refusal',async()=>{
+  const x=communityUnpublishFixture((count,unpublished)=> {
+    if(count===1) throw Error('Try again');
+    return {pipeline:unpublished};
+  });
+  await x.library.open();
+  const button=x.button();
+  button.click();
+  await new Promise(setImmediate);
+  assert.equal(button.disabled,false);
+  assert.equal(button.hasAttribute('aria-busy'),false);
+  assert.equal(x.message(),'Try again');
+  button.click();
+  await new Promise(setImmediate);
+  assert.equal(x.requests.length,2);
+  assert.equal(x.button(),undefined);
+});
+
+test('Community Unpublish does not accept a malformed saved revision',async()=>{
+  for(const pipeline of [{id:'fixture_unpublish_01',revision:0},{id:'fixture_unpublish_01',revision:2},{id:'fixture_other_row',revision:3}]) {
+    const x=communityUnpublishFixture(()=>({pipeline}));
+    await x.library.open();
+    x.button().click();
+    await new Promise(setImmediate);
+    assert.match(x.message(),/invalid revision/);
+    assert.deepEqual(x.statuses,[]);
+  }
+});
+
+test('Community Unpublish ignores stale completion after the editor resets',async()=>{
+  let resolve;
+  const pending=new Promise(done=>{resolve=done;});
+  const x=communityUnpublishFixture((_count,unpublished)=>({pipeline:unpublished}), count=>count===2?pending:undefined);
+  await x.library.open();
+  x.button().click();
+  await new Promise(setImmediate);
+  x.library.reset();
+  resolve({pipelines:[x.unpublished]});
+  await new Promise(setImmediate);
+  assert.deepEqual(x.statuses,[]);
+});

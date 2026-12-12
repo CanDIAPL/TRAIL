@@ -59,7 +59,29 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
           catch (error) {if (started === epoch) status.textContent = error.message;} finally {open.disabled = false;}
         }); actions.append(open);
         if (collection === "mine") {
-          if (item.publication) {const unpublish = btn("Unpublish", "globe", "ghost"); unpublish.addEventListener("click", async () => {const started = epoch; try {const result = record(await request(`${apiPath}/pipelines/${item.id}/unpublish`, {method: "POST", body: {expectedRevision: item.revision}})); if (started !== epoch) return; if (active?.id === item.id) active = {...result, openedPublic: false}; await refresh(); onStatus("Removed from the public pipeline list. Existing runs retain their revision.");} catch (error) {if (started === epoch) status.textContent = error.message;}}); actions.append(unpublish);}
+          if (item.publication) {
+            const unpublish = btn("Unpublish", "globe", "ghost");
+            unpublish.addEventListener("click", async () => {
+              if (unpublish.disabled) return;
+              const started = epoch;
+              unpublish.disabled = true;
+              unpublish.setAttribute("aria-busy", "true");
+              try {
+                const result = validRecord(record(await request(`${apiPath}/pipelines/${item.id}/unpublish`, {method: "POST", body: {expectedRevision: item.revision}})));
+                if (started !== epoch) return;
+                if (result.id !== item.id || result.revision !== item.revision + 1) throw new Error("The pipeline service returned an invalid revision.");
+                if (active?.id === item.id) active = {...result, openedPublic: false};
+                await refresh();
+                if (started === epoch) onStatus("Removed from the public pipeline list. Existing runs retain their revision.");
+              } catch (error) {
+                if (started === epoch) status.textContent = error.message;
+              } finally {
+                unpublish.disabled = false;
+                unpublish.removeAttribute("aria-busy");
+              }
+            });
+            actions.append(unpublish);
+          }
           const remove = btn("", "trash", "icon-button ghost"); remove.setAttribute("aria-label", `Delete private pipeline ${item.name}`); remove.addEventListener("click", () => {
           if (remove.dataset.confirmed !== "yes") {remove.dataset.confirmed = "yes"; remove.replaceChildren(icon("trash", doc), el("span", "", "Confirm delete")); return;}
           const started = epoch; request(`${apiPath}/pipelines/${item.id}`, {method: "DELETE", body: {expectedRevision: item.revision}}).then(() => {if (started !== epoch) return; if (active?.id === item.id) active = null; refresh();}).catch(error => {if (started === epoch) status.textContent = error.message;});
