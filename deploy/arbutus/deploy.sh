@@ -74,3 +74,19 @@ ln -sfn "$release" "$root/current.pending"
 mv -Tf "$root/current.pending" "$root/current"
 printf 'Activated staging TRAIL source %s as %s\n' "$sha" "$id"
 cat "$release/health.json"
+
+# Separate post-activation custody: the cleanup must take the same lock itself.
+flock -u 9
+exec 9>&-
+previous_sha="${previous##*/}"
+if [[ -n "$previous" && ( "$previous" != "$root/releases/$previous_sha" || ! "$previous_sha" =~ ^[0-9a-f]{40}$ ) ]]; then
+  echo 'TRAIL release-image cleanup held: unexpected previous release path.' >&2
+elif ! systemd-run --wait --pipe --collect --unit="candiapl-trail-release-gc-$sha-$$" \
+    --property=Type=exec --property=RuntimeMaxSec=240s --property=TimeoutStopSec=5s \
+    --property=NoNewPrivileges=yes --property=ProtectSystem=strict \
+    --property=StateDirectory=candiapl-trail-tagged-gc --property=StateDirectoryMode=0700 \
+    --property=RestrictAddressFamilies=AF_UNIX \
+    /usr/bin/python3 -I -B "$release/deploy/arbutus/cache-gc/trail_release_image_cleanup.py" \
+    --current "$sha" --previous "$previous_sha"; then
+  echo 'TRAIL release-image cleanup held or interrupted; the verified deployment remains active.' >&2
+fi

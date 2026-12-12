@@ -1,0 +1,126 @@
+import pathlib
+import importlib.util
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import trail_release_image_cleanup as cleanup
+
+HERE = pathlib.Path(__file__).parent
+spec = importlib.util.spec_from_file_location("preview", HERE / "trail-tagged-gc-preview.py")
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+
+def tag(n):
+    return g.TAG + f"{n:040x}"
+
+def image(n):
+    return "sha256:" + f"{n:064x}"
+
+def state():
+    return dict(current=tag(13), active=image(13), keep={image(n) for n in range(10, 14)},
+                refs={image(13)}, free=g.FLOOR + 1024,
+                records={tag(n): dict(id=image(n), only_tag=True, when=n, age=50000) for n in range(1, 14)})
+
+class Retention(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.path = pathlib.Path(self.scratch.name)
+        self.calls = []
+
+    def run_case(self, scan, *, current=tag(13), previous="", fail=None, time=lambda: 200, lock=lambda: True):
+        def docker(*cmd):
+            assert cmd[:2] in (("image", "rm"), ("image", "ls")), cmd
+            self.calls.append(cmd)
+            if fail == "unknown":
+                raise TimeoutError()
+            if cmd[:2] == ("image", "rm"):
+                assert cmd[2] == "--no-prune" and len(cmd) == 4
+                scan["records"].pop(cmd[3])
+            if fail == "present" and cmd[:2] == ("image", "ls"):
+                return "not-absent"
+            return ""
+        with cleanup.Interlock(self.path) as gate:
+            return cleanup.run_cleanup(g, lambda: scan, docker, lock, time, gate, current, previous)
+
+    def test_regular_deployment_above_floor_uses_only_exact_images(self):
+        self.assertEqual(self.run_case(state())["removed"], [tag(n) for n in range(1,5)])
+        self.assertEqual(len(self.calls), 8)
+        self.assertFalse((self.path / "pending.json").exists())
+
+    def test_immediate_previous_protected_even_outside_latest_three(self):
+        self.assertEqual(self.run_case(state(), previous=tag(1))["removed"], [tag(n) for n in range(2,6)])
+
+    def test_unverified_previous_stops_before_operation(self):
+        with self.assertRaisesRegex(cleanup.Hold, "Immediate previous"):
+            self.run_case(state(), previous=tag(99))
+        self.assertFalse(self.calls)
+
+    def test_initial_same_release_pointer_drift_stops(self):
+        with self.assertRaisesRegex(cleanup.Hold, "Current release"):
+            self.run_case(state(), current=tag(11))
+        self.assertFalse(self.calls)
+
+    def test_floor_does_not_override_critical_pressure(self):
+        s = state(); s["free"] = g.CRITICAL - 1
+        self.assertEqual(self.run_case(s)["state"], "critical-hold")
+        self.assertFalse(self.calls)
+
+    def test_never_act_on_referenced_alias_or_fresh_image(self):
+        s = state()
+        s["refs"].add(image(1))
+        s["records"][tag(2)]["only_tag"] = False
+        s["records"][tag(3)]["age"] = g.MIN_AGE - 1
+        self.assertEqual(self.run_case(s)["removed"], [tag(n) for n in range(4,8)])
+
+    def test_late_budget_holds_without_docker_or_state_entry(self):
+        self.assertEqual(self.run_case(state(), time=lambda: g.POST_RESERVE - 1)["state"], "budget-hold")
+        self.assertFalse(self.calls)
+        self.assertFalse((self.path / "pending.json").exists())
+
+    def test_lock_loss_stops_before_receipt(self):
+        steps = iter([True, True, False])
+        with self.assertRaisesRegex(cleanup.Hold, "lock changed"):
+            self.run_case(state(), lock=lambda: next(steps))
+        self.assertFalse(self.calls)
+        self.assertFalse((self.path / "pending.json").exists())
+
+    def test_ambiguous_command_blocks_future_deployment_cleanup(self):
+        with self.assertRaises(TimeoutError):
+            self.run_case(state(), fail="unknown")
+        self.assertTrue((self.path / "pending.json").exists())
+        with self.assertRaisesRegex(cleanup.Hold, "previous attempt"):
+            self.run_case(state())
+        self.assertEqual(len(self.calls), 1)
+
+    def test_unconfirmed_absence_never_clears_interlock(self):
+        with self.assertRaisesRegex(cleanup.Hold, "Exact absence"):
+            self.run_case(state(), fail="present")
+        self.assertTrue((self.path / "pending.json").exists())
+        self.assertEqual(len(self.calls), 2)
+
+class Deadline(unittest.TestCase):
+    def test_longer_budget_is_confined_to_exact_single_tag_operation(self):
+        with patch.object(cleanup.subprocess, "run") as process:
+            process.return_value.returncode = 0
+            process.return_value.stdout = ""
+            invoke = cleanup.release_docker(g, lambda: 200)
+            invoke("image", "rm", "--no-prune", tag(1))
+            self.assertEqual(process.call_args.kwargs["timeout"], cleanup.REMOVE_SECONDS)
+            invoke("image", "inspect", tag(1))
+            self.assertEqual(process.call_args.kwargs["timeout"], g.COMMAND_CAP)
+            with self.assertRaises(cleanup.Hold):
+                invoke("image", "rm", "--force", tag(1))
+            with self.assertRaises(cleanup.Hold):
+                invoke("image", "rm", "--no-prune", "other:latest")
+            self.assertEqual(process.call_count, 2)
+    def test_longer_removal_must_still_leave_the_post_checks_reserve(self):
+        with patch.object(cleanup.subprocess, "run") as process:
+            invoke = cleanup.release_docker(g, lambda: cleanup.reserved_seconds(g)-1)
+            with self.assertRaises(cleanup.Hold):
+                invoke("image", "rm", "--no-prune", tag(1))
+            process.assert_not_called()
+
+if __name__ == "__main__":
+    unittest.main()
