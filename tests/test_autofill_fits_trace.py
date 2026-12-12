@@ -1,4 +1,5 @@
 from pathlib import Path
+import unittest
 
 from trail.autofill import fits_source_anchors
 from trail.autofill_publication import PUBLICATION_PROMPT_VERSION
@@ -205,26 +206,27 @@ def test_known_fits_contracts_do_not_depend_on_model_output_or_cache(tmp_path):
 
     asyncio.run(verify())
 
-def test_pinned_3kidnas_output_lists_written_fits_cards_without_inventing_units():
-    from trail.autofill_fits_profiles import _kidnas
-    from trail.scientific_contracts import check_file_schema
+class AuditedFitsHeaderTests(unittest.TestCase):
+    def test_pinned_3kidnas_output_lists_written_fits_cards_without_inventing_units(self):
+        from trail.autofill_fits_profiles import _kidnas
+        from trail.scientific_contracts import check_file_schema
 
-    _, outputs, evidence, _ = _kidnas()
-    for port in outputs:
-        schema = check_file_schema(port["fileSchema"])
-        hdu = schema["hdus"][0]
-        assert hdu["data"] == {"dtype": "float32", "shape": [None, None, None]}
-        header = hdu["header"]
-        properties = header["properties"]
-        assert properties["BITPIX"]["const"] == -32 and properties["NAXIS"]["const"] == 3
-        assert properties["RADESYS"]["const"] == "FK5"
-        assert properties["ORIGIN"]["const"] == "SingleGalaxyFitter"
-        assert properties["BPA"]["units"] == "deg"
-        assert {"CTYPE1", "CUNIT3", "BMAJ", "BMIN", "BUNIT", "EPOCH", "RADESYS"} <= set(header["required"])
-        assert not {"RESTFRQ", "RestFreq", "SPECSYS"} & set(properties)
-        assert "const" not in properties["BUNIT"] and "units" not in hdu["data"]
-        assert any(row["name"] == port["name"] and row["path"].endswith("DataCubeOutputs.f") and row["lineEnd"] == 224
-                   for row in evidence)
+        _, outputs, evidence, _ = _kidnas()
+        for port in outputs:
+            schema = check_file_schema(port["fileSchema"])
+            hdu = schema["hdus"][0]
+            assert hdu["data"] == {"dtype": "float32", "shape": [None, None, None]}
+            header = hdu["header"]
+            properties = header["properties"]
+            assert properties["BITPIX"]["const"] == -32 and properties["NAXIS"]["const"] == 3
+            assert properties["RADESYS"]["const"] == "FK5"
+            assert properties["ORIGIN"]["const"] == "SingleGalaxyFitter"
+            assert properties["BPA"]["units"] == "deg"
+            assert {"CTYPE1", "CUNIT3", "BMAJ", "BMIN", "BUNIT", "EPOCH", "RADESYS"} <= set(header["required"])
+            assert not {"RESTFRQ", "RestFreq", "SPECSYS"} & set(properties)
+            assert "const" not in properties["BUNIT"] and "units" not in hdu["data"]
+            assert any(row["name"] == port["name"] and row["path"].endswith("DataCubeOutputs.f") and row["lineEnd"] == 224
+                       for row in evidence)
 
 
 def test_verified_fits_metadata_retries_known_failures_without_replaying_or_reinferring(tmp_path):
