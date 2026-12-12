@@ -109,8 +109,10 @@ def run_cleanup(g, scan, cli, valid_lock, seconds_left, interlock, current, prev
                        if g.eligible(original, tag) and original["records"][tag]["id"] not in baseline[2]),
                       key=lambda tag: (original["records"][tag]["when"], tag))[:g.MAX_TAGS]
     removed = []
+    verified_after_uncertain_exit = []
     def result(state):
-        return {"state": state, "plannedCount": len(selected), "removed": removed}
+        return {"state": state, "plannedCount": len(selected), "removed": removed,
+                "verifiedAfterUncertainExit": verified_after_uncertain_exit}
     for tag in selected:
         require(valid_lock(), "Deployment lock custody lost")
         if seconds_left() < reserved_seconds(g):
@@ -129,7 +131,15 @@ def run_cleanup(g, scan, cli, valid_lock, seconds_left, interlock, current, prev
         require(valid_lock() and seconds_left() >= reserved_seconds(g),
                 "Budget or lock changed after attempt receipt; no automatic replay")
         # 'image rm --no-prune <exact tag>' never prunes build cache, parent images, volumes or containers.
-        cli("image", "rm", "--no-prune", tag)
+        incomplete = False
+        try:
+            cli("image", "rm", "--no-prune", tag)
+        except (Hold, subprocess.TimeoutExpired):
+            # This command is never retried. If its effect is visible, a
+            # read-only exact verification can still resolve the receipt.
+            incomplete = True
+            require(valid_lock() and seconds_left() >= (g.SNAPSHOT_COMMANDS + 1) * g.COMMAND_CAP + 5,
+                    "Exact outcome not confirmed; pending receipt retained")
         require(not cli("image", "ls", "--filter", "reference=" + tag, "--format", "{{.Repository}}:{{.Tag}}"),
                 "Exact absence not confirmed")
         require(valid_lock(), "Deployment lock changed after tag operation")
@@ -137,6 +147,8 @@ def run_cleanup(g, scan, cli, valid_lock, seconds_left, interlock, current, prev
         require(protection(after) == baseline and tag not in after["records"], "Post-operation evidence disagrees")
         interlock.finish(receipt, postconditions_verified=True)
         removed.append(tag)
+        if incomplete:
+            verified_after_uncertain_exit.append(tag)
     return result("complete")
 
 def main():

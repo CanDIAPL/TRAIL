@@ -1,4 +1,5 @@
 import pathlib
+import subprocess
 import importlib.util
 import tempfile
 import unittest
@@ -34,10 +35,14 @@ class Retention(unittest.TestCase):
             assert cmd[:2] in (("image", "rm"), ("image", "ls")), cmd
             self.calls.append(cmd)
             if fail == "unknown":
-                raise TimeoutError()
+                if cmd[:2] == ("image", "rm"):
+                    raise subprocess.TimeoutExpired(cmd, 45)
+                return "not-absent"
             if cmd[:2] == ("image", "rm"):
                 assert cmd[2] == "--no-prune" and len(cmd) == 4
                 scan["records"].pop(cmd[3])
+            if fail == "timeout-after-removal" and cmd[:2] == ("image", "rm"):
+                raise subprocess.TimeoutExpired(cmd, 45)
             if fail == "present" and cmd[:2] == ("image", "ls"):
                 return "not-absent"
             return ""
@@ -87,12 +92,21 @@ class Retention(unittest.TestCase):
         self.assertFalse((self.path / "pending.json").exists())
 
     def test_ambiguous_command_blocks_future_deployment_cleanup(self):
-        with self.assertRaises(TimeoutError):
+        with self.assertRaisesRegex(cleanup.Hold, "Exact absence"):
             self.run_case(state(), fail="unknown")
         self.assertTrue((self.path / "pending.json").exists())
         with self.assertRaisesRegex(cleanup.Hold, "previous attempt"):
             self.run_case(state())
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len([c for c in self.calls if c[:2] == ("image", "rm")]), 1)
+
+    def test_timed_out_command_is_not_replayed_when_effect_is_independently_verified(self):
+        s = state()
+        expected = [tag(n) for n in range(1, 5)]
+        result = self.run_case(s, fail="timeout-after-removal")
+        self.assertEqual(result["removed"], expected)
+        self.assertEqual(result["verifiedAfterUncertainExit"], expected)
+        self.assertEqual([c[3] for c in self.calls if c[:2] == ("image", "rm")], expected)
+        self.assertFalse((self.path / "pending.json").exists())
 
     def test_unconfirmed_absence_never_clears_interlock(self):
         with self.assertRaisesRegex(cleanup.Hold, "Exact absence"):
