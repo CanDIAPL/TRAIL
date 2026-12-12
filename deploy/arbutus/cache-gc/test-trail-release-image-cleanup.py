@@ -1,4 +1,8 @@
 import pathlib
+import io
+import re
+import stat
+import tarfile
 import subprocess
 import importlib.util
 import tempfile
@@ -135,6 +139,32 @@ class Deadline(unittest.TestCase):
             with self.assertRaises(cleanup.Hold):
                 invoke("image", "rm", "--no-prune", tag(1))
             process.assert_not_called()
+
+class SourceExtraction(unittest.TestCase):
+    def test_root_extraction_disallows_archive_group_write(self):
+        deploy = HERE.parent / "deploy.sh"
+        match = re.search(r"^extract_release_source\(\) \(\n.*?^\)$", deploy.read_text(), re.M | re.S)
+        self.assertIsNotNone(match, "Use the production extraction block")
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            archive, dest = root / "source.tar", root / "release"
+            dest.mkdir()
+            with tarfile.open(archive, "w") as stream:
+                folder = tarfile.TarInfo("cache-gc")
+                folder.type = tarfile.DIRTYPE; folder.mode = 0o775
+                stream.addfile(folder)
+                for name, mode in (("helper.py", 0o664), ("preview.py", 0o775)):
+                    data = b"unchanged source\n"
+                    entry = tarfile.TarInfo("cache-gc/" + name)
+                    entry.mode = mode; entry.size = len(data)
+                    stream.addfile(entry, io.BytesIO(data))
+            command = match.group() + '\nextract_release_source "$1" "$2"'
+            subprocess.run(["bash", "-euc", command, "archive-test", str(archive), str(dest)], check=True)
+            self.assertEqual(stat.S_IMODE((dest / "cache-gc").stat().st_mode), 0o755)
+            for name, mode in (("helper.py", 0o644), ("preview.py", 0o755)):
+                path = dest / "cache-gc" / name
+                self.assertEqual(path.read_bytes(), b"unchanged source\n")
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
 
 if __name__ == "__main__":
     unittest.main()

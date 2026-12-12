@@ -14,8 +14,13 @@ image="local/candiapl-trail:sha-$sha"
 install -d -m 0755 "$root/releases" "$release"
 install -d -m 0700 -o 65532 -g 65532 "$root/state"
 test -s "$root/secrets/trail.env"
+extract_release_source() (
+  # GNU tar run by root would otherwise restore the archive's group-write bits.
+  umask 022
+  tar -xf "$1" --directory "$2" --no-same-owner --no-same-permissions
+)
 if [ ! -f "$release/.source-complete" ]; then
-  tar -xf "$archive" --directory "$release" --no-same-owner
+  extract_release_source "$archive" "$release"
   test -f "$release/Dockerfile"
   test -f "$release/deploy/arbutus/compose.yaml"
   printf '%s\n' "$sha" > "$release/.source-complete"
