@@ -540,6 +540,48 @@ class PipelineLibraryApiTests(unittest.TestCase):
         self.assertEqual(exact.json()["pipeline"]["revision"], 2)
         self.assertEqual(self.client.get(f"/api/pipelines/public/{record['id']}/revisions/2").status_code, 401)
 
+    def test_http_community_publish_and_unpublish_updates_discovery(self):
+        from trail.pipeline_library import _validate_public
+
+        # Exercise real catalog validation while confining every write to the
+        # test app's temporary store. The viewer has a distinct test identity.
+        self.app.state.pipelines.validate_public = _validate_public
+        viewer = {**self.headers, "x-candiapl-subject": "community-test-viewer"}
+        listing = "/api/pipelines?collection=community"
+        created = self.client.post("/api/pipelines", headers=self.headers, json=payload())
+        self.assertEqual(created.status_code, 201, created.text)
+        record = created.json()["pipeline"]
+        base = "/api/pipelines/" + record["id"]
+        self.assertEqual((record["visibility"], record["revision"]), ("private", 1))
+        self.assertEqual(self.client.get(listing, headers=viewer).json()["pipelines"], [])
+
+        published = self.client.post(base + "/publish", headers=self.headers,
+                                     json={"expectedRevision": 1, "collection": "community"})
+        self.assertEqual(published.status_code, 201, published.text)
+        public = published.json()["pipeline"]
+        self.assertEqual((public["visibility"], public["revision"]), ("public", 2))
+        visible = self.client.get(listing, headers=viewer).json()["pipelines"]
+        self.assertEqual([(row["id"], row["revision"]) for row in visible], [(record["id"], 2)])
+        version = f"/api/pipelines/public/{record['id']}/revisions/2"
+        before = self.client.get(version, headers=viewer)
+        self.assertEqual(before.status_code, 200, before.text)
+        self.assertEqual(before.json()["pipeline"]["contentHash"], public["contentHash"])
+        self.assertNotIn("owned-opaque-source", before.text)
+        self.assertNotIn("owned-opaque-test", before.text)
+
+        hidden = self.client.post(base + "/unpublish", headers=self.headers,
+                                  json={"expectedRevision": 2})
+        self.assertEqual(hidden.status_code, 200, hidden.text)
+        self.assertEqual((hidden.json()["pipeline"]["visibility"], hidden.json()["pipeline"]["revision"]),
+                         ("private", 3))
+        self.assertEqual(self.client.get(listing, headers=viewer).json()["pipelines"], [])
+        after = self.client.get(version, headers=viewer)
+        self.assertEqual(after.status_code, 200, after.text)
+        self.assertEqual(after.json()["pipeline"]["contentHash"], public["contentHash"])
+        private = self.client.get(base, headers=self.headers)
+        self.assertEqual(private.status_code, 200, private.text)
+        self.assertEqual(private.json()["pipeline"]["revision"], 3)
+
     def test_http_fork_saves_the_edited_draft_privately_in_one_revision(self):
         source = self.client.post("/api/pipelines", headers=self.headers, json=payload()).json()["pipeline"]
         public = self.client.post("/api/pipelines/" + source["id"] + "/publish", headers=self.headers,
