@@ -1,0 +1,17 @@
+[Unit]
+Description=Preview unused TRAIL staging release tags (read-only)
+After=docker.service
+ConditionHost=trail-staging
+ConditionPathIsSymbolicLink=/opt/trail-staging/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /usr/local/libexec/candiapl-trail-tagged-gc-preview.py
+TimeoutStartSec=35s
+TimeoutStopSec=5s
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
