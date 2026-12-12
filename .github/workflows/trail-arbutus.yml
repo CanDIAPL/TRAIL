@@ -78,7 +78,7 @@ jobs:
           node-version: '22'
       - name: Test read-only staging cleanup preview
         shell: bash
-        run: python -B -m unittest discover -s deploy/arbutus/cache-gc -p 'test-*.py' -v
+        run: python -B deploy/arbutus/cache-gc/test-trail-tagged-gc-preview.py -v
       - name: Check synchronized versions and commit hooks
         run: |
           set -euo pipefail
