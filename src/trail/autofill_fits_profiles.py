@@ -105,7 +105,7 @@ def _astronomy():
 
 def _asymmetry():
     inputs = [
-        _file("cube", "Science FITS cube, primary image, with two spatial axes and a spectral axis. Reader uses NAXIS1–3 and their CDELT, CRPIX, CRVAL and CTYPE values, plus beam and flux-unit metadata. CUNIT falls back only when no unit cards are found, and RESTFRQ is read on the FREQ path. No fixed on-disk dtype."),
+        _file("cube", "Science FITS cube, primary image, with two spatial axes and a spectral axis. Reader uses NAXIS1–3 and their CDELT, CRPIX, CRVAL and CTYPE values, plus BMAJ, BMIN, BPA, BUNIT, and EPOCH metadata. CUNIT falls back only when no unit cards are found, and RESTFRQ is read on the FREQ path. No fixed on-disk dtype."),
         _file("mask", "FITS mask on the same voxel grid as cube, read by the same cube reader. The normal mask multiplies voxels: zero removes and one retains. A separate flux-derived mode uses a supplied fraction strictly between zero and one."),
     ]
     outputs = [_file("asymmetry_report", "Plain-text measurements for the selected Asymmetry3D entrypoint, not a written FITS cube.", image=False)]
@@ -117,12 +117,39 @@ def _asymmetry():
 
 def _kidnas():
     inputs = [
-        _file("cube", "Observed FITS velocity cube, primary image with two spatial axes and a spectral axis. The selected reader reads axis dimensions, axis type, reference value/pixel and spacing, and checks or reads units and beam metadata. RESTFRQ is read on the frequency path. The reader's working precision does not require a fixed input storage dtype."),
+        _file("cube", "Observed FITS velocity cube, primary image with two spatial axes and a spectral axis. The selected reader reads axis dimensions, axis type, reference value/pixel and spacing, and checks or reads CUNIT1–3, BMAJ, BMIN, BPA, BUNIT, and EPOCH metadata. RESTFRQ is read on the frequency path. The reader's working precision does not require a fixed input storage dtype."),
         _file("mask", "Primary-HDU FITS mask on the same voxel grid as the observed cube. In the fitter's voxel multiplication, zero removes and one retains. The mask file is a separate input reference, not a required extension of the science file."),
     ]
+    # WriteFITSHeader is shared by both successful cube output paths. Only
+    # encode cards the pinned writer really writes (its RESTFRQ/SPECSYS calls
+    # are comments), and leave data and coordinate units source-dependent.
+    cards = {
+        "BITPIX": {"type": "integer", "const": -32, "units": "1"},
+        "NAXIS": {"type": "integer", "const": 3, "units": "1"},
+        "BUNIT": {"type": "string", "description": "Flux-unit string carried by this output cube."},
+        "BTYPE": {"type": "string"},
+        "EPOCH": {"type": "number"},
+        "BMAJ": {"type": "number"},
+        "BMIN": {"type": "number"},
+        "BPA": {"type": "number", "units": "deg"},
+        "DATE": {"type": "string"},
+        "ORIGIN": {"type": "string", "const": "SingleGalaxyFitter"},
+        "OBJECT": {"type": "string"},
+        "RADESYS": {"type": "string", "const": "FK5"},
+    }
+    for axis in range(1, 4):
+        cards.update({
+            f"NAXIS{axis}": {"type": "integer", "minimum": 1, "units": "1"},
+            f"CTYPE{axis}": {"type": "string"},
+            f"CUNIT{axis}": {"type": "string"},
+            f"CRPIX{axis}": {"type": "number", "units": "1"},
+            f"CRVAL{axis}": {"type": "number", "description": f"Units follow CUNIT{axis}."},
+            f"CDELT{axis}": {"type": "number", "description": f"Units follow CUNIT{axis}."},
+        })
     primary = {"schemaVersion": 1, "format": "fits", "hdus": [
         {"selector": {"index": 0}, "kind": "image", "required": True,
-         "data": {"dtype": "float32", "shape": [None, None, None]}}]}
+         "data": {"dtype": "float32", "shape": [None, None, None]},
+         "header": _obj(cards, list(cards))}]}
     outputs = [
         _file("model_cube", "For the fitted-model output path, a Float32, three-axis FITS primary image of the PSF-convolved model. The writer populates axis and flux metadata from the model data; not a fixed global unit.", schema=copy.deepcopy(primary)),
         _file("residual_cube", "For the fitted-residual output path, a Float32, three-axis FITS primary image of the observed cube minus the fitted model after the code's flux scaling.", schema=copy.deepcopy(primary)),
@@ -132,8 +159,8 @@ def _kidnas():
         p["cardinality"] = "optional"
     ev = [_cite("input", "cube", K_PARAMS, 1, 6), _cite("input", "cube", K_READ, 174, 251),
           _cite("input", "mask", K_PARAMS, 3, 6), _cite("input", "mask", K_MASK, 14, 34),
-          _cite("output", "model_cube", K_FIT, 45, 55), _cite("output", "model_cube", K_OUT, 112, 180),
-          _cite("output", "residual_cube", K_FIT, 203, 232), _cite("output", "residual_cube", K_OUT, 112, 180)]
+          _cite("output", "model_cube", K_FIT, 45, 55), _cite("output", "model_cube", K_OUT, 112, 224),
+          _cite("output", "residual_cube", K_FIT, 203, 232), _cite("output", "residual_cube", K_OUT, 112, 224)]
     return inputs, outputs, ev, "documented-artifacts"
 
 
