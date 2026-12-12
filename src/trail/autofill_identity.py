@@ -7,6 +7,8 @@ _LONG_NAME = re.compile(
     r"^\s*(?:The\s+)?(?P<long>[A-Z0-9][A-Za-z0-9 -]{7,158}?)"
     r"\s*\((?P<short>[A-Z0-9][A-Z0-9-]{2,31})(?=[,;)]|\s)"
 )
+_TITLE_ONLY = re.compile(r"^\s*(?:#{1,6}\s+)?(?P<long>[A-Z0-9][A-Za-z0-9 -]{7,158})\s*$")
+_AKA_ONLY = re.compile(r"^\s*(?:aka|a\.k\.a\.)\s+(?P<short>[A-Z0-9][A-Z0-9-]{2,31})\s*\.?\s*$")
 
 def identity_document(path):
     doc = PurePosixPath(path)
@@ -37,21 +39,30 @@ def refine_full_name(publication, evidence, files):
     for doc in identity_files(files):
         if not identity_document(doc["path"]):
             continue
-        for number, line in enumerate(doc["content"].split("\n"), 1):
+        lines = doc["content"].split("\n")
+        for number, line in enumerate(lines, 1):
             match = _LONG_NAME.match(line)
-            if not match:
-                continue
-            long, short = match["long"].strip(), _name_key(match["short"])
+            end = number
+            if match:
+                long, written_short = match["long"].strip(), match["short"]
+            else:
+                title = _TITLE_ONLY.fullmatch(line)
+                alias = _AKA_ONLY.fullmatch(lines[number]) if title and number < len(lines) else None
+                if not title or not alias:
+                    continue
+                long, written_short = title["long"].strip(), alias["short"]
+                end += 1
+            short = _name_key(written_short)
             signature = re.sub(r"[^A-Z0-9]", "", long)
             # "3D" can contribute only its leading digit to the written acronym.
             signatures = {signature, re.sub(r"^(\d+)D", r"\1", signature)}
             if short not in labels or short not in signatures or len(long.split()) < 3:
                 continue
             cite = {"field": "fullName", "path": doc["path"], "lineStart": number,
-                    "lineEnd": number, "confidence": "high"}
+                    "lineEnd": end, "confidence": "high"}
             if doc.get("sourceUrl"):
                 cite["source"] = doc["sourceUrl"]
-            candidates.setdefault((long.casefold(), short), (long, match["short"], cite))
+            candidates.setdefault((long.casefold(), short), (long, written_short, cite))
     if len(candidates) == 1:
         long, short, cite = next(iter(candidates.values()))
         retained = [row for row in evidence if row.get("field") != "fullName"]

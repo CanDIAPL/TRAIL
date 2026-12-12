@@ -45,3 +45,30 @@ def test_identity_file_budget_and_distinct_model_name():
     refine_full_name(suggestion, evidence, docs)
     assert suggestion["fullName"] == "Photometry Observation Tool"
     assert evidence[0]["path"] == "docs/about.md"
+
+
+def test_3dacs_prefers_explicit_adjacent_readme_alias_with_two_line_evidence():
+    docs = [{"path": "README.md", "content": "3D Asymmetries in data CubeS\naka 3DACS\n\nversion: 1.0"}]
+    suggestion = {"name": "3DACS", "shortName": "3DACS", "fullName": "3DACS"}
+    citations = [{"field": "fullName", "path": "README.md", "lineStart": 2, "lineEnd": 2}]
+    refine_full_name(suggestion, citations, docs)
+    assert suggestion == {"name": "3DACS", "shortName": "3DACS",
+                          "fullName": "3D Asymmetries in data CubeS"}
+    assert citations == [{"field": "fullName", "path": "README.md", "lineStart": 1,
+                          "lineEnd": 2, "confidence": "high"}]
+
+
+def test_adjacent_title_requires_matching_signature_and_no_conflicting_expansion():
+    variants = [
+        [{"path": "README.md", "content": "3D Asymmetries in data CubeS\n\naka 3DACS"}],
+        [{"path": "README.md", "content": "3D Astronomical modelling software\naka 3DACS"}],
+        [{"path": "README.md", "content": "3D Asymmetries in data CubeS\naka OTHER"}],
+        [{"path": "README.md", "content": "3D Asymmetries in data CubeS\naka 3DACS"},
+         {"path": "docs/about.md", "content": "3D Advanced CubeS\naka 3DACS"}],
+    ]
+    for docs in variants:
+        suggestion = {"name": "3DACS", "fullName": "3DACS"}
+        citations = [{"field": "fullName"}]
+        refine_full_name(suggestion, citations, docs)
+        assert suggestion == {"name": "3DACS"}
+        assert not citations
