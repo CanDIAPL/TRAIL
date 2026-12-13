@@ -444,3 +444,28 @@ test('generic array item schema is not wired as a real output index', async () =
   } finally {runtime.restore();}
 });
 
+
+
+test('partially wired inputs keep compatible editable wires and block Run only for provably missing fields', () => {
+  const {schema, cases} = fixture('trail-destination-assembly.json');
+  for (const entry of cases) {
+    const producer = {id: 'producer', adapter: 'test.producer.v1', inputs: [], outputs: [
+      {name: 'count', type: 'integer'}, {name: 'rows', type: 'array', nestedSchema: schema.properties.rows},
+      {name: 'record', type: 'object', nestedSchema: schema},
+    ]};
+    const settings = {name: 'settings', type: 'object', nestedSchema: schema};
+    if (Object.hasOwn(entry, 'defaultValue')) settings.defaultValue = entry.defaultValue;
+    const consumer = {id: 'consumer', adapter: 'test.consumer.v1', inputs: [settings], outputs: [{name: 'summary', type: 'object'}]};
+    let graph = {...emptyGraph(), tasks: [producer, consumer]};
+    for (const path of entry.paths) {
+      const output = path.length > 1 || path[0] === 'gain' ? 'count' : path.length ? 'rows' : 'record';
+      graph = connect(graph, {task: 'producer', output}, {task: 'consumer', input: 'settings', path});
+    }
+    const result = localValidation(graph, []);
+    assert.equal(result.valid, true, entry.name);
+    assert.ok(result.connections.every(edge => edge.compatible), entry.name);
+    assert.equal(result.runnable, !entry.issue, entry.name);
+    assert.deepEqual(result.errors.map(item => [item.code, item.path]), entry.issue ? [entry.issue] : [], entry.name);
+    assert.deepEqual(importDraft(graphRequest(graph)).graph.connections, graph.connections, entry.name);
+  }
+});

@@ -92,6 +92,37 @@ function rootSchema(port) {
   if (port.units && ["array", "number", "integer"].includes(port.type) && !item.units && !item["x-trail"]?.units) item.units = port.units;
   return port.cardinality === "many" ? {type: "array", items: item} : item;
 }
+function missingAssemblyPath(schema, paths, base, path = []) {
+  if (paths.some(tail => !tail.length)) return null;
+  const type = schemaType(schema)?.type, grouped = new Map();
+  for (const [first, ...tail] of paths) {
+    if (!grouped.has(first)) grouped.set(first, []);
+    grouped.get(first).push(tail);
+  }
+  if (type === "object") {
+    const defaults = schemaObject(base) ? base : {};
+    const properties = schemaObject(schema.properties) ? schema.properties : {};
+    for (const key of Array.isArray(schema.required) ? schema.required : []) {
+      if (!own(defaults, key) && !grouped.has(key)) return ["missing_required_field", [...path, key]];
+    }
+    for (const [key, children] of grouped) {
+      if (typeof key !== "string" || !own(properties, key)) continue;
+      const issue = missingAssemblyPath(properties[key], children, own(defaults, key) ? defaults[key] : undefined, [...path, key]);
+      if (issue) return issue;
+    }
+  } else if (type === "array") {
+    const defaults = Array.isArray(base) ? base : [], prefix = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
+    let length = defaults.length;
+    for (const index of [...grouped.keys()].filter(Number.isSafeInteger).sort((a, b) => a - b)) {
+      if (index > length) return ["missing_array_index", [...path, length]];
+      length = Math.max(length, index + 1);
+      const issue = missingAssemblyPath(index < prefix.length ? prefix[index] : schema.items, grouped.get(index), defaults[index], [...path, index]);
+      if (issue) return issue;
+    }
+  }
+  return null;
+}
+
 function selectedSchema(port, path) {
   let schema = rootSchema(port);
   for (const token of path) {
@@ -343,7 +374,7 @@ export function localValidation(graph, baseTypes = []) {
     if (reaches(edge.to.task, edge.from.task)) result.errors.push(problem("cycle", "Connection makes a loop"));
     return {...result, index, compatible: !result.errors.length, status: result.errors.some(error => error.code !== "numeric_mismatch_ack_required") ? "incompatible" : result.status};
   });
-  const external = new Set(graph.externalInputs.map(item => portKey(item.task, item.input)));
+  const external = new Set(graph.externalInputs.map(item => portKey(item.task, item.input))), assemblyErrors = [];
   for (const task of graph.tasks) {
     if (!validIdentifier(task.id)) errors.push(problem("task_id", "Choose a valid tool name.", {task: task.id}));
     if (!task.outputs.length) errors.push(problem("output_required", "Add an output.", {task: task.id}));
@@ -354,9 +385,20 @@ export function localValidation(graph, baseTypes = []) {
     for (const input of task.inputs) {
       const key = portKey(task.id, input.name);
       if (input.required !== false && input.cardinality !== "optional" && !incoming.has(key) && !external.has(key)) errors.push(problem("missing_input", `${task.id}.${input.name} needs a connection or run input.`, {task: task.id, port: input.name}));
+      const paths = (incoming.get(key) || []).map(edge => edge.to.path || []);
+      if (!paths.length || paths.some(path => !path.length)) continue;
+      const missing = missingAssemblyPath(rootSchema(input), paths, input.defaultValue);
+      if (missing) {
+        const [code, path] = missing;
+        const label = task.id + "." + input.name + path.map(key => JSON.stringify([key])).join("");
+        const message = code === "missing_required_field" ? label + " is a required receiving field; connect it or supply a default."
+          : label + " is missing; connect earlier receiving array items or supply a default.";
+        assemblyErrors.push(problem(code, message, {task: task.id, port: input.name, path}));
+      }
     }
   }
-  return {valid: !errors.length && connections.every(edge => edge.compatible), connections, errors, warnings: connections.flatMap(edge => (edge.warnings || []).map(warning => ({...warning, connection: edge.index})))};
+  const valid = !errors.length && connections.every(edge => edge.compatible);
+  return {valid, runnable: valid && !assemblyErrors.length, connections, errors: [...errors, ...assemblyErrors], warnings: connections.flatMap(edge => (edge.warnings || []).map(warning => ({...warning, connection: edge.index})))};
 }
 
 export function graphRequest(graph) {

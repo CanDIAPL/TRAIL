@@ -1,0 +1,133 @@
+{
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "rows",
+      "gain"
+    ],
+    "properties": {
+      "rows": {
+        "type": "array",
+        "items": {
+          "type": "integer"
+        }
+      },
+      "gain": {
+        "type": "integer"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "missing sibling",
+      "paths": [
+        [
+          "rows",
+          0
+        ]
+      ],
+      "issue": [
+        "missing_required_field",
+        [
+          "gain"
+        ]
+      ]
+    },
+    {
+      "name": "missing early array index",
+      "paths": [
+        [
+          "rows",
+          2
+        ],
+        [
+          "gain"
+        ]
+      ],
+      "issue": [
+        "missing_array_index",
+        [
+          "rows",
+          0
+        ]
+      ]
+    },
+    {
+      "name": "out of order complete",
+      "paths": [
+        [
+          "rows",
+          2
+        ],
+        [
+          "gain"
+        ],
+        [
+          "rows",
+          0
+        ],
+        [
+          "rows",
+          1
+        ]
+      ],
+      "issue": null
+    },
+    {
+      "name": "default fills prior indexes and sibling",
+      "paths": [
+        [
+          "rows",
+          2
+        ]
+      ],
+      "defaultValue": {
+        "rows": [
+          1,
+          2
+        ],
+        "gain": 5
+      },
+      "issue": null
+    },
+    {
+      "name": "whole subtree covers descendants",
+      "paths": [
+        [
+          "rows"
+        ],
+        [
+          "gain"
+        ]
+      ],
+      "issue": null
+    },
+    {
+      "name": "whole root covers descendants",
+      "paths": [
+        []
+      ],
+      "issue": null
+    },
+    {
+      "name": "large safe integer first gap is bounded",
+      "paths": [
+        [
+          "rows",
+          9007199254740991
+        ],
+        [
+          "gain"
+        ]
+      ],
+      "issue": [
+        "missing_array_index",
+        [
+          "rows",
+          0
+        ]
+      ]
+    }
+  ]
+}

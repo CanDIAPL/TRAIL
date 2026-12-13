@@ -285,11 +285,14 @@ export function createTrailApp(doc = document, browser = window) {
     const badEdges = validation.connections?.filter(edge => edge.status === "incompatible" || !edge.status && !edge.compatible).length || 0;
     const decisions = validation.connections?.filter(edge => edge.status === "warning" && !edge.compatible).length || 0;
     const warnings = validation.connections?.filter(edge => edge.status === "warning" && edge.compatible).length || 0;
+    const assemblyProblem = [...(state.local?.errors || []), ...(validation.errors || [])]
+      .find(error => ["missing_required_field", "missing_array_index"].includes(error.code));
     const label = $("graph-status");
     label.className = "graph-status";
     if (!state.graph.tasks.length) label.textContent = "Empty canvas";
     else if (badEdges) {label.textContent = `${badEdges} incompatible ${badEdges === 1 ? "link" : "links"}`; label.classList.add("invalid");}
     else if (decisions) {label.textContent = `${decisions} numeric ${decisions === 1 ? "decision" : "decisions"} needed`; label.classList.add("warning");}
+    else if (assemblyProblem) {label.textContent = assemblyProblem.message; label.classList.add("invalid");}
     else if (state.validating) label.textContent = "Checking graph…";
     else if (state.validation?.valid && state.validation?.runnable && settingsError) {label.textContent = "Needs tool settings"; label.classList.add("warning");}
     else if (state.validation?.valid && state.validation?.runnable && needsRunData) {label.textContent = "Choose run data"; label.classList.add("warning");}
@@ -297,10 +300,10 @@ export function createTrailApp(doc = document, browser = window) {
     else if (state.validation?.valid) {label.textContent = warnings ? `Valid draft · ${warnings} numeric ${warnings === 1 ? "warning" : "warnings"}` : "Valid draft · runtime unavailable"; label.classList.add(warnings ? "warning" : "valid");}
     else label.textContent = validation.errors?.[0]?.message || "Graph needs attention";
     label.title = [...(validation.errors || []), ...(validation.warnings || [])].map(error => error.message).concat(settingsError).filter(Boolean).join("\n");
-    label.dataset.valid = String(!!state.validation?.valid); label.dataset.runnable = String(!!state.validation?.runnable);
+    label.dataset.valid = String(!!state.validation?.valid); label.dataset.runnable = String(!!state.validation?.runnable && !assemblyProblem);
     const canGenerate = !!apiPath && state.authenticated && !!state.validation?.valid && !graphArrayError(state.graph) && !state.validating && !state.compiling;
     for (const id of ["generate", "generate-from-wrappers"]) $(id).disabled = !canGenerate;
-    $("run-open").disabled = !canGenerate || !state.validation?.runnable || state.submitting || !!settingsError;
+    $("run-open").disabled = !canGenerate || !state.validation?.runnable || state.submitting || !!settingsError || !!assemblyProblem;
     $("undo").disabled = !history.length; $("redo").disabled = !future.length; $("arrange").disabled = !state.graph.tasks.length;
     $("generate-task").disabled = !state.definition || !!definitionError() || !apiPath || !state.authenticated || state.compiling;
     $("export-draft").disabled = !!graphArrayError(state.graph);

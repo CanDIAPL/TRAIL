@@ -8,7 +8,7 @@ from typing import Any
 from .compiler import compile_graph
 from .metadata import ADAPTER_ID, ValidationError, identifier, json_data, task_manifest
 from .conversions import connection_diagnostics
-from .projections import destination_contract, paths_overlap, projection_contract
+from .projections import destination_assembly_issues, destination_contract, paths_overlap, projection_contract
 from .workflows import enrich_registered_output_schemas, validate_registered_contracts
 
 
@@ -110,6 +110,9 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
             issue("pipeline_invalid", str(exc))
     runnable = compiled is not None
     if compiled is not None:
+        assembly_issues = destination_assembly_issues(compiled["manifest"])
+        issues.extend(assembly_issues)
+        runnable = not assembly_issues
         try:
             validate_registered_contracts(compiled["manifest"], entries)
         except ValidationError as exc:

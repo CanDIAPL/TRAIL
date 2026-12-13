@@ -3,6 +3,7 @@
 import ast
 import copy
 import json
+from pathlib import Path
 import unittest
 import tempfile
 import sys
@@ -385,6 +386,49 @@ if __name__ == "__main__":
 
 
 class DestinationProjectionTests(unittest.TestCase):
+    def test_assembly_preflight_matches_editor_fixture_and_direct_run(self):
+        fixture_path = Path(__file__).parent / "fixtures" / "trail-destination-assembly.json"
+        config = json.loads(fixture_path.read_text(encoding="utf8"))
+        row_schema = config["schema"]["properties"]["rows"]
+        for case in config["cases"]:
+            with self.subTest(case=case["name"]):
+                producer = {
+                    "id": "producer", "adapter": "test.producer.v1", "inputs": [],
+                    "outputs": [{"name": "count", "type": "integer"},
+                                {"name": "rows", "type": "array", "nestedSchema": row_schema},
+                                {"name": "record", "type": "object", "nestedSchema": config["schema"]}],
+                }
+                port_settings = {"name": "settings", "type": "object", "nestedSchema": config["schema"]}
+                if "defaultValue" in case:
+                    port_settings["defaultValue"] = case["defaultValue"]
+                consumer = {"id": "consumer", "adapter": "test.consumer.v1", "inputs": [port_settings],
+                            "outputs": [{"name": "summary", "type": "object"}]}
+                edges = [
+                    {"from": {"task": "producer", "output": "count" if len(path) > 1 or path == ["gain"] else "rows" if path else "record"},
+                     "to": {"task": "consumer", "input": "settings", "path": path}}
+                    for path in case["paths"]
+                ]
+                pipeline = {"id": "assembly", "tasks": [producer, consumer], "connections": edges}
+                request = {"schemaVersion": 1, "pipeline": pipeline}
+                entries = {task["adapter"]: Adapter(task["adapter"], lambda **_: {}, "Offline fixture", tuple(task["inputs"]), tuple(task["outputs"]))
+                           for task in (producer, consumer)}
+                result = validate_pipeline(request, entries)
+                self.assertTrue(result["valid"], result["errors"])
+                self.assertTrue(all(edge["compatible"] for edge in result["connections"]), result["connections"])
+                self.assertEqual(result["runnable"], not case["issue"], result["errors"])
+                with patch("trail.workflows.catalog", return_value=entries):
+                    if case["issue"]:
+                        issue, = result["errors"]
+                        self.assertEqual([issue["code"], issue["path"]], case["issue"])
+                        self.assertEqual((issue["task"], issue["port"]), ("consumer", "settings"))
+                        with self.assertRaises(ValidationError) as err:
+                            validate_job({**request, "slices": [{"id": "only"}]})
+                        self.assertEqual(str(err.exception), issue["message"])
+                    else:
+                        self.assertEqual(result["errors"], [])
+                        self.assertEqual(len(validate_job({**request, "slices": [{"id": "only"}]})["slices"]), 1)
+
+
     @staticmethod
     def make_graph():
         graph = fixture()

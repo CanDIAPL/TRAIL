@@ -161,6 +161,63 @@ def paths_overlap(left: list, right: list) -> bool:
     return left[:size] == right[:size]
 
 
+def destination_assembly_issues(manifest: dict) -> list[dict]:
+    """Report structure that defaults and literal target paths cannot supply."""
+    by_input = {}
+    for edge in manifest["connections"]:
+        target = edge["to"]
+        by_input.setdefault((target["task"], target["input"]), []).append(target.get("path", []))
+
+    def missing(schema, paths, default, path):
+        # A whole-value wire may supply any legal child; only runtime can tell.
+        if any(not tail for tail in paths):
+            return None
+        dtype, _ = _schema_type(schema)
+        grouped = {}
+        for head, *tail in paths:
+            grouped.setdefault(head, []).append(tail)
+        if dtype == "object":
+            base = default if type(default) is dict else {}
+            for key in schema.get("required", []):
+                if key not in base and key not in grouped:
+                    return "missing_required_field", [*path, key]
+            properties = schema.get("properties", {})
+            for key, children in grouped.items():
+                if key in properties:
+                    issue = missing(properties[key], children, base.get(key), [*path, key])
+                    if issue:
+                        return issue
+        elif dtype == "array":
+            base = default if type(default) is list else []
+            length = len(base)
+            prefix = schema.get("prefixItems", [])
+            for index in sorted(grouped):
+                if index > length:
+                    return "missing_array_index", [*path, length]
+                length = max(length, index + 1)
+                item = prefix[index] if index < len(prefix) else schema.get("items")
+                issue = missing(item, grouped[index], base[index] if index < len(base) else None, [*path, index])
+                if issue:
+                    return issue
+        return None
+
+    issues = []
+    for task in manifest["tasks"]:
+        for port in task["inputs"]:
+            paths = by_input.get((task["id"], port["name"]), [])
+            if not paths or any(not path for path in paths):
+                continue
+            issue = missing(_root_schema(port), paths, port.get("defaultValue"), [])
+            if issue:
+                code, path = issue
+                label = task["id"] + "." + port["name"] + "".join(path_label([key]) for key in path)
+                message = (f"{label} is a required receiving field; connect it or supply a default."
+                           if code == "missing_required_field"
+                           else f"{label} is missing; connect earlier receiving array items or supply a default.")
+                issues.append({"code": code, "message": message, "task": task["id"], "port": port["name"], "path": path})
+    return issues
+
+
 def _assemble_input(port: dict, children: list[tuple[list, Any]]) -> Any:
     """Make one adapter argument from exact disjoint paths and optional defaults."""
     tree = {}

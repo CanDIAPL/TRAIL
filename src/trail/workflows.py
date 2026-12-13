@@ -9,6 +9,7 @@ import re
 
 from .compiler import compile_graph
 from .metadata import ValidationError, json_data, variable
+from .projections import destination_assembly_issues
 from .registry import catalog, preset_catalog
 from .value_schema import SchemaError, check_port_schema, validate_schema_value, json_equal
 
@@ -154,6 +155,9 @@ def validate_job(value: Any) -> dict:
             raise ValidationError("Pipeline library origin must name an exact immutable revision")
     compiled = compile_graph({"schemaVersion": 1, "pipeline": enrich_registered_output_schemas(value.get("pipeline"), entries)}, set(entries))
     graph = compiled["manifest"]
+    assembly_issues = destination_assembly_issues(graph)
+    if assembly_issues:
+        raise ValidationError(assembly_issues[0]["message"])
     validate_registered_contracts(graph, entries)
     name = value.get("name", graph["id"])
     if not isinstance(name, str) or not name.strip() or len(name) > 120:
