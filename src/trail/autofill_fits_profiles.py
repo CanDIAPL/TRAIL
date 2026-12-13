@@ -11,6 +11,7 @@ ASTROPHOT = ("candiapl/astrophot-tool", "59ea515e25eadcac808f1efc71a5eb7b90439d2
 THREEDACS = ("natedeg/3dacs", "19876722e682a35f1e69521b311db6e83aefa483")
 KIDNAS = ("natedeg/3kidnas", "7f9c763730f63a32078d4a939877c11f77ca3988")
 ASTRO = "container_entrypoint.py"
+ASTRO_UTILS = "src/AstroPhot_tool/utils.py"
 ACS_READ = "FortranAnalysis/Inputs/DataCubeInput.f"
 ACS_PARAMS = "FortranAnalysis/Inputs/AsymmetryIn.f"
 ACS_MASK = "FortranAnalysis/Initialization/AsymmetryInitializations.f"
@@ -35,7 +36,11 @@ def recipe_files(revision):
 
 def recipe_cache_revision(revision):
     """Refresh only the exact audited scientific recipes after capability updates."""
-    return "audited-cli-evidence-v1" if recipe_files(revision) else None
+    if not recipe_files(revision):
+        return None
+    if (revision.repository, revision.commit) == ASTROPHOT:
+        return "audited-astrophot-fits-v2"
+    return "audited-cli-evidence-v1"
 
 
 def _port(name, kind, description, **extra):
@@ -169,6 +174,40 @@ def _kidnas():
     return inputs, outputs, ev, "documented-artifacts"
 
 
+_ASTRO_OUTPUT_PROOF = (
+    (ASTRO, "2dd68eed4e1224b3b4896f040e869dd2b6be05b0", 114, 126, "fits.PrimaryHDU(cutout_images[kind], header=header)"),
+    (ASTRO_UTILS, "20de55c0b06a5f8b67acfd1221b90bfe74bed633", 383, 389, "dtype=np.float64"),
+    (ASTRO_UTILS, "20de55c0b06a5f8b67acfd1221b90bfe74bed633", 383, 389, "residual = (data - model_image) * np.sqrt(weight)"),
+)
+
+
+def _astro_diagnostic_schemas(outputs, evidence, files):
+    for path, blob, first, last, phrase in _ASTRO_OUTPUT_PROOF:
+        doc = files.get(path, {})
+        if doc.get("gitBlob") != blob or phrase not in "\n".join(doc.get("content", "").splitlines()[first-1:last]):
+            return
+    for port in outputs:
+        if port["name"] not in {"model_images", "residual_images"}:
+            continue
+        kind = "model" if port["name"] == "model_images" else "residual"
+        cards = {
+            "BITPIX": {"type": "integer", "const": -64, "units": "1"},
+            "NAXIS": {"type": "integer", "const": 2, "units": "1"},
+            "NAXIS1": {"type": "integer", "minimum": 1, "units": "1"},
+            "NAXIS2": {"type": "integer", "minimum": 1, "units": "1"},
+            "CUTOUT": {"type": "string"},
+            "IMGTYPE": {"type": "string", "const": kind},
+        }
+        # Astropy writes the supplied celestial WCS, but no fixed flux unit
+        # or BUNIT is imposed; that remains cutout-dependent for model pixels.
+        port["fileSchema"] = {"schemaVersion": 1, "format": "fits", "hdus": [
+            {"selector": {"index": 0}, "kind": "image", "required": True,
+             "data": {"dtype": "float64", "shape": [None, None],
+                      **({"units": "1"} if kind == "residual" else {})},
+             "header": _obj(cards, list(cards))}]}
+        evidence.append(_cite("output", port["name"], ASTRO_UTILS, 383, 389))
+
+
 def verified_fits_recipe(source, revision):
     paths = recipe_files(revision)
     if not paths:
@@ -184,6 +223,8 @@ def verified_fits_recipe(source, revision):
     inputs, outputs, evidence, kind = builder()
     if not all(item["lineEnd"] <= len(inspected[item["path"]]) for item in evidence):
         return None
+    if (revision.repository, revision.commit) == ASTROPHOT:
+        _astro_diagnostic_schemas(outputs, evidence, {row["path"]: row for row in source["files"]})
     return name, {"inputs": inputs, "outputs": outputs, "invocation": {"mode": "unknown"},
                   "evidence": evidence,
                   "warnings": ["Scientific fields come from a source-checked contract for this exact revision. Review any remaining unknown storage types, units, and execution bindings."]}, {"kind": kind}
@@ -258,6 +299,7 @@ def verified_fits_metadata_paths(revision):
     # prerequisites for the independent scientific recipe.
     if revision.subdirectory:
         return ()
-    return tuple(dict.fromkeys(anchor[0]
-                               for _, _, anchors in _AUDITED_METADATA.get((revision.repository, revision.commit), ())
-                               for anchor in anchors))
+    key = (revision.repository, revision.commit)
+    paths = [ASTRO_UTILS] if key == ASTROPHOT else []
+    paths.extend(anchor[0] for _, _, anchors in _AUDITED_METADATA.get(key, ()) for anchor in anchors)
+    return tuple(dict.fromkeys(paths))

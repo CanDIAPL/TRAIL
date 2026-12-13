@@ -31,7 +31,7 @@ class ExactHeadlessEvidenceTests(unittest.TestCase):
             with self.subTest(repository=pair[0]):
                 src = _source(blob, line, command)
                 revision = _revision(pair)
-                self.assertEqual(recipe_cache_revision(revision), "audited-cli-evidence-v1")
+                self.assertEqual(recipe_cache_revision(revision), "audited-astrophot-fits-v2" if pair == ASTROPHOT else "audited-cli-evidence-v1")
                 for identity in ({}, {"headless": False}):
                     evidence = []
                     self.assertIn("headless", verified_fits_metadata(src, revision, identity, evidence))
