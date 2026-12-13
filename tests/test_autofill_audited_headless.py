@@ -1,0 +1,60 @@
+"""Exact public CLI evidence is not a TRAIL execution binding."""
+from types import SimpleNamespace
+import unittest
+
+from trail.autofill_fits_profiles import (
+    ASTROPHOT, KIDNAS, THREEDACS, recipe_cache_revision, verified_fits_metadata,
+)
+
+
+CASES = [
+    (ASTROPHOT, "2437831dbc4a0a5e06bde6053a55b2f2dcb9f4f3", 96,
+     "python container_entrypoint.py --config run1/config.json --output-dir run1/output"),
+    (THREEDACS, "dcb49963792c0b671cca9a90a676bc0d2beb0557", 94,
+     "./Programs/Asymmetry3D Inputs/AsymmetryInputs.in"),
+    (KIDNAS, "b88083a9569fffd0a7a858acddf41d03719569c1", 45,
+     "python '$(PATH)/WRKP_GalaxyFitDriver.py $(GalaxyInputFile)'"),
+]
+
+
+def _revision(pair, subdirectory=""):
+    return SimpleNamespace(repository=pair[0], commit=pair[1], subdirectory=subdirectory)
+
+
+def _source(blob, line, text):
+    return {"files": [{"path": "README.md", "gitBlob": blob, "content": "\n"*(line-1)+text+"\n"*10}]}
+
+
+class ExactHeadlessEvidenceTests(unittest.TestCase):
+    def test_exact_public_cli_proves_a_capability_not_execution(self):
+        for pair, blob, line, command in CASES:
+            with self.subTest(repository=pair[0]):
+                src = _source(blob, line, command)
+                revision = _revision(pair)
+                self.assertEqual(recipe_cache_revision(revision), "audited-cli-evidence-v1")
+                for identity in ({}, {"headless": False}):
+                    evidence = []
+                    self.assertIn("headless", verified_fits_metadata(src, revision, identity, evidence))
+                    self.assertIs(identity["headless"], True)
+                    self.assertFalse({"execution", "invocation"} & set(identity))
+                    anchor = next(row for row in evidence if row["field"] == "headless")
+                    self.assertEqual(anchor["path"], "README.md")
+                    self.assertLessEqual(anchor["lineStart"], line)
+                    self.assertGreaterEqual(anchor["lineEnd"], line)
+
+    def test_nonmatching_source_cannot_promote_a_capability(self):
+        for pair, blob, line, command in CASES:
+            with self.subTest(repository=pair[0]):
+                exact = _source(blob, line, command)
+                inputs = [
+                    (_source("0"*40, line, command), _revision(pair)),
+                    (_source(blob, line, "No CLI evidence."), _revision(pair)),
+                    (exact, _revision((pair[0], "0"*40))),
+                    (exact, _revision(pair, "subdir")),
+                ]
+                for src, revision in inputs:
+                    identity = {}
+                    self.assertNotIn("headless", verified_fits_metadata(src, revision, identity, []))
+                    self.assertNotIn("headless", identity)
+                self.assertIsNone(recipe_cache_revision(_revision((pair[0], "0"*40))))
+                self.assertIsNone(recipe_cache_revision(_revision(pair, "subdir")))

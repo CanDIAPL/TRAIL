@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_diagnostics import SuggestionValidationError
-from .autofill_fits_profiles import recipe_files, verified_fits_recipe, verified_fits_metadata
+from .autofill_fits_profiles import recipe_files, recipe_cache_revision, verified_fits_recipe, verified_fits_metadata
 from .autofill_identity import identity_files, refine_full_name
 from .autofill_provider import ProviderResult
 from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS, configuration_binding_facts,
@@ -272,6 +272,9 @@ class AutofillService:
         identity = {"owner": owner, **revision.public(), **authorization.cache_identity(), "prompt": prompt_version, "schemaVersion": 1, "provider": config}
         if publication:
             identity["catalogue"] = publication_identity(publication)
+            audit_cache_revision = recipe_cache_revision(revision)
+            if audit_cache_revision is not None:
+                identity["auditedRecipe"] = audit_cache_revision
         key = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         cached = self.cache.get(owner, key)
         if cached is not None and publication and time.time() - cached.get("_publicationObservedAt", 0) > 3600:

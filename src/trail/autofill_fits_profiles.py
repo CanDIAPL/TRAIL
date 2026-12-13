@@ -33,6 +33,11 @@ def recipe_files(revision):
     return PATHS.get((revision.repository, revision.commit), ())
 
 
+def recipe_cache_revision(revision):
+    """Refresh only the exact audited scientific recipes after capability updates."""
+    return "audited-cli-evidence-v1" if recipe_files(revision) else None
+
+
 def _port(name, kind, description, **extra):
     return {"name": name, "type": kind, "required": True,
             "cardinality": extra.pop("cardinality", "one"), "description": description, **extra}
@@ -194,12 +199,14 @@ _KID_OVERVIEW = "a41ea116fa474dc8a9803cc294918414fd478735"
 
 _AUDITED_METADATA = {
     ASTROPHOT: (
+        ("headless", True, (("README.md", _ASTRO_README, 88, 100, "python container_entrypoint.py --config"),)),
         ("summary", "Jointly fit the same astronomical sources across multiple image cutouts.",
          (("README.md", _ASTRO_README, 3, 4, "joint fitting of the same objects"),)),
         ("description", "Fit objects observed in cutouts with different pixel grids and noise using a shared scene model. The cutouts are mapped to a common tangent plane, and each object keeps one position and one set of structural parameters across the images.",
          (("README.md", _ASTRO_README, 8, 19, "common tangent plane"),)),
     ),
     THREEDACS: (
+        ("headless", True, (("README.md", _ACS_README, 90, 96, "./programs/asymmetry3d inputs/asymmetryinputs.in"),)),
         ("shortName", "3DACS", (("README.md", _ACS_README, 1, 2, "aka 3dacs"),)),
         ("fullName", "3D Asymmetries in Data Cubes", (("README.md", _ACS_README, 1, 2, "3d asymmetries in data cubes"),)),
         ("summary", "Measure asymmetry in a masked data cube or find the point of minimum asymmetry.",
@@ -208,6 +215,7 @@ _AUDITED_METADATA = {
          (("README.md", _ACS_README, 21, 29, "asymmetry of a cube (plus mask)"),)),
     ),
     KIDNAS: (
+        ("headless", True, (("README.md", _KID_README, 42, 45, "wrkp_galaxyfitdriver.py $(galaxyinputfile)"),)),
         ("shortName", "3KIDNAS", (("README.md", _KID_README, 1, 2, "# 3kidnas"),)),
         ("fullName", "3D-KInematic Data aNalysis Algorithm for Surveys",
          (("docs/source/overview.rst", _KID_OVERVIEW, 1, 3, "3d-kinematic data analysis algorithm for surveys"),)),
