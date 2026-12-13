@@ -10,7 +10,7 @@ export function preparationOffer(graph, edge, adapters) {
   const target = graph.tasks.find(task => task.id === edge?.to?.task);
   const adapter = adapters.find(item => item.id === PREPARATION_ADAPTER);
   if (!adapter || source?.adapter !== CUTOUT_ADAPTER || edge.from.output !== "cube" || edge.from.path?.length
-      || !target?.adapter?.startsWith("mmp.") || edge.to.input !== "cutouts") return null;
+      || !target?.adapter?.startsWith("mmp.") || (edge.to.input !== "cutouts" || edge.to.path?.length)) return null;
   for (const name of ["cutouts", "models"]) {
     const output = adapter.outputs?.find(port => port.name === name), input = target.inputs?.find(port => port.name === name);
     if (!output || !input || !compatiblePorts(output, input).compatible) return null;

@@ -8,7 +8,7 @@ from typing import Any
 from .compiler import compile_graph
 from .metadata import ADAPTER_ID, ValidationError, identifier, json_data, task_manifest
 from .conversions import connection_diagnostics
-from .projections import projection_contract
+from .projections import destination_contract, paths_overlap, projection_contract
 from .workflows import enrich_registered_output_schemas, validate_registered_contracts
 
 
@@ -58,7 +58,7 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
     graph = {task: set() for task in tasks}
     for index, edge in enumerate(edges):
         try:
-            if not isinstance(edge, dict) or (set(edge) - {"from", "to", "conversion", "allowNumericMismatch"} or not {"from", "to"} <= edge.keys()) or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+            if not isinstance(edge, dict) or (set(edge) - {"from", "to", "conversion", "allowNumericMismatch"} or not {"from", "to"} <= edge.keys()) or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) - {"task", "input", "path"} or not {"task", "input"} <= edge["to"].keys():
                 raise ValidationError("Each connection must name one source output and destination input")
             source = (identifier(edge["from"]["task"], "Source task"), identifier(edge["from"]["output"], "Source output"))
             target = (identifier(edge["to"]["task"], "Destination task"), identifier(edge["to"]["input"], "Destination input"))
@@ -66,22 +66,27 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
             if output is None or input_ is None:
                 raise ValidationError("Connection references a missing task or port")
             _path, selected = projection_contract(output, edge["from"])
+            target_path, target_port = destination_contract(input_, edge["to"])
+            if target_path and edge.get("allowNumericMismatch"):
+                raise ValidationError("Nested destination fields need a compatible value or an explicit converter")
         except ValidationError as exc:
             issue("connection_invalid", str(exc), connection=index)
             continue
-        diagnostics = connection_diagnostics(selected, input_, edge)
+        diagnostics = connection_diagnostics(selected, target_port, edge)
         results[index].update({key: value for key, value in diagnostics.items() if key != "errors"})
         for error in diagnostics["errors"]:
             issue(error["code"], error["message"], connection=index)
         results[index]["status"] = diagnostics["status"]
         warnings.extend({**warning, "connection": index} for warning in diagnostics["warnings"])
-        producers[target].append(index)
+        producers[target].append((index, target_path))
         links[index] = (source[0], target[0])
         graph[source[0]].add(target[0])
     for bound in producers.values():
-        if len(bound) > 1:
-            for index in bound:
-                issue("input_multiply_bound", "An input can receive only one connection", connection=index)
+        for index, path in bound:
+            overlaps = [other for other_index, other in bound if other_index != index and paths_overlap(path, other)]
+            if overlaps:
+                message = "An input can receive only one connection" if not path and any(not other for other in overlaps) else "Destination bindings overlap; choose disjoint fields"
+                issue("input_multiply_bound", message, connection=index)
 
     def reaches(start, target):
         pending, seen = [start], set()

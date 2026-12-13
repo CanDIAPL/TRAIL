@@ -1,4 +1,4 @@
-import {clone, draftConfiguration, draftSamples, connect, edgeKey, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
+import {clone, draftConfiguration, draftSamples, connect, edgeKey, inputLabel, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
@@ -153,12 +153,12 @@ export function createTrailApp(doc = document, browser = window) {
       if (execution && (execution !== conversionExecution(offer.descriptor) || edge.conversion?.execution || offer.descriptor.execution)) next.conversion.execution = execution;
       if (hdf5Dataset) next.conversion.hdf5Dataset = hdf5Dataset;
       conversionFields(next);
-    } else if (offer?.numericOnly) next.allowNumericMismatch = true;
+    } else if (offer?.numericOnly && !edge.to.path?.length) next.allowNumericMismatch = true;
     closeConversionPrompt(false);
     if (JSON.stringify(next) !== JSON.stringify(edge)) commit({...state.graph, connections: state.graph.connections.map((item, position) => position === index ? next : item)});
     select({edge: key});
     edge.conversion && converting ? canvas.focusConnection(key) : canvas.focusInput(edge.to);
-    status(converting ? edge.conversion ? "Conversion updated." : "Converter added." : offer?.numericOnly ? "Connection kept. Numeric values pass unchanged at your own risk." : "Connection kept without conversion; the declared types are incompatible.");
+    status(converting ? edge.conversion ? "Conversion updated." : "Converter added." : offer?.numericOnly && !edge.to.path?.length ? "Connection kept. Numeric values pass unchanged at your own risk." : "Connection kept without conversion; the declared types are incompatible.");
   }
   function removeConversion(key) {
     const edge = state.graph.connections.find(item => edgeKey(item) === key);
@@ -255,7 +255,7 @@ export function createTrailApp(doc = document, browser = window) {
     conversionPrompt = {element: panel, key, to: edge.to, converter: false}; doc.body.append(panel); add.focus({preventScroll: true});
   }
   function scienceImageIds(task) {
-    const upstream = state.graph.connections.find(edge => edge.to.task === task.id && edge.to.input === "cube");
+    const upstream = state.graph.connections.find(edge => edge.to.task === task.id && edge.to.input === "cube" && !edge.to.path?.length);
     const source = state.graph.tasks.find(item => item.id === upstream?.from.task);
     const images = state.configuration.parameters[source?.id]?.cutout?.images;
     return images?.map(image => image.id).filter(Boolean) || Object.keys(state.configuration.parameters[task.id]?.calibration?.per_image || {});
@@ -343,9 +343,22 @@ export function createTrailApp(doc = document, browser = window) {
     $("tool-list").replaceChildren(...cards);
     if (!cards.length) $("tool-list").append(el("p", "empty-inline", term ? "No matching tools." : "No tools are available from this gateway."));
   }
+  const selectGraphItem = value => select(value);
   function bindingSelect(task, port) {
+    const selectConnection = value => selectGraphItem(value);
     const label = el("label");
     const heading = el("span", "binding-label"); heading.append(el("span", "", port.name), el("small", "", displayType(port))); label.append(heading);
+    const partial = state.graph.connections.filter(edge => edge.to.task === task.id && edge.to.input === port.name && edge.to.path?.length);
+    if (partial.length) {
+      const section = el("div", "partial-input-summary");
+      section.append(heading, el("p", "muted", "This input is assembled from connected fields."));
+      for (const edge of partial) {
+        const control = btn(inputLabel(edge.to), "arrow-right", "ghost");
+        control.title = outputLabel(edge.from) + " → " + inputLabel(edge.to);
+        control.addEventListener("click", () => selectConnection({edge: edgeKey(edge)})); section.append(control);
+      }
+      return section;
+    }
     const select = el("select", "binding-select"); select.setAttribute("aria-label", `${task.id}.${port.name} source`);
     const options = [["", "Unconnected"], ["external", "Supply at run time"]], choices = new Map();
     for (const source of state.graph.tasks) for (const output of source.outputs) {const from = {task: source.id, output: output.name}; choices.set(outputKey(from), from);}
@@ -469,7 +482,7 @@ export function createTrailApp(doc = document, browser = window) {
       const index = state.graph.connections.findIndex(edge => edgeKey(edge) === state.selected.edge), edge = state.graph.connections[index];
       if (!edge) return;
       root.append(el("h2", "", "Connection"));
-      const details = el("div", "connection-details"); details.append(el("span", "", outputLabel(edge.from)), icon("arrow-right", doc), el("span", "", `${edge.to.task}.${edge.to.input}`)); root.append(details);
+      const details = el("div", "connection-details"); details.append(el("span", "", outputLabel(edge.from)), icon("arrow-right", doc), el("span", "", inputLabel(edge.to))); root.append(details);
       const result = edgeDiagnostics(index);
       root.append(connectionFeedback(result));
       if (edge.conversion || result?.offer?.available || preparationOffer(state.graph, edge, state.adapters)) root.append(el("p", "muted", "Select the line or conversion dot to change this connection."));

@@ -415,7 +415,7 @@ test('port labels expand input and output structure inside the node, one level a
     labelled(runtime, 'Inspect input Consumer.config.observation.rows[item]').click();
     assert.deepEqual(names(), ['observation', 'rows', '[0]', 'Array item', 'flux', 'count']);
     assert.match(labelled(runtime, 'Inspect input Consumer.config.observation.rows[item].flux').closest('.output-tree-row').textContent, /Jy/);
-    assert.equal(inputPanel().querySelectorAll('.port-dot').length, 0);
+    assert.ok(inputPanel().querySelectorAll('.port-dot').length > 0, 'declared input fields are connectable');
     labelled(runtime, 'Explore fields of Consumer.config').click();
     assert.ok(current().querySelector('.output-tree'));
     assert.deepEqual(current().querySelector('.output-tree').querySelectorAll('.nested-output-label').map(el => el.textContent), ['observation', 'count']);

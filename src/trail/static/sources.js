@@ -188,7 +188,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
       const first = {}, summary = [...(self.compatibility?.issues || [])];
       for (const edge of state.graph.connections.filter(edge => edge.from.task === task.id)) {
         if (self.compatibility?.status !== "compatible") first[edgeKey(edge)] = self.compatibility;
-        else if (!edge.from.path?.length && !edge.conversion) {const target = state.graph.tasks.find(tool => tool.id === edge.to.task)?.inputs.find(port => port.name === edge.to.input); const checked = await inspect(sample.sourceId, target); checked.compatibility = labelledCompatibility(checked.compatibility, target); first[edgeKey(edge)] = checked.compatibility; summary.push(...(checked.compatibility?.issues || []));}
+        else if (!edge.from.path?.length && !edge.to.path?.length && !edge.conversion) {const target = state.graph.tasks.find(tool => tool.id === edge.to.task)?.inputs.find(port => port.name === edge.to.input); const checked = await inspect(sample.sourceId, target); checked.compatibility = labelledCompatibility(checked.compatibility, target); first[edgeKey(edge)] = checked.compatibility; summary.push(...(checked.compatibility?.issues || []));}
         else first[edgeKey(edge)] = {status: "unverified", issues: [{message: "This projection or conversion is checked from its declared contract; no transformed sample was executed."}]};
         if (!current(started) || getState().revision !== revision) return;
       }

@@ -14,7 +14,7 @@ from typing import Any
 
 from ..metadata import ValidationError, identifier, json_data, task_manifest
 from ..conversions import connection_diagnostics, conversion_execution, conversion_task_id
-from ..projections import projection_contract
+from ..projections import destination_contract, paths_overlap, projection_contract
 
 
 def _literal(value: Any) -> str:
@@ -45,11 +45,37 @@ def _generate_task(manifest: dict, input_bindings: dict) -> dict[str, Any]:
     # consume different paths from it. Every root is still one JSON envelope.
     groups = {}
     bindings = []
+    declared_names = {field["name"] for field in manifest["inputs"] + manifest["outputs"]}
+    derived_names = set()
+    def group_for(dataset, field, required):
+        group = groups.setdefault(dataset, {"field": {**field, "dataset": dataset}, "required": False})
+        group["required"] |= required
+        return group["field"]["name"]
+
+    # Preserve existing named whole-port Butler inputs. Partial destinations
+    # may require multiple datasets, and a dataset can feed several subpaths.
     for field in manifest["inputs"]:
-        group = groups.setdefault(field["dataset"], {"field": field, "required": False})
-        group["required"] |= field["required"] and field["cardinality"] != "optional"
-        binding = {"port": field, "connection": group["field"]["name"], **input_bindings.get(field["name"], {})}
-        bindings.append(binding)
+        entries = input_bindings.get(field["name"], {})
+        if not isinstance(entries, list):
+            connection = group_for(field["dataset"], field, field["required"] and field["cardinality"] != "optional")
+            bindings.append({"port": field, "connection": connection, **entries})
+    for field in manifest["inputs"]:
+        entries = input_bindings.get(field["name"], {})
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            dataset = entry["dataset"]
+            if dataset not in groups:
+                serial = len(derived_names) + 1
+                alias = f"trailFieldSource{serial}"
+                while alias in declared_names or alias in derived_names:
+                    serial += 1
+                    alias = f"trailFieldSource{serial}"
+                derived_names.add(alias)
+            else:
+                alias = groups[dataset]["field"]["name"]
+            connection = group_for(dataset, {**field, "name": alias}, True)
+            bindings.append({**entry, "targetPort": field, "connection": connection})
     for group in groups.values():
         field = group["field"]
         optional = "" if group["required"] else ", minimum=0"
@@ -160,13 +186,13 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
             if field["dataset"] in output_datasets:
                 raise ValidationError("Derived output dataset names collide; rename the task or output")
             output_datasets.add(field["dataset"])
-    producers: dict[tuple[str, str], tuple[str, str]] = {}
+    producers: dict[tuple[str, str], list[list]] = {}
     graph = {task_id: set() for task_id in by_id}
     normalized_edges = []
     input_bindings = {task_id: {} for task_id in by_id}
     conversion_tasks = []
     for edge in edges:
-        if not isinstance(edge, dict) or (set(edge) - {"from", "to", "conversion", "allowNumericMismatch"} or not {"from", "to"} <= edge.keys()) or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+        if not isinstance(edge, dict) or (set(edge) - {"from", "to", "conversion", "allowNumericMismatch"} or not {"from", "to"} <= edge.keys()) or not isinstance(edge["from"], dict) or (set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys()) or not isinstance(edge["to"], dict) or set(edge["to"]) - {"task", "input", "path"} or not {"task", "input"} <= edge["to"].keys():
             raise ValidationError("Each connection must name one source output and destination input")
         source = (identifier(edge["from"]["task"], "Source task"), identifier(edge["from"]["output"], "Source output"))
         destination = (identifier(edge["to"]["task"], "Destination task"), identifier(edge["to"]["input"], "Destination input"))
@@ -175,14 +201,20 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
             input_ = ports[(destination[0], "inputs", destination[1])]
         except (KeyError, TypeError):
             raise ValidationError("Connection references a missing task or port")
-        if destination in producers:
-            raise ValidationError("An input can receive only one connection")
+        target_path, target = destination_contract(input_, edge["to"])
+        if target_path and edge.get("allowNumericMismatch"):
+            raise ValidationError("Nested destination fields need a compatible value or an explicit converter")
+        for existing in producers.get(destination, []):
+            if paths_overlap(target_path, existing):
+                if not target_path and not existing:
+                    raise ValidationError("An input can receive only one connection")
+                raise ValidationError("Destination bindings overlap: choose either the whole field or disjoint child fields")
         path, selected = projection_contract(output, edge["from"])
-        diagnostics = connection_diagnostics(selected, input_, edge)
+        diagnostics = connection_diagnostics(selected, target, edge)
         if not diagnostics["compatible"]:
             raise ValidationError(diagnostics["errors"][0]["message"])
-        producers[destination] = source
-        input_["dataset"] = output["dataset"]
+        producers.setdefault(destination, []).append(target_path)
+        dataset = output["dataset"]
         binding = {
             "path": path, "projection": selected, "source": ".".join(source),
             **{key: copy.deepcopy(edge[key]) for key in ("conversion", "allowNumericMismatch") if key in edge},
@@ -197,15 +229,20 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
                 if dataset in output_datasets:
                     raise ValidationError("A conversion dataset name collides with a task output")
                 output_datasets.add(dataset)
-                output_port = {**copy.deepcopy(input_), "name": "convertedValue", "dataset": dataset}
+                output_port = {**copy.deepcopy(target), "name": "convertedValue", "dataset": dataset}
                 conversion_tasks.append({"id": conversion_id, "destinationTask": destination[0],
                                          "dataset": output["dataset"],
-                                         "required": bool(input_["required"] and input_["cardinality"] != "optional"),
+                                         "required": bool(target["required"] and target["cardinality"] != "optional"),
                                          "output": output_port,
                                          "binding": {**binding, "port": output_port, "connection": "sourceValue"}})
-                input_["dataset"] = dataset
                 binding = {"path": [], "projection": copy.deepcopy(output_port), "source": conversion_id + ".convertedValue"}
-        input_bindings[destination[0]][destination[1]] = binding
+        if target_path:
+            input_bindings[destination[0]].setdefault(destination[1], []).append({
+                **binding, "dataset": dataset, "targetPath": target_path, "port": target,
+            })
+        else:
+            input_["dataset"] = dataset
+            input_bindings[destination[0]][destination[1]] = binding
         graph[source[0]].add(destination[0])
         normalized_edges.append(copy.deepcopy(edge))
     declared_external = set()

@@ -145,6 +145,63 @@ def projection_contract(output: dict, source: dict) -> tuple[list[str | int], di
     return path, inferred
 
 
+def destination_contract(port: dict, destination: dict) -> tuple[list[str | int], dict]:
+    """Only declared literal destination paths can be bound."""
+    if type(destination) is not dict or set(destination) - {"task", "input", "path"} or not {"task", "input"} <= destination.keys():
+        raise ValidationError("Each connection must name one source output and destination input")
+    try:
+        path, selected = projection_contract(port, {"task": destination["task"], "output": destination["input"], "path": destination.get("path", [])})
+    except ValidationError as exc:
+        raise ValidationError(f"Destination field requires a declared path: {exc}") from exc
+    return path, {**selected, "name": port["name"]}
+
+
+def paths_overlap(left: list, right: list) -> bool:
+    size = min(len(left), len(right))
+    return left[:size] == right[:size]
+
+
+def _assemble_input(port: dict, children: list[tuple[list, Any]]) -> Any:
+    """Make one adapter argument from exact disjoint paths and optional defaults."""
+    tree = {}
+    marker = object()
+    for path, value in children:
+        node = tree
+        for key in path_tokens(path):
+            if marker in node:
+                raise ValidationError(f"Overlapping destination fields for {port['name']}")
+            node = node.setdefault(key, {})
+        if not path or node:
+            raise ValidationError(f"Overlapping destination fields for {port['name']}")
+        node[marker] = value
+
+    def merge(base, patch):
+        if marker in patch:
+            return copy.deepcopy(patch[marker])
+        want_array = all(type(key) is int for key in patch)
+        if not want_array and not all(type(key) is str for key in patch):
+            raise ValidationError(f"Destination {port['name']} mixes array indexes and object fields")
+        shape = list if want_array else dict
+        if base is _UNKNOWN or base is None:
+            base = shape()
+        elif type(base) is not shape:
+            raise ValidationError(f"Destination {port['name']} defaults conflict with a supplied field")
+        result = copy.deepcopy(base)
+        for key in sorted(patch) if want_array else patch:
+            if want_array:
+                if key > len(result):
+                    raise ValidationError(f"Destination {port['name']} cannot have a sparse array; supply earlier indexes or a default")
+                if key == len(result):
+                    result.append(merge(_UNKNOWN, patch[key]))
+                else:
+                    result[key] = merge(result[key], patch[key])
+            else:
+                result[key] = merge(result.get(key, _UNKNOWN), patch[key])
+        return result
+
+    return merge(port.get("defaultValue", _UNKNOWN), tree)
+
+
 def select_value(root: Any, path: list[str | int], *, label: str) -> Any:
     """Read own JSON members only. No getattr, eval, pointer unescaping or mutation."""
     path = path_tokens(path)
@@ -190,13 +247,26 @@ def prepare_inputs(envelopes: dict, bindings: list[dict], *, context: dict | Non
     from .adapters import unwrap_value
     from .conversions import connection_diagnostics, convert_value, validate_numeric_passthrough
     from .workflows import validate_value
-    roots, values = {}, {}
+    roots, values, partial = {}, {}, {}
+
+    def retain(binding, port, value):
+        target_path = binding.get("targetPath")
+        if target_path:
+            target = binding["targetPort"]
+            partial.setdefault(target["name"], (target, []))[1].append((target_path, copy.deepcopy(value)))
+        else:
+            values[port["name"]] = copy.deepcopy(value)
+
     for binding in bindings:
         port, connection = binding["port"], binding["connection"]
         if connection not in roots:
             raw = envelopes[connection]
             roots[connection] = _UNKNOWN if raw is None else unwrap_value(raw)
         root = roots[connection]
+        if binding.get("targetPath") and binding.get("allowNumericMismatch"):
+            raise ValidationError("Nested destination fields need a compatible value or an explicit converter")
+        if root is _UNKNOWN and binding.get("targetPath"):
+            raise ValidationError(f"Destination {port['name']} field {path_label(binding['targetPath'])} has no source dataset")
         path = binding.get("path", [])
         if path:
             label = binding["source"] + " " + path_label(path)
@@ -213,7 +283,7 @@ def prepare_inputs(envelopes: dict, bindings: list[dict], *, context: dict | Non
                 # A missing optional dataset retains the destination's existing
                 # default behavior; that default already has the target type.
                 validate_value(value, port)
-                values[port["name"]] = copy.deepcopy(value)
+                retain(binding, port, value)
                 continue
             if "projection" not in binding:
                 raise ValidationError("A numeric mismatch or conversion needs a connected source contract")
@@ -233,5 +303,11 @@ def prepare_inputs(envelopes: dict, bindings: list[dict], *, context: dict | Non
             _validate_selected(value, port, label)
         else:
             validate_value(value, port)
-        values[port["name"]] = copy.deepcopy(value)
+        retain(binding, port, value)
+    for name, (port, children) in partial.items():
+        if name in values:
+            raise ValidationError(f"Destination {name} cannot mix a whole input with field bindings")
+        value = _assemble_input(port, children)
+        validate_value(value, port)
+        values[name] = value
     return values

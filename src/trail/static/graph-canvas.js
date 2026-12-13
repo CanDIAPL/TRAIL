@@ -1,5 +1,5 @@
 import {button, element, icon, svg} from "./ui.js";
-import {edgeKey, outputKey, outputLabel, outputChildren, resolveOutput, formatOutputPath, OUTPUT_PATH_LIMIT} from "./graph-model.js";
+import {edgeKey, outputKey, outputLabel, outputChildren, resolveOutput, resolveInput, inputKey, inputLabel, formatOutputPath, OUTPUT_PATH_LIMIT} from "./graph-model.js";
 
 const shortErrors = {
   numeric_mismatch_ack_required: "Choose how to handle numeric types", numeric_mismatch: "Numeric types differ", conversion_unavailable: "Converter needs updating", conversion_invalid: "Invalid converter",
@@ -14,7 +14,7 @@ export const shortError = error => shortErrors[error?.code] || String(error?.mes
 export function createCanvas({document: doc = document, viewport, stage, nodes, edges, empty, onSelect, onMove, onConnect, onAdd, onDisconnect, onNotice, onAddPath = () => {}, onConversion = () => {}, typeLabel}) {
   let graph = {tasks: [], connections: [], externalInputs: []}, positions = {}, validation = {connections: []}, extraOutputs = [];
   let selected = null, wire = null, drag = null, frame = 0, ignoreReleaseClick = false, samplePreview = null;
-  const nodeElements = new Map(), portElements = new Map(), expanded = new Set(), knownRoots = new Set(), knownPaths = new Set(), searches = new Map(), rowLimits = new Map();
+  const nodeElements = new Map(), portElements = new Map(), expanded = new Set(), knownRoots = new Set(), knownPaths = new Set(), searches = new Map(), rowLimits = new Map(), inputIndexes = new Map();
   const samePrefix = (path, prefix) => prefix.length <= path.length && prefix.every((token, index) => token === path[index]);
   const rootKey = (task, output) => outputKey({task, output});
   const el = (tag, className, text) => element(tag, className, text, doc);
@@ -31,7 +31,10 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     if (kind === "output") {
       const path = [...(from?.path || [])];
       do {port = portElements.get("out:" + outputKey({task, output: name, path})); if (port || !path.length) break; path.pop();} while (true);
-    } else port = portElements.get(`in:${task}:${name}`);
+    } else {
+      const path = [...(from?.path || [])];
+      do {port = portElements.get("in:" + inputKey({task, input: name, path})); if (port || !path.length) break; path.pop();} while (true);
+    }
     if (port) {
       const rect = port.getBoundingClientRect(), base = stage.getBoundingClientRect();
       return {x: rect.left - base.left + rect.width / 2, y: rect.top - base.top + rect.height / 2};
@@ -50,14 +53,14 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     edges.replaceChildren();
     graph.connections.forEach((connection, index) => {
       const from = anchor(connection.from.task, "output", connection.from.output, connection.from);
-      const to = anchor(connection.to.task, "input", connection.to.input);
+      const to = anchor(connection.to.task, "input", connection.to.input, connection.to);
       if (!from || !to) return;
       const result = validation.connections?.find(item => item.index === index);
       const state = result?.status || (result ? result.compatible ? "compatible" : "incompatible" : "pending");
       const invalid = state === "incompatible", warning = state === "warning";
       const key = edgeKey(connection), offer = result?.offer;
       const description = invalid ? shortError(result.errors?.[0]) : warning ? connection.allowNumericMismatch ? "Numeric types differ; passed unchanged" : "Choose how to handle numeric types" : state === "pending" ? "Checking connection" : connection.conversion ? "Converter added; declared types compatible" : "Compatible";
-      const group = svg("g", {class: "edge" + (invalid ? " invalid" : warning ? " warning" : state === "pending" ? " pending" : "") + (selected?.edge === key ? " selected" : ""), tabindex: 0, role: "button", "aria-label": `${outputLabel(connection.from)} to ${connection.to.task}.${connection.to.input}: ${description}${connection.conversion && offer ? ". " + offer.sourceLabel + " to " + offer.targetLabel : ""}`, "data-connection-index": index, "data-connection-key": key, "data-compatible": result ? String(result.compatible) : "pending", "data-status": state}, doc);
+      const group = svg("g", {class: "edge" + (invalid ? " invalid" : warning ? " warning" : state === "pending" ? " pending" : "") + (selected?.edge === key ? " selected" : ""), tabindex: 0, role: "button", "aria-label": `${outputLabel(connection.from)} to ${inputLabel(connection.to)}: ${description}${connection.conversion && offer ? ". " + offer.sourceLabel + " to " + offer.targetLabel : ""}`, "data-connection-index": index, "data-connection-key": key, "data-compatible": result ? String(result.compatible) : "pending", "data-status": state}, doc);
       if (samplePreview) {const preview = samplePreview.edges[key]; group.classList.add(preview ? `sample-${preview.status}` : "sample-muted"); if (preview) group.setAttribute("data-sample-status", preview.status);}
       const gap = to.x - from.x, midpoint = {x: (from.x + to.x) / 2, y: (from.y + to.y) / 2};
       let d = path(from, to);
@@ -123,37 +126,47 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     onNotice("Choose an input, or drag to its dot. Escape cancels.");
     queueDraw();
   }
-  function finishWire(task, name, event) {
+  function finishWire(target, event) {
     if (!wire) return;
     const from = wire.from;
     if (event?.type === "pointerup") {ignoreReleaseClick = true; requestAnimationFrame(() => {ignoreReleaseClick = false;});}
     clearWire();
-    const rect = portElements.get(`in:${task}:${name}`)?.getBoundingClientRect();
-    onConnect(from, {task, input: name}, {clientX: Number.isFinite(event?.clientX) ? event.clientX : rect?.left, clientY: Number.isFinite(event?.clientY) ? event.clientY : rect?.bottom});
+    const rect = portElements.get("in:" + inputKey(target))?.getBoundingClientRect();
+    onConnect(from, target, {clientX: Number.isFinite(event?.clientX) ? event.clientX : rect?.left, clientY: Number.isFinite(event?.clientY) ? event.clientY : rect?.bottom});
   }
 
+  function inputEndpoint(task, name, path = []) {return {task, input: name, ...(path.length ? {path} : {})};}
   function portDot(task, port, direction, reference = {task: task.id, output: port.name}) {
     const dot = button("", null, `port-dot ${direction}`, doc);
     dot.dataset.task = task.id; dot.dataset.port = port.name; dot.dataset.direction = direction;
-    const selected = direction === "output" ? resolveOutput(port, reference) : {port, errors: []};
-    const label = direction === "output" ? outputLabel(reference) : `${task.id}.${port.name}`;
+    const target = inputEndpoint(task.id, port.name, reference.path);
+    const selected = direction === "output" ? resolveOutput(port, reference) : resolveInput(port, target);
+    const label = direction === "output" ? outputLabel(reference) : inputLabel(target);
     const declared = direction === "output" && reference.path?.length && !selected.known && !selected.errors.length;
     const kind = selected.port ? typeLabel(selected.port) + (selected.port.nullable ? " · nullable" : "") + (declared ? " · declared type" : "") : "Type needed";
     dot.setAttribute("aria-label", `${direction === "input" ? "Input" : "Output"} ${label}, ${kind}`); dot.title = `${label} · ${kind}`;
-    if (direction === "input" && graph.externalInputs.some(binding => binding.task === task.id && binding.input === port.name)) dot.classList.add("external");
+    if (direction === "input" && !target.path?.length && graph.externalInputs.some(binding => binding.task === task.id && binding.input === port.name)) dot.classList.add("external");
+    dot.dataset.path = JSON.stringify(reference.path || []);
     if (direction === "output") {
-      dot.dataset.path = JSON.stringify(reference.path || []);
       dot.addEventListener("pointerdown", event => {if (event.button === 0) {event.preventDefault(); event.stopPropagation(); beginWire(reference, event);}});
       dot.addEventListener("click", event => {if (event.detail === 0) beginWire(reference);});
       portElements.set("out:" + outputKey(reference), dot);
     } else {
-      dot.addEventListener("click", event => {event.stopPropagation(); if (wire) finishWire(task.id, port.name, event); else onSelect({task: task.id, port: port.name});});
-      portElements.set(`in:${task.id}:${port.name}`, dot);
+      dot.addEventListener("click", event => {event.stopPropagation(); if (wire) finishWire(target, event); else onSelect({task: task.id, port: port.name});});
+      portElements.set("in:" + inputKey(target), dot);
     }
     return dot;
   }
-  function sourceReferences(task, port) {
+  function sourceReferences(task, port, direction = "output") {
     const references = new Map();
+    if (direction === "input") {
+      for (const to of graph.connections.map(edge => edge.to)) {
+        if (to.task !== task.id || to.input !== port.name || !to.path?.length) continue;
+        references.set(inputKey(to), {task: task.id, output: port.name, path: to.path});
+      }
+      for (const ref of inputIndexes.get(rootKey(task.id, port.name))?.values() || []) references.set(fieldKey("input", ref), ref);
+      return [...references.values()];
+    }
     for (const reference of [...graph.connections.map(edge => edge.from), ...extraOutputs]) {
       if (reference.task === task.id && reference.output === port.name && reference.path?.length) references.set(outputKey(reference), reference);
     }
@@ -198,11 +211,32 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     panel.append(heading);
     const list = el("div", "output-tree-list"); list.setAttribute("role", "tree"); list.setAttribute("aria-label", `Fields of ${direction} ${task.id}.${port.name}`);
     const search = el("input", "output-field-search"); search.type = "search"; search.value = searches.get(key) || ""; search.placeholder = "Find a field"; search.setAttribute("aria-label", `Find fields in ${task.id}.${port.name}`); panel.append(search, list);
-    const sources = output ? sourceReferences(task, port) : [];
+    const sources = sourceReferences(task, port, direction);
     const rootDetails = childReferences(task, port, root, sources);
+    function inputIndexControl(reference) {
+      const row = el("div", "input-array-index");
+      const input = el("input"); input.type = "text"; input.inputMode = "numeric"; input.placeholder = "Item index";
+      input.setAttribute("aria-label", `Item index for input ${fieldLabel(reference)}`);
+      const add = button("Add index", "plus", "ghost", doc);
+      const choose = () => {
+        const value = input.value.trim(), index = Number(value);
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(index)) {onNotice("Enter a nonnegative integer item index."); return;}
+        const path = [...reference.path, index], selected = resolveInput(port, inputEndpoint(task.id, port.name, path));
+        if (!selected.port || selected.errors.length) {onNotice("This index is not defined by the input array schema."); return;}
+        const ref = {task: task.id, output: port.name, path}, key = rootKey(task.id, port.name);
+        const list = inputIndexes.get(key) || new Map();
+        list.set(JSON.stringify(path), ref); inputIndexes.set(key, list);
+        if (reference.path.length) expanded.add(fieldKey("input", reference));
+        renderNodes();
+        portElements.get("in:" + inputKey(inputEndpoint(task.id, port.name, path)))?.focus({preventScroll: true});
+      };
+      input.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); choose();}});
+      add.addEventListener("click", choose);
+      row.append(input, add); return row;
+    }
     function renderRows() {
       list.replaceChildren();
-      if (output) for (const id of portElements.keys()) if (id.startsWith("out:" + key + ":")) portElements.delete(id);
+      for (const id of portElements.keys()) if (id.startsWith((output ? "out:" + key : key) + ":")) portElements.delete(id);
       const term = search.value.trim().toLowerCase(), stack = [...rootDetails.children].reverse(), rows = [];
       const limit = rowLimits.get(key) || 40;
       while (stack.length && rows.length <= limit) {
@@ -247,8 +281,9 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
         kind.title = kind.textContent;
         if (reference.projection && !selected.known && !selected.errors.length) {kind.title = "Declared type: " + withUnits; kind.setAttribute("aria-label", kind.title);}
         row.append(kind);
-        if (output && !reference.examples?.length) row.append(portDot(task, port, "output", reference));
+        if (!reference.examples?.length && (output || !selected.errors.length)) row.append(portDot(task, port, direction, reference));
         list.append(row);
+        if (!output && !term && open && !reference.examples?.length && details.parent.itemIndex != null && reference.path.length < OUTPUT_PATH_LIMIT) list.append(inputIndexControl(reference));
         if (!term && open && addable && reference.path.length < OUTPUT_PATH_LIMIT) {
           const more = button(details.parent.kind === "array" ? "Choose item index…" : "Add nested path…", "plus", "field-add ghost", doc);
           more.style.setProperty("--field-indent", `${Math.min(reference.path.length, 6) * 8}px`);
@@ -256,6 +291,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
           more.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [...reference.path, details.parent.kind === "array" ? 0 : ""]}, true)); list.append(more);
         }
       }
+      if (!output && rootDetails.parent.itemIndex != null && !term) list.append(inputIndexControl(root));
       if (output && rootDetails.parent.kind === "array" && rootDetails.parent.canAdd && !term) {
         const index = button("Choose item index…", "plus", "field-add ghost", doc);
         index.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [0]}, true)); list.append(index);
@@ -362,7 +398,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     }
     if (wire) {
       const target = doc.elementFromPoint(event.clientX, event.clientY)?.closest('[data-direction="input"]');
-      if (target) finishWire(target.dataset.task, target.dataset.port, event);
+      if (target) finishWire(inputEndpoint(target.dataset.task, target.dataset.port, JSON.parse(target.dataset.path || "[]")), event);
       else if (wire.moved) {clearWire(); onNotice("");}
     }
   }
@@ -389,13 +425,12 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       const roots = new Set(graph.tasks.flatMap(task => [...task.inputs.map(port => fieldKey("input", {task: task.id, output: port.name})), ...task.outputs.map(port => rootKey(task.id, port.name))]));
       for (const key of roots) knownRoots.add(key);
       for (const key of [...knownRoots]) if (!roots.has(key)) {knownRoots.delete(key); searches.delete(key); rowLimits.delete(key); for (const branch of [...expanded]) if (branch === key || branch.startsWith(key + ":")) expanded.delete(branch);}
+      for (const key of inputIndexes.keys()) if (!roots.has("in:" + key)) inputIndexes.delete(key);
       const currentPaths = new Set();
-      for (const task of graph.tasks) for (const port of task.outputs) {
-        const key = rootKey(task.id, port.name);
-        knownRoots.add(key);
-        for (const reference of sourceReferences(task, port)) {
-          const pathKey = outputKey(reference); currentPaths.add(pathKey);
-          if (!knownPaths.has(pathKey)) for (let length = 0; length < reference.path.length; length++) expanded.add(outputKey({...reference, path: reference.path.slice(0, length)}));
+      for (const task of graph.tasks) for (const [direction, ports] of [["input", task.inputs], ["output", task.outputs]]) for (const port of ports) {
+        for (const reference of sourceReferences(task, port, direction)) {
+          const pathKey = fieldKey(direction, reference); currentPaths.add(pathKey);
+          if (!knownPaths.has(pathKey)) for (let length = 0; length < reference.path.length; length++) expanded.add(fieldKey(direction, {...reference, path: reference.path.slice(0, length)}));
         }
       }
       knownPaths.clear(); for (const key of currentPaths) knownPaths.add(key);
@@ -409,8 +444,8 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     move(task, value) {positions[task] = value; const node = nodeElements.get(task); if (node) node.style.transform = `translate(${value.x}px, ${value.y}px)`; bounds(); queueDraw();},
     focus(task) {nodeElements.get(task)?.querySelector(".node-heading")?.focus({preventScroll: true});},
     focusConnection(key) {const index = graph.connections.findIndex(edge => edgeKey(edge) === key); edges.querySelector(`[data-connection-index="${index}"]`)?.focus({preventScroll: true});},
-    focusInput(reference) {portElements.get(`in:${reference.task}:${reference.input}`)?.focus({preventScroll: true});},
-    connectionAnchor(reference) {const rect = portElements.get(`in:${reference.task}:${reference.input}`)?.getBoundingClientRect(); return rect ? {clientX: rect.left, clientY: rect.bottom} : null;},
+    focusInput(reference) {portElements.get("in:" + inputKey(reference))?.focus({preventScroll: true});},
+    connectionAnchor(reference) {const rect = portElements.get("in:" + inputKey(reference))?.getBoundingClientRect(); return rect ? {clientX: rect.left, clientY: rect.bottom} : null;},
     cancel: clearWire,
   };
 }

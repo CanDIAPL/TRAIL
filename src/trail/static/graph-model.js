@@ -10,7 +10,13 @@ export const emptyGraph = () => ({id: "my_pipeline", description: "", tasks: [],
 export const validIdentifier = value => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value) && !reserved.has(value);
 export const portKey = (task, port) => `${task}:${port}`;
 export const outputKey = from => `${from.task}:${from.output}${from.path?.length ? ":" + JSON.stringify(from.path) : ""}`;
-export const edgeKey = edge => `${outputKey(edge.from)}>${edge.to.task}:${edge.to.input}`;
+export const inputKey = to => `${to.task}:${to.input}${to.path?.length ? ":" + JSON.stringify(to.path) : ""}`;
+export const edgeKey = edge => `${outputKey(edge.from)}>${inputKey(edge.to)}`;
+export const pathsOverlap = (a = [], b = []) => {
+  const size = Math.min(a.length, b.length);
+  for (let index = 0; index < size; index++) if (a[index] !== b[index]) return false;
+  return true;
+};
 export const OUTPUT_PATH_LIMIT = 128;
 const projectionTypes = new Set(["any", "json", "object", "array", "string", "number", "integer", "boolean", "file", "directory", "table", "argv"]);
 const projectionFields = ["type", "cardinality", "required", "nullable", "units", "semanticType", "mediaType", "nestedSchema", "fileSchema"];
@@ -45,6 +51,15 @@ export function formatOutputPath(path = []) {
   return path.map(token => typeof token === "number" ? `[${token}]` : /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(token) ? `.${token}` : `[${JSON.stringify(token)}]`).join("");
 }
 export const outputLabel = from => `${from.task}.${from.output}${formatOutputPath(from.path || [])}`;
+export const inputLabel = to => `${to.task}.${to.input}${formatOutputPath(to.path || [])}`;
+export function inputReference(to) {
+  const next = {task: to.task, input: to.input};
+  if (own(to, "path")) {
+    const path = outputPath(to.path);
+    if (path.length) next.path = path;
+  }
+  return next;
+}
 
 export function outputReference(from) {
   const next = {task: from.task, output: from.output};
@@ -138,6 +153,10 @@ export function resolveOutput(port, from = {}) {
   } catch (error) {return {known: false, port: null, errors: [{code: error.code || "path_invalid", message: error.message}]};}
 }
 
+export function resolveInput(port, to = {}) {
+  return resolveOutput(port, {task: to.task, output: to.input, ...(own(to, "path") ? {path: to.path} : {})});
+}
+
 /** Immediate children only: deep trees are expanded on demand, never eagerly mounted. */
 export function outputChildren(port, path = []) {
   try {
@@ -224,14 +243,22 @@ export function removeTask(graph, id) {
   };
 }
 
-/** A new wire replaces the single binding for that input, even when incompatible. */
+/** Exact-target replacement is preserved. Ancestor and descendant bindings cannot overlap. */
 export function connect(graph, from, to) {
   const source = graph.tasks.find(task => task.id === from.task)?.outputs.find(port => port.name === from.output);
   const destination = graph.tasks.find(task => task.id === to.task)?.inputs.find(port => port.name === to.input);
-  const selected = resolveOutput(source, from);
-  for (const port of [source, selected.port, destination].filter(Boolean)) {const issue = arrayItemsError(port); if (issue) throw new Error(issue);}
+  to = inputReference(to);
+  const selected = resolveOutput(source, from), target = resolveInput(destination, to);
+  for (const port of [source, selected.port, destination, target.port].filter(Boolean)) {const issue = arrayItemsError(port); if (issue) throw new Error(issue);}
   if (selected.errors.some(error => error.code === "array_items_required")) throw new Error("Choose array item type.");
-  const existing = graph.connections.filter(edge => edge.to.task !== to.task || edge.to.input !== to.input);
+  const targetKey = inputKey(to);
+  for (const edge of graph.connections) {
+    if (edge.to.task === to.task && edge.to.input === to.input && inputKey(edge.to) !== targetKey && pathsOverlap(edge.to.path, to.path)) {
+      throw new Error("Destination bindings overlap. Remove the whole or parent field wire before connecting its child.");
+    }
+  }
+  if (to.path?.length && graph.externalInputs.some(input => input.task === to.task && input.input === to.input)) throw new Error("Remove the whole run-input binding before connecting its fields.");
+  const existing = graph.connections.filter(edge => inputKey(edge.to) !== targetKey);
   if (existing.length >= LIMITS.connections) throw new Error("A pipeline supports up to 64 connections.");
   return {...graph,
     connections: [...existing, {from: outputReference(from), to: {...to}}],
@@ -303,14 +330,16 @@ export function localValidation(graph, baseTypes = []) {
   }
   for (const edge of graph.connections) {
     const key = portKey(edge.to.task, edge.to.input);
-    incoming.set(key, (incoming.get(key) || 0) + 1);
+    if (!incoming.has(key)) incoming.set(key, []);
+    incoming.get(key).push(edge);
   }
   const connections = graph.connections.map((edge, index) => {
     const output = tasks.get(edge.from.task)?.outputs.find(port => port.name === edge.from.output);
     const input = tasks.get(edge.to.task)?.inputs.find(port => port.name === edge.to.input);
-    const selected = resolveOutput(output, edge.from);
-    const result = selected.errors.length ? {compatible: false, status: "incompatible", errors: [...selected.errors], warnings: []} : connectionCompatibility(selected.port, input, edge, (source, target) => compatiblePorts(source, target, baseTypes));
-    if ((incoming.get(portKey(edge.to.task, edge.to.input)) || 0) > 1) result.errors.push(problem("duplicate_binding", "Input already connected"));
+    const selected = resolveOutput(output, edge.from), target = resolveInput(input, edge.to);
+    const failures = [...selected.errors, ...target.errors];
+    const result = failures.length ? {compatible: false, status: "incompatible", errors: failures, warnings: []} : connectionCompatibility(selected.port, target.port, edge, (source, targetPort) => compatiblePorts(source, targetPort, baseTypes));
+    if (incoming.get(portKey(edge.to.task, edge.to.input)).some(other => other !== edge && pathsOverlap(other.to.path, edge.to.path))) result.errors.push(problem("duplicate_binding", "Destination bindings overlap"));
     if (reaches(edge.to.task, edge.from.task)) result.errors.push(problem("cycle", "Connection makes a loop"));
     return {...result, index, compatible: !result.errors.length, status: result.errors.some(error => error.code !== "numeric_mismatch_ack_required") ? "incompatible" : result.status};
   });
@@ -394,7 +423,7 @@ export function importDraft(value) {
   });
   const connections = pipeline.connections.map(edge => {
     if (!edge || !validIdentifier(edge.from?.task) || !validIdentifier(edge.from?.output) || !validIdentifier(edge.to?.task) || !validIdentifier(edge.to?.input)) throw new Error("A connection has an invalid port reference.");
-    return {from: outputReference(edge.from), to: {task: edge.to.task, input: edge.to.input}, ...conversionFields(edge)};
+    return {from: outputReference(edge.from), to: inputReference(edge.to), ...conversionFields(edge)};
   });
   const externalInputs = (pipeline.externalInputs || []).map(input => {
     if (!validIdentifier(input?.task) || !validIdentifier(input?.input)) throw new Error("A run input has an invalid reference.");

@@ -1,5 +1,6 @@
 """Nested output contracts and generated wrappers; all values are offline fixtures."""
 
+import ast
 import copy
 import json
 import unittest
@@ -303,6 +304,11 @@ class GeneratedButlerProjectionTests(unittest.TestCase):
             return {"summary": received}
 
         first, second = graph["pipeline"]["tasks"]
+        nested_destination = any(edge["to"].get("path") for edge in graph["pipeline"]["connections"])
+        if nested_destination:
+            def consume(parameters, settings):
+                calls.append(copy.deepcopy(settings))
+                return {"summary": settings}
         entries = {
             first["adapter"]: Adapter(first["adapter"], produce, "Offline producer", (), tuple(first["outputs"])),
             second["adapter"]: Adapter(second["adapter"], consume, "Offline consumer", tuple(second["inputs"]), tuple(second["outputs"])),
@@ -320,9 +326,11 @@ class GeneratedButlerProjectionTests(unittest.TestCase):
             self.assertEqual(pipeline.dataset_types["producer_payload"].dataset_type.storageClass_name, "StructuredDataDict")
             producer, consumer = module.ProducerTask(), module.ConsumerTask()
             consumer_connections = consumer.config.ConnectionsClass(config=consumer.config)
-            self.assertEqual(consumer_connections.inputs, {"whole"})
-            self.assertEqual(consumer_connections.whole.storageClass, "StructuredDataDict")
-            self.assertFalse(consumer_connections.whole.multiple)
+            input_alias = "trailFieldSource1" if nested_destination else "whole"
+            self.assertEqual(consumer_connections.inputs, {input_alias})
+            connection = getattr(consumer_connections, input_alias)
+            self.assertEqual(connection.storageClass, "StructuredDataDict")
+            self.assertFalse(connection.multiple)
             producer_quantum = makeQuantum(producer, butler, {}, {"payload": {}})
             if payload is not None and expected_error:
                 # A legacy persisted envelope can predate recursive producer
@@ -331,7 +339,7 @@ class GeneratedButlerProjectionTests(unittest.TestCase):
                 butler.put(wrap_value(payload), ref)
             else:
                 runTestQuantum(producer, butler, producer_quantum, mockRun=False)
-            quantum = makeQuantum(consumer, butler, {}, {"whole": {}, "summary": {}})
+            quantum = makeQuantum(consumer, butler, {}, {input_alias: {}, "summary": {}})
             self.assertEqual(sum(len(refs) for refs in quantum.inputs.values()), 1)
             with patch.object(butler, "get", wraps=butler.get) as reads, patch("trail.adapters.unwrap_value", wraps=unwrap_value) as unwrap:
                 if expected_error:
@@ -356,6 +364,11 @@ class GeneratedButlerProjectionTests(unittest.TestCase):
         self.assertIs(stored["flag"], False)
         self.assertIs(stored["nothing"], None)
 
+    def test_generated_nested_destination_delivers_only_the_selected_data_in_one_real_quantum(self):
+        stored = self.exercise(graph=DestinationProjectionTests.make_graph())
+        self.assertEqual(stored, {"subset": ROOT["branch"]["inner"], "count": 0,
+                                  "a/b": {"~": {"0": "literal-key"}}, "scores": [0]})
+
     def test_generated_missing_path_fails_before_adapter_without_default(self):
         graph = fixture()
         graph["pipeline"]["connections"][2]["from"].update(path=["missing", 0], projection={"type": "integer"})
@@ -369,3 +382,92 @@ class GeneratedButlerProjectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DestinationProjectionTests(unittest.TestCase):
+    @staticmethod
+    def make_graph():
+        graph = fixture()
+        graph["pipeline"]["tasks"][1]["inputs"] = [{
+            "name": "settings", "type": "object", "nestedSchema": {
+                "type": "object", "required": ["subset", "count"], "properties": {
+                    "subset": SCHEMA["properties"]["branch"]["properties"]["inner"],
+                    "count": {"type": "integer"},
+                    "a/b": {"type": "object", "properties": {"~": {"type": "object", "properties": {"0": {"type": "string"}}}}},
+                    "scores": {"type": "array", "items": {"type": "integer"}},
+                },
+            },
+        }]
+        graph["pipeline"]["connections"] = [
+            {"from": {"task": "producer", "output": "payload", "path": old}, "to": {"task": "consumer", "input": "settings", "path": new}}
+            for old, new in [
+                (["branch", "inner"], ["subset"]),
+                (["branch", "inner", "items", 0, "score"], ["count"]),
+                (["a.b", "a/b", "~", "", "0"], ["a/b", "~", "0"]),
+                (["branch", "inner", "items", 0, "score"], ["scores", 0]),
+            ]
+        ]
+        return graph
+
+    @staticmethod
+    def compile(graph):
+        return compile_graph(graph, {"test.producer.v1", "test.consumer.v1"})
+
+    def test_disjoint_paths_project_exact_subset_into_one_structured_argument(self):
+        graph = self.make_graph()
+        compiled = self.compile(graph)
+        self.assertEqual(compiled["source"].count("cT.Input("), 1)
+        self.assertEqual(compiled["manifest"]["connections"], graph["pipeline"]["connections"])
+        generated = ast.parse(compiled["source"])
+        call = next(node for node in ast.walk(generated) if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name) and node.func.id == "dispatch_bound"
+                    and ast.literal_eval(node.args[0]) == "test.consumer.v1")
+        bindings = json.loads(ast.literal_eval(call.args[3].args[0]))
+        alias, = {binding["connection"] for binding in bindings}
+        result = prepare_inputs({alias: wrap_value(ROOT)}, list(reversed(bindings)))
+        self.assertEqual(result, {"settings": {"subset": ROOT["branch"]["inner"], "count": 0,
+                                             "a/b": {"~": {"0": "literal-key"}}, "scores": [0]}})
+        self.assertNotIn("schemaVersion", result["settings"])
+        with self.assertRaisesRegex(ValidationError, "has no source dataset"):
+            prepare_inputs({alias: None}, bindings)
+        with self.assertRaisesRegex(ValidationError, "sparse array"):
+            prepare_inputs({alias: wrap_value(ROOT)}, [*bindings[:-1], {**bindings[-1], "targetPath": ["scores", 2]}])
+        with self.assertRaises(ValidationError):
+            prepare_inputs({alias: wrap_value(ROOT)}, bindings[1:])
+
+    def test_separate_output_datasets_assemble_one_argument_and_root_run_input_is_exclusive(self):
+        graph = self.make_graph()
+        producer, consumer = graph["pipeline"]["tasks"]
+        producer["outputs"].append({"name": "otherCount", "type": "integer"})
+        graph["pipeline"]["connections"][1]["from"] = {"task": "producer", "output": "otherCount"}
+        compiled = self.compile(graph)
+        self.assertEqual(compiled["source"].count("cT.Input("), 2)
+        generated = ast.parse(compiled["source"])
+        call = next(node for node in ast.walk(generated) if isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name) and node.func.id == "dispatch_bound"
+                    and ast.literal_eval(node.args[0]) == "test.consumer.v1")
+        bindings = json.loads(ast.literal_eval(call.args[3].args[0]))
+        alias = {binding["dataset"]: binding["connection"] for binding in bindings}
+        self.assertEqual(len(set(alias.values())), 2)
+        result = prepare_inputs({alias["producer_payload"]: wrap_value(ROOT), alias["producer_otherCount"]: wrap_value(9)}, bindings)
+        self.assertEqual(result["settings"], {"subset": ROOT["branch"]["inner"], "count": 9,
+                                              "a/b": {"~": {"0": "literal-key"}}, "scores": [0]})
+        graph["pipeline"]["externalInputs"] = [{"task": "consumer", "input": "settings"}]
+        with self.assertRaisesRegex(ValidationError, "External input is duplicate, connected"):
+            self.compile(graph)
+
+    def test_overlapping_ancestor_and_declared_paths_and_type_errors(self):
+        graph = self.make_graph()
+        edges = graph["pipeline"]["connections"]
+        edges.append({**edges[1], "to": {"task": "consumer", "input": "settings", "path": ["subset", "items", 0, "score"]}})
+        with self.assertRaisesRegex(ValidationError, "overlap"):
+            self.compile(graph)
+        edges.pop()
+        for path in (["missing"], ["scores", "*"], ["a/b", "~", 0]):
+            with self.subTest(path=path), self.assertRaisesRegex(ValidationError, "declared path"):
+                edges[1]["to"]["path"] = path
+                self.compile(graph)
+        edges[1]["to"]["path"] = ["a/b", "~", "0"]
+        edges.pop(2)
+        with self.assertRaises(ValidationError):
+            self.compile(graph)
