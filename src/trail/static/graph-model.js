@@ -149,6 +149,7 @@ export function outputChildren(port, path = []) {
     };
     if (selected.type === "array") return {
       kind: "array", canAdd: selected.schema.items !== false,
+      itemIndex: schemaObject(selected.schema.items) ? (selected.schema.prefixItems?.length || 0) : null,
       children: (Array.isArray(selected.schema.prefixItems) ? selected.schema.prefixItems : []).map((_, index) => ({path: [...path, index], token: index})),
     };
     return {children: [], kind: selected.type, canAdd: false};

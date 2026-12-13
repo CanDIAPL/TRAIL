@@ -388,3 +388,59 @@ test('keyboard branch expansion retains a navigable field focus after rebuilding
     toggle.focus(); toggle.dispatch('keydown', {key: 'ArrowRight'}); assert.equal(runtime.doc.activeElement, labelled(runtime, 'Inspect AstroPhot.fit.target'));
   } finally {runtime.restore();}
 });
+
+
+test('port labels expand input and output structure inside the node, one level at a time', async () => {
+  const nested = {type: 'object', properties: {
+    observation: {type: 'object', properties: {
+      rows: {type: 'array', prefixItems: [{type: 'string'}], items: {type: 'object', properties: {flux: {type: 'number', units: 'Jy'}}}},
+    }},
+    count: {type: 'integer'},
+  }};
+  const runtime = await boot([tools[0], {...tools[1], inputs: [...tools[1].inputs, port('config', 'object', {nestedSchema: nested})], outputs: [port('config', 'object', {nestedSchema: nested})]}]);
+  try {
+    addTools(runtime);
+    const node = runtime.doc.querySelectorAll('.graph-node').find(node => node.dataset.taskId === 'Consumer');
+    assert.equal(node.querySelector('.node-field-explorer'), null);
+    labelled(runtime, 'Explore fields of input Consumer.config').querySelector('.port-name').parentElement.parentElement.click();
+    const current = () => runtime.doc.querySelectorAll('.graph-node').find(node => node.dataset.taskId === 'Consumer');
+    const inputPanel = () => current().querySelector('.input-tree');
+    assert.equal(inputPanel().parentElement.parentElement, current());
+    const names = () => inputPanel().querySelectorAll('.nested-output-label').map(el => el.textContent);
+    assert.deepEqual(names(), ['observation', 'count']);
+    labelled(runtime, 'Inspect input Consumer.config.observation').click();
+    assert.deepEqual(names(), ['observation', 'rows', 'count']);
+    labelled(runtime, 'Inspect input Consumer.config.observation.rows').click();
+    assert.deepEqual(names(), ['observation', 'rows', '[0]', 'Array item', 'count']);
+    labelled(runtime, 'Inspect input Consumer.config.observation.rows[item]').click();
+    assert.deepEqual(names(), ['observation', 'rows', '[0]', 'Array item', 'flux', 'count']);
+    assert.match(labelled(runtime, 'Inspect input Consumer.config.observation.rows[item].flux').closest('.output-tree-row').textContent, /Jy/);
+    assert.equal(inputPanel().querySelectorAll('.port-dot').length, 0);
+    labelled(runtime, 'Explore fields of Consumer.config').click();
+    assert.ok(current().querySelector('.output-tree'));
+    assert.deepEqual(current().querySelector('.output-tree').querySelectorAll('.nested-output-label').map(el => el.textContent), ['observation', 'count']);
+    assert.ok(current().querySelector('.node-ports .input-expand'));
+    labelled(runtime, 'Explore fields of input Consumer.config').click();
+    assert.equal(current().querySelector('.input-tree'), null);
+    assert.ok(current().querySelector('.output-tree'));
+    assert.equal((await exportDraft(runtime)).pipeline.connections.length, 0);
+  } finally {runtime.restore();}
+});
+
+test('generic array item schema is not wired as a real output index', async () => {
+  const nestedSchema = {type: 'array', items: {type: 'object', properties: {flux: {type: 'number'}}}};
+  const runtime = await boot([{...tools[0], outputs: [{...ports.fit, type: 'array', nestedSchema}]}, tools[1]]);
+  try {
+    addTools(runtime); openRoot(runtime);
+    assert.equal(dot(runtime, [0]), undefined);
+    labelled(runtime, 'Inspect AstroPhot.fit[item]').click();
+    assert.ok(labelled(runtime, 'Inspect AstroPhot.fit[item].flux'));
+    assert.equal(dot(runtime, [0, 'flux']), undefined);
+    assert.ok(runtime.doc.querySelector('.field-add'));
+    addPath(runtime, [0, 'flux']);
+    assert.ok(dot(runtime, [0, 'flux']));
+    wire(runtime, [0, 'flux'], 'value');
+    assert.deepEqual((await exportDraft(runtime)).pipeline.connections[0].from.path, [0, 'flux']);
+  } finally {runtime.restore();}
+});
+

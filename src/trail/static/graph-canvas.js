@@ -1,5 +1,5 @@
 import {button, element, icon, svg} from "./ui.js";
-import {edgeKey, outputKey, outputLabel, outputChildren, resolveOutput, formatOutputPath} from "./graph-model.js";
+import {edgeKey, outputKey, outputLabel, outputChildren, resolveOutput, formatOutputPath, OUTPUT_PATH_LIMIT} from "./graph-model.js";
 
 const shortErrors = {
   numeric_mismatch_ack_required: "Choose how to handle numeric types", numeric_mismatch: "Numeric types differ", conversion_unavailable: "Converter needs updating", conversion_invalid: "Invalid converter",
@@ -159,80 +159,115 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     }
     return [...references.values()];
   }
-  function childReferences(task, port, path) {
+  const fieldKey = (direction, reference) => (direction === "input" ? "in:" : "") + outputKey(reference) + (reference.examples?.length ? ":schema:" + reference.examples.join(",") : "");
+  const fieldLabel = reference => reference.examples?.length
+    ? reference.task + "." + reference.output + reference.path.map((token, i) => reference.examples.includes(i) ? "[item]" : formatOutputPath([token])).join("")
+    : outputLabel(reference);
+  function childReferences(task, port, reference, sources) {
+    const path = reference.path, examples = reference.examples;
     const values = new Map(), parent = outputChildren(port, path);
-    for (const child of parent.children) values.set(JSON.stringify(child.path), {task: task.id, output: port.name, path: child.path});
-    for (const reference of sourceReferences(task, port)) {
-      if (reference.path.length <= path.length || !samePrefix(reference.path, path)) continue;
-      const childPath = reference.path.slice(0, path.length + 1), exact = reference.path.length === childPath.length;
+    for (const child of parent.children) values.set(JSON.stringify(child.path), {task: task.id, output: port.name, path: child.path, ...(examples?.length ? {examples} : {})});
+    if (!examples?.length) for (const saved of sources) {
+      if (saved.path.length <= path.length || !samePrefix(saved.path, path)) continue;
+      const childPath = saved.path.slice(0, path.length + 1), exact = saved.path.length === childPath.length;
       const key = JSON.stringify(childPath);
-      if (exact || !values.has(key)) values.set(key, exact ? reference : {task: task.id, output: port.name, path: childPath});
+      if (exact || !values.has(key)) values.set(key, exact ? saved : {task: task.id, output: port.name, path: childPath});
     }
-    return {parent, children: [...values.values()]};
+    const children = [...values.values()];
+    if (parent.itemIndex != null) children.push({task: task.id, output: port.name, path: [...path, parent.itemIndex], examples: [...(examples || []), path.length]});
+    return {parent, children};
   }
-  function toggleBranch(reference, force, focusField = false) {
-    clearWire(); const key = outputKey(reference), open = force ?? !expanded.has(key);
+  function toggleBranch(reference, direction, force, focusField = false) {
+    clearWire(); const key = fieldKey(direction, reference), open = force ?? !expanded.has(key);
     open ? expanded.add(key) : expanded.delete(key); renderNodes();
-    const toggle = [...nodes.querySelectorAll("[data-output-branch]")].find(node => node.dataset.outputBranch === key);
+    const toggle = [...nodes.querySelectorAll("[data-port-branch]")].find(node => node.dataset.portBranch === key);
     (focusField ? toggle?.parentElement.querySelector(".nested-output-label") : toggle)?.focus({preventScroll: true});
   }
-  function outputTree(task, port) {
-    const key = rootKey(task.id, port.name), panel = el("section", "output-tree"); panel.dataset.outputTree = key;
-    const heading = el("div", "output-tree-heading"); heading.append(el("strong", "", port.name + " fields"));
-    const add = button("Path", "plus", "output-add-path ghost", doc); add.setAttribute("aria-label", `Add a field path to ${task.id}.${port.name}`);
-    add.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [""]}, true)); heading.append(add); panel.append(heading);
-    const search = el("input", "output-field-search"); search.type = "search"; search.value = searches.get(key) || ""; search.placeholder = "Find a field"; search.setAttribute("aria-label", `Find fields in ${task.id}.${port.name}`); panel.append(search);
-    const list = el("div", "output-tree-list"); list.setAttribute("role", "tree"); list.setAttribute("aria-label", `Fields of ${task.id}.${port.name}`); panel.append(list);
+  function fieldTree(task, port, direction) {
+    const output = direction === "output", root = {task: task.id, output: port.name, path: []};
+    const key = fieldKey(direction, root), panel = el("section", "node-field-tree " + (output ? "output-tree" : "input-tree"));
+    panel.dataset[output ? "outputTree" : "inputTree"] = key;
+    panel.setAttribute("aria-label", direction + " " + port.name + " structure");
+    const heading = el("div", "output-tree-heading");
+    const title = el("div", "field-tree-title");
+    title.append(el("span", "field-direction " + direction, output ? "Output" : "Input"), el("strong", "", port.name)); heading.append(title);
+    if (output) {
+      const add = button("Path", "plus", "output-add-path ghost", doc); add.setAttribute("aria-label", `Add a field path to ${task.id}.${port.name}`);
+      add.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [""]}, true)); heading.append(add);
+    }
+    panel.append(heading);
+    const list = el("div", "output-tree-list"); list.setAttribute("role", "tree"); list.setAttribute("aria-label", `Fields of ${direction} ${task.id}.${port.name}`);
+    const search = el("input", "output-field-search"); search.type = "search"; search.value = searches.get(key) || ""; search.placeholder = "Find a field"; search.setAttribute("aria-label", `Find fields in ${task.id}.${port.name}`); panel.append(search, list);
+    const sources = output ? sourceReferences(task, port) : [];
+    const rootDetails = childReferences(task, port, root, sources);
     function renderRows() {
       list.replaceChildren();
-      for (const [id, dot] of portElements) if (id.startsWith("out:" + key + ":")) portElements.delete(id);
-      const term = search.value.trim().toLowerCase(), stack = [...childReferences(task, port, []).children].reverse(), rows = [];
-      let examined = 0;
-      while (stack.length && examined++ < 10000) {
-        const reference = stack.pop(), details = childReferences(task, port, reference.path);
-        const selected = resolveOutput(port, reference), expandable = reference.path.length < 128 && (details.children.length || details.parent.canAdd);
-        if (!term || outputLabel(reference).toLowerCase().includes(term) || (selected.port?.type || "").includes(term)) rows.push({reference, details, selected, expandable});
-        if (reference.path.length < 128 && (term || expanded.has(outputKey(reference)))) stack.push(...[...details.children].reverse());
-      }
+      if (output) for (const id of portElements.keys()) if (id.startsWith("out:" + key + ":")) portElements.delete(id);
+      const term = search.value.trim().toLowerCase(), stack = [...rootDetails.children].reverse(), rows = [];
       const limit = rowLimits.get(key) || 40;
-      for (const {reference, details, selected, expandable} of rows.slice(0, limit)) {
-        const row = el("div", "output-tree-row" + (selected.errors.length ? " unresolved" : "")); row.setAttribute("role", "treeitem"); row.setAttribute("aria-level", String(reference.path.length));
-        row.style.setProperty("--field-indent", `${Math.min(reference.path.length - 1, 5) * 9}px`); row.dataset.outputPath = JSON.stringify(reference.path);
-        if (expandable) row.setAttribute("aria-expanded", String(expanded.has(outputKey(reference))));
+      while (stack.length && rows.length <= limit) {
+        const reference = stack.pop(), details = childReferences(task, port, reference, sources);
+        const selected = resolveOutput(port, reference), addable = output && !reference.examples?.length && details.parent.canAdd;
+        const branch = fieldKey(direction, reference), open = expanded.has(branch);
+        const expandable = reference.path.length < OUTPUT_PATH_LIMIT && Boolean(details.children.length || addable);
+        if (!term || fieldLabel(reference).toLowerCase().includes(term) || (selected.port?.type || "").includes(term)) rows.push({reference, selected, details, expandable, addable, open});
+        if (reference.path.length < OUTPUT_PATH_LIMIT && (term || open)) for (let index = details.children.length - 1; index >= 0; index--) stack.push(details.children[index]);
+      }
+      for (const {reference, selected, details, expandable, addable, open} of rows.slice(0, limit)) {
+        const row = el("div", "output-tree-row" + (selected.errors.length && output && !reference.examples?.length ? " unresolved" : ""));
+        row.setAttribute("role", "treeitem"); row.setAttribute("aria-level", String(reference.path.length));
+        row.style.setProperty("--field-indent", `${Math.min(reference.path.length - 1, 6) * 8}px`);
+        row.dataset[output && !reference.examples?.length ? "outputPath" : "schemaPath"] = JSON.stringify(reference.path);
+        if (expandable) row.setAttribute("aria-expanded", String(open));
         const toggle = button("", expandable ? "chevron" : null, "field-expand" + (expandable ? "" : " placeholder"), doc);
-        toggle.disabled = !expandable; toggle.dataset.outputBranch = outputKey(reference); toggle.setAttribute("aria-label", `Explore ${outputLabel(reference)}`);
-        toggle.addEventListener("click", () => toggleBranch(reference)); row.append(toggle);
-        const token = reference.path.at(-1), name = typeof token === "number" ? `[${token}]` : token === "" ? '""' : token;
-        const label = button(name, null, "nested-output-label", doc); label.title = outputLabel(reference); label.setAttribute("aria-label", `Inspect ${outputLabel(reference)}`);
-        label.addEventListener("click", () => onSelect({...reference}));
+        toggle.disabled = !expandable; toggle.dataset.portBranch = fieldKey(direction, reference);
+        if (output && !reference.examples?.length) toggle.dataset.outputBranch = outputKey(reference);
+        toggle.setAttribute("aria-label", `${open ? "Collapse" : "Expand"} ${fieldLabel(reference)}`);
+        if (expandable) toggle.setAttribute("aria-expanded", String(open));
+        toggle.addEventListener("click", () => toggleBranch(reference, direction)); row.append(toggle);
+        const token = reference.path.at(-1), example = reference.examples?.includes(reference.path.length - 1);
+        const name = example ? "Array item" : typeof token === "number" ? `[${token}]` : token === "" ? '""' : token;
+        const selectable = output && !reference.examples?.length;
+        const label = expandable || selectable ? button(name, null, "nested-output-label", doc) : el("span", "nested-output-label schema-leaf", name);
+        label.title = fieldLabel(reference); label.setAttribute("aria-label", `Inspect ${output ? "" : "input "}${fieldLabel(reference)}`);
+        if (!expandable && !selectable) label.tabIndex = 0;
+        if (expandable) label.setAttribute("aria-expanded", String(open));
+        if (expandable || selectable) label.addEventListener("click", () => expandable ? toggleBranch(reference, direction, undefined, true) : onSelect({...reference}));
         const navigate = event => {
-          if (expandable && ["ArrowRight", "ArrowLeft"].includes(event.key)) {event.preventDefault(); toggleBranch(reference, event.key === "ArrowRight", true);}
+          if (expandable && ["ArrowRight", "ArrowLeft"].includes(event.key)) {event.preventDefault(); toggleBranch(reference, direction, event.key === "ArrowRight", true);}
           else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
             event.preventDefault(); const labels = [...list.querySelectorAll(".nested-output-label")], current = labels.indexOf(label);
             const next = event.key === "Home" ? 0 : event.key === "End" ? labels.length - 1 : Math.max(0, Math.min(labels.length - 1, current + (event.key === "ArrowDown" ? 1 : -1))); labels[next]?.focus();
           }
         };
         label.addEventListener("keydown", navigate); toggle.addEventListener("keydown", navigate); row.append(label);
-        const kind = el("small", "nested-output-type", selected.port ? typeLabel(selected.port) + (selected.port.nullable ? "?" : "") : "Type needed");
-        if (reference.projection && !selected.known && !selected.errors.length) {kind.title = "Declared type: " + typeLabel(selected.port); kind.setAttribute("aria-label", kind.title);}
-        row.append(kind, portDot(task, port, "output", reference)); list.append(row);
-        if (!term && expanded.has(outputKey(reference)) && details.parent.canAdd && reference.path.length < 128) {
+        const type = selected.port ? typeLabel(selected.port) : "";
+        const units = selected.port?.units, withUnits = units && !type.includes(` · ${units}`) ? type + " · " + units : type;
+        const kind = el("small", "nested-output-type", selected.port ? withUnits + (selected.port.nullable ? "?" : "") : selectable ? "Type needed" : "Not declared");
+        kind.title = kind.textContent;
+        if (reference.projection && !selected.known && !selected.errors.length) {kind.title = "Declared type: " + withUnits; kind.setAttribute("aria-label", kind.title);}
+        row.append(kind);
+        if (output && !reference.examples?.length) row.append(portDot(task, port, "output", reference));
+        list.append(row);
+        if (!term && open && addable && reference.path.length < OUTPUT_PATH_LIMIT) {
           const more = button(details.parent.kind === "array" ? "Choose item index…" : "Add nested path…", "plus", "field-add ghost", doc);
+          more.style.setProperty("--field-indent", `${Math.min(reference.path.length, 6) * 8}px`);
           more.setAttribute("aria-label", `Add a nested path under ${outputLabel(reference)}`);
           more.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [...reference.path, details.parent.kind === "array" ? 0 : ""]}, true)); list.append(more);
         }
       }
-      const root = outputChildren(port);
-      if (root.kind === "array" && !term) {
+      if (output && rootDetails.parent.kind === "array" && rootDetails.parent.canAdd && !term) {
         const index = button("Choose item index…", "plus", "field-add ghost", doc);
         index.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [0]}, true)); list.append(index);
       }
       if (rows.length > limit) {
-        const more = button(`Show ${Math.min(40, rows.length - limit)} more fields`, null, "field-more ghost", doc);
-        more.addEventListener("click", () => {rowLimits.set(key, limit + 40); renderRows();}); list.append(more);
+        const more = button("Show more fields", null, "field-more ghost", doc);
+        more.addEventListener("click", () => {
+          rowLimits.set(key, limit + 40); renderRows();
+          list.querySelectorAll(".nested-output-label")[limit]?.focus({preventScroll: true});
+        }); list.append(more);
       }
-      if (!rows.length) list.append(el("p", "output-fields-empty", term ? "No matching fields. Add an exact path if the schema is unknown." : "No fields are declared. Add an exact path and its type."));
-      if (stack.length) list.append(el("p", "output-fields-empty", "This search is large. Browse a branch or add its exact path."));
+      if (!rows.length) list.append(el("p", "output-fields-empty", term ? "No matching declared fields." : !rootDetails.parent.canAdd ? "This type declares no fields." : output ? "No fields are declared. Add an exact path and its type." : "No fields are declared for this input."));
       bounds(); queueDraw();
     }
     search.addEventListener("input", () => {searches.set(key, search.value); rowLimits.delete(key); renderRows();}); renderRows();
@@ -274,19 +309,22 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       const column = el("div", "port-column " + kind);
       for (const port of task[kind]) {
         const item = el("div", "port");
-        item.append(el("span", "port-name", port.name), el("span", "port-type", typeLabel(port)));
         const direction = kind === "inputs" ? "input" : "output";
-        if (direction === "output") {
-          const state = outputChildren(port);
-          const hasPaths = sourceReferences(task, port).some(ref => ref.path?.length);
-          if (state.children.length || state.canAdd || hasPaths) {
-            const toggle = button("", "chevron", "output-expand", doc);
-            toggle.dataset.outputBranch = rootKey(task.id, port.name);
-            toggle.setAttribute("aria-label", `Explore fields of ${task.id}.${port.name}`);
-            toggle.setAttribute("aria-expanded", String(expanded.has(rootKey(task.id, port.name))));
-            toggle.addEventListener("click", event => {event.stopPropagation(); toggleBranch({task: task.id, output: port.name});}); item.append(toggle);
-          }
-        }
+        const reference = {task: task.id, output: port.name};
+        const state = outputChildren(port);
+        const hasPaths = direction === "output" && sourceReferences(task, port).length;
+        const inspectable = state.children.length || state.itemIndex != null || ["object", "array"].includes(state.kind) || direction === "output" && (state.canAdd || hasPaths);
+        const name = el("span", "port-name", port.name), type = el("span", "port-type", typeLabel(port));
+        if (inspectable) {
+          const root = fieldKey(direction, reference), open = expanded.has(root);
+          const toggle = button("", "chevron", "port-expand " + (direction === "output" ? "output-expand" : "input-expand"), doc);
+          const label = el("span", "port-expand-label"); label.append(name, type); toggle.append(label);
+          toggle.dataset.portBranch = root;
+          if (direction === "output") toggle.dataset.outputBranch = root;
+          toggle.setAttribute("aria-label", direction === "output" ? `Explore fields of ${task.id}.${port.name}` : `Explore fields of input ${task.id}.${port.name}`);
+          toggle.setAttribute("aria-expanded", String(open));
+          toggle.addEventListener("click", event => {event.stopPropagation(); toggleBranch(reference, direction);}); item.append(toggle);
+        } else item.append(name, type);
         const dot = portDot(task, port, direction);
         item.append(dot); column.append(item);
       }
@@ -294,7 +332,11 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       rows.append(column);
     }
     node.append(rows);
-    for (const port of task.outputs) if (expanded.has(rootKey(task.id, port.name))) node.append(outputTree(task, port));
+    const fields = el("div", "node-field-explorer");
+    for (const [direction, ports] of [["input", task.inputs], ["output", task.outputs]]) for (const port of ports) {
+      if (expanded.has(fieldKey(direction, {task: task.id, output: port.name}))) fields.append(fieldTree(task, port, direction));
+    }
+    if (fields.childElementCount || fields.children.length) node.append(fields);
     node.addEventListener("click", event => {if (!event.target.closest("button")) onSelect({task: task.id});});
     nodeElements.set(task.id, node);
     return node;
@@ -344,7 +386,8 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
   return {
     render(nextGraph, nextPositions, nextValidation, paths = []) {
       graph = nextGraph; positions = nextPositions; validation = nextValidation; extraOutputs = paths; clearWire();
-      const roots = new Set(graph.tasks.flatMap(task => task.outputs.map(port => rootKey(task.id, port.name))));
+      const roots = new Set(graph.tasks.flatMap(task => [...task.inputs.map(port => fieldKey("input", {task: task.id, output: port.name})), ...task.outputs.map(port => rootKey(task.id, port.name))]));
+      for (const key of roots) knownRoots.add(key);
       for (const key of [...knownRoots]) if (!roots.has(key)) {knownRoots.delete(key); searches.delete(key); rowLimits.delete(key); for (const branch of [...expanded]) if (branch === key || branch.startsWith(key + ":")) expanded.delete(branch);}
       const currentPaths = new Set();
       for (const task of graph.tasks) for (const port of task.outputs) {
