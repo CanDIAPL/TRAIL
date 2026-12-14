@@ -1,4 +1,5 @@
 import pathlib
+import json
 import io
 import re
 import stat
@@ -24,7 +25,7 @@ def image(n):
 
 def state():
     return dict(current=tag(13), active=image(13), keep={image(n) for n in range(10, 14)},
-                refs={image(13)}, free=g.FLOOR + 1024,
+                refs={image(13)}, free=g.FLOOR + 1024, observed={tag(n):image(n) for n in range(1,14)},
                 records={tag(n): dict(id=image(n), only_tag=True, when=n, age=50000) for n in range(1, 14)})
 
 class Retention(unittest.TestCase):
@@ -45,6 +46,7 @@ class Retention(unittest.TestCase):
             if cmd[:2] == ("image", "rm"):
                 assert cmd[2] == "--no-prune" and len(cmd) == 4
                 scan["records"].pop(cmd[3])
+                scan["observed"].pop(cmd[3])
             if fail == "timeout-after-removal" and cmd[:2] == ("image", "rm"):
                 raise subprocess.TimeoutExpired(cmd, 45)
             if fail == "present" and cmd[:2] == ("image", "ls"):
@@ -56,7 +58,7 @@ class Retention(unittest.TestCase):
     def test_regular_deployment_above_floor_uses_only_exact_images(self):
         self.assertEqual(self.run_case(state())["removed"], [tag(n) for n in range(1,5)])
         self.assertEqual(len(self.calls), 8)
-        self.assertFalse((self.path / "pending.json").exists())
+        self.assertFalse(list(self.path.glob("pending*.json")))
 
     def test_immediate_previous_protected_even_outside_latest_three(self):
         self.assertEqual(self.run_case(state(), previous=tag(1))["removed"], [tag(n) for n in range(2,6)])
@@ -86,22 +88,66 @@ class Retention(unittest.TestCase):
     def test_late_budget_holds_without_docker_or_state_entry(self):
         self.assertEqual(self.run_case(state(), time=lambda: g.POST_RESERVE - 1)["state"], "budget-hold")
         self.assertFalse(self.calls)
-        self.assertFalse((self.path / "pending.json").exists())
+        self.assertFalse(list(self.path.glob("pending*.json")))
 
     def test_lock_loss_stops_before_receipt(self):
         steps = iter([True, True, False])
         with self.assertRaisesRegex(cleanup.Hold, "lock changed"):
             self.run_case(state(), lock=lambda: next(steps))
         self.assertFalse(self.calls)
-        self.assertFalse((self.path / "pending.json").exists())
+        self.assertFalse(list(self.path.glob("pending*.json")))
 
-    def test_ambiguous_command_blocks_future_deployment_cleanup(self):
-        with self.assertRaisesRegex(cleanup.Hold, "Exact absence"):
+    def receipt_file(self, name, t, img):
+        path = self.path / name
+        path.write_text(json.dumps({"schema":1,"tag":t,"image":img}))
+        path.chmod(0o600)
+        return path
+
+    def test_ambiguous_command_is_quarantined_without_blocking_unrelated_releases(self):
+        with self.assertRaisesRegex(cleanup.Hold, "Exact absence") as first:
             self.run_case(state(), fail="unknown")
-        self.assertTrue((self.path / "pending.json").exists())
-        with self.assertRaisesRegex(cleanup.Hold, "previous attempt"):
+        self.assertEqual(cleanup.hold_report(first.exception)["reason"], "tag-absence-unconfirmed")
+        path = self.path / ("pending-"+f"{1:040x}"+".json")
+        retained = path.read_bytes()
+        after = self.run_case(state())
+        self.assertEqual(after["removed"], [tag(n) for n in range(2,6)])
+        self.assertEqual(after["quarantinedCount"], 1)
+        self.assertEqual(path.read_bytes(), retained)
+        self.assertEqual([c[3] for c in self.calls if c[:2] == ("image", "rm")].count(tag(1)), 1)
+
+    def test_legacy_receipt_is_immutable_and_its_image_aliases_are_quarantined(self):
+        legacy = self.receipt_file("pending.json",tag(1),image(1))
+        retained = legacy.read_bytes()
+        s = state()
+        s["records"][tag(2)]["id"] = s["observed"][tag(2)] = image(1)
+        result = self.run_case(s)
+        self.assertEqual(result["removed"], [tag(n) for n in range(3,7)])
+        self.assertEqual(result["quarantinedCount"],1)
+        self.assertEqual(legacy.read_bytes(),retained)
+
+    def test_absent_quarantine_stays_protected_and_lives_across_deploys(self):
+        legacy = self.receipt_file("pending.json",tag(1),image(1))
+        s = state(); s["observed"].pop(tag(1)); s["records"].pop(tag(1))
+        self.assertEqual(self.run_case(s)["quarantinedCount"],1)
+        self.assertTrue(legacy.is_file())
+
+    def test_reassigned_or_untrusted_receipt_fails_closed(self):
+        legacy = self.receipt_file("pending.json",tag(1),image(99))
+        with self.assertRaisesRegex(cleanup.Hold,"reassigned"):
             self.run_case(state())
-        self.assertEqual(len([c for c in self.calls if c[:2] == ("image", "rm")]), 1)
+        legacy.chmod(0o644)
+        with self.assertRaisesRegex(cleanup.Hold,"custody"):
+            self.run_case(state())
+        self.assertFalse(self.calls)
+
+    def test_incomplete_snapshot_does_not_turn_absent_records_into_removal(self):
+        legacy = self.receipt_file("pending.json",tag(1),image(1))
+        s=state();s["records"].pop(tag(1))
+        s["observed"][tag(1)]=image(99)
+        with self.assertRaisesRegex(cleanup.Hold,"reassigned"):
+            self.run_case(s)
+        self.assertTrue(legacy.is_file())
+        self.assertFalse(self.calls)
 
     def test_timed_out_command_is_not_replayed_when_effect_is_independently_verified(self):
         s = state()
@@ -110,12 +156,12 @@ class Retention(unittest.TestCase):
         self.assertEqual(result["removed"], expected)
         self.assertEqual(result["verifiedAfterUncertainExit"], expected)
         self.assertEqual([c[3] for c in self.calls if c[:2] == ("image", "rm")], expected)
-        self.assertFalse((self.path / "pending.json").exists())
+        self.assertFalse(list(self.path.glob("pending*.json")))
 
     def test_unconfirmed_absence_never_clears_interlock(self):
         with self.assertRaisesRegex(cleanup.Hold, "Exact absence"):
             self.run_case(state(), fail="present")
-        self.assertTrue((self.path / "pending.json").exists())
+        self.assertTrue((self.path / ("pending-"+f"{1:040x}"+".json")).exists())
         self.assertEqual(len(self.calls), 2)
 
 class Deadline(unittest.TestCase):
@@ -139,6 +185,24 @@ class Deadline(unittest.TestCase):
             with self.assertRaises(cleanup.Hold):
                 invoke("image", "rm", "--no-prune", tag(1))
             process.assert_not_called()
+
+class SafeDiagnostic(unittest.TestCase):
+    def test_report_never_echoes_arbitrary_errors(self):
+        needle = "private-host token=not-for-logs"
+        for error in (OSError(needle), ValueError(needle), KeyError(needle),
+                      subprocess.TimeoutExpired(["docker", needle], 45),
+                      cleanup.Hold(needle), cleanup.Hold(needle, needle)):
+            with self.subTest(error=type(error)):
+                result = cleanup.hold_report(error)
+                self.assertEqual(result["state"], "hold")
+                self.assertEqual(result["reason"], "preflight-or-outcome-unconfirmed")
+                self.assertNotIn(needle, repr(result))
+
+    def test_an_allowlisted_reason_does_not_echo_error_message(self):
+        error = cleanup.Hold("internal details", cleanup.HoldReason.RECEIPT_CUSTODY)
+        result = cleanup.hold_report(error)
+        self.assertEqual(result["reason"], "receipt-custody-unconfirmed")
+        self.assertNotIn("internal details", repr(result))
 
 class SourceExtraction(unittest.TestCase):
     def test_root_extraction_disallows_archive_group_write(self):

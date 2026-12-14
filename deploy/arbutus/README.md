@@ -90,3 +90,20 @@ The MMP gateway receives `TRAIL_UPSTREAM` and the API token. Worker endpoints,
 integration credentials, and receiver-specific output conventions are maintained
 with the relevant provider. Job submissions cannot choose those endpoints or
 supply service credentials.
+
+## Staging release-image cleanup
+
+The normal deploy runs a bounded staging-only tag sweep under the deployment
+lock. It does not prune BuildKit cache, parent images, volumes, or containers.
+The current release, three verified rollback image IDs, immediate previous
+release, and all referenced image IDs remain protected.
+
+An uncertain removal leaves an exact receipt in the systemd state directory.
+A validated receipt quarantines its tag **and** immutable image ID on future
+deploys; both remain excluded even if another alias appears. Valid unrelated
+old tags can still be collected. The old `pending.json` receipt remains
+supported and is never cleared by this workflow. New removals use per-tag
+`pending-<revision>.json` receipts. A completed removal only clears its own
+receipt after exact tag absence and unchanged protected images have been
+verified. Malformed or changed receipts, reassigned quarantined tags, and
+unverified protection still stop the sweep. Do not retry an uncertain removal.

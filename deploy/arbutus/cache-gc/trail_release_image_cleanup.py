@@ -1,13 +1,40 @@
 #!/usr/bin/env python3
 """Bounded staging deployment image retention. Never prunes build cache."""
 import argparse, fcntl, importlib.util, pathlib, socket, subprocess, time
-import os, pathlib, stat, tempfile, json, re
+import os, stat, json, re
+from enum import Enum
 
-class Hold(RuntimeError): pass
+class HoldReason(Enum):
+    PREFLIGHT_OR_OUTCOME = "preflight-or-outcome-unconfirmed"
+    PENDING_RECEIPT = "pending-receipt"
+    MANAGED_STATE = "managed-state-untrusted"
+    RECEIPT_CUSTODY = "receipt-custody-unconfirmed"
+    REMOVAL_UNCONFIRMED = "removal-unconfirmed"
+    TAG_ABSENCE_UNCONFIRMED = "tag-absence-unconfirmed"
+    PROTECTION_UNCONFIRMED = "protection-unconfirmed"
+
+class Hold(RuntimeError):
+    def __init__(self, message, reason=HoldReason.PREFLIGHT_OR_OUTCOME):
+        super().__init__(message)
+        self.reason = reason
+
+def hold_report(error):
+    reason = error.reason if isinstance(error, Hold) else None
+    if not isinstance(reason, HoldReason):
+        reason = HoldReason.PREFLIGHT_OR_OUTCOME
+    return {
+        "state": "hold",
+        "reason": reason.value,
+        "message": "Cleanup stopped safely; do not replay uncertain attempts",
+    }
 
 class Interlock:
-    name = "pending.json"
+    legacy_name = "pending.json"
+    name_pattern = re.compile(r"pending-([0-9a-f]{40})\.json")
+    tag_pattern = re.compile(r"local/candiapl-trail:sha-([0-9a-f]{40})")
+    image_pattern = re.compile(r"sha256:[0-9a-f]{64}")
     max_bytes = 512
+    max_receipts = 100
     def __init__(self, directory):
         self.directory = os.fspath(directory)
         self.parent = self.stamp = None
@@ -15,7 +42,7 @@ class Interlock:
         p=os.open(self.directory, os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         s=os.fstat(p)
         if s.st_uid!=os.geteuid() or stat.S_IMODE(s.st_mode)!=0o700:
-            os.close(p); raise Hold("Untrusted state directory")
+            os.close(p); raise Hold("Untrusted state directory", HoldReason.MANAGED_STATE)
         self.parent=p
         self.stamp=(s.st_dev,s.st_ino,s.st_uid)
         try:self.check_directory()
@@ -26,39 +53,83 @@ class Interlock:
     def check_directory(self):
         s=os.stat(self.directory,follow_symlinks=False)
         if not stat.S_ISDIR(s.st_mode) or stat.S_IMODE(s.st_mode)!=0o700 or (s.st_dev,s.st_ino,s.st_uid)!=self.stamp:
-            raise Hold("State directory changed")
-    def before(self):
+            raise Hold("State directory changed", HoldReason.MANAGED_STATE)
+    def pending_names(self):
         self.check_directory()
-        try:os.stat(self.name,dir_fd=self.parent,follow_symlinks=False)
-        except FileNotFoundError:return
-        raise Hold("A previous attempt must be reconciled manually")
+        names = sorted(x for x in os.listdir(self.parent) if x.startswith("pending"))
+        if len(names) > self.max_receipts or any(n != self.legacy_name and not self.name_pattern.fullmatch(n) for n in names):
+            raise Hold("Untrusted pending receipt inventory", HoldReason.RECEIPT_CUSTODY)
+        return names
+
+    def read_receipt(self, name):
+        self.check_directory()
+        fd = os.open(name, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK, dir_fd=self.parent)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) != 0o600 or st.st_nlink != 1 or st.st_size > self.max_bytes):
+                raise Hold("Pending receipt custody changed", HoldReason.RECEIPT_CUSTODY)
+            raw = f.read(self.max_bytes + 1)
+        g = os.stat(name, dir_fd=self.parent, follow_symlinks=False)
+        stamp = (st.st_dev, st.st_ino)
+        if (g.st_dev, g.st_ino, g.st_size, g.st_mtime_ns, g.st_mode, g.st_uid, g.st_nlink) != (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_nlink) or len(raw) != st.st_size:
+            raise Hold("Pending receipt replaced", HoldReason.RECEIPT_CUSTODY)
+        return stamp, raw
+
+    def quarantined(self):
+        quarantined = {}
+        names = self.pending_names()
+        for name in names:
+            stamp, raw = self.read_receipt(name)
+            try:
+                data = json.loads(raw)
+                if set(data) != {"schema","tag","image"} or type(data["schema"]) is not int or data["schema"] != 1:
+                    raise ValueError("Unexpected receipt")
+                tag, image = data["tag"], data["image"]
+                candidate = self.tag_pattern.fullmatch(tag)
+                if not candidate or not self.image_pattern.fullmatch(image):
+                    raise ValueError("Unverified receipt key")
+                if name != self.legacy_name and self.name_pattern.fullmatch(name)[1] != candidate[1]:
+                    raise ValueError("Receipt filename disagrees")
+                if tag in quarantined:
+                    raise ValueError("Duplicate receipts for one tag")
+            except (ValueError, TypeError, KeyError) as exc:
+                raise Hold("Unknown pending receipt", HoldReason.RECEIPT_CUSTODY) from exc
+            quarantined[tag] = (image, stamp, raw)
+        if self.pending_names() != names:
+            raise Hold("Pending receipt inventory changed", HoldReason.RECEIPT_CUSTODY)
+        return quarantined
+
+    def before(self, name):
+        self.check_directory()
+        try: os.stat(name,dir_fd=self.parent,follow_symlinks=False)
+        except FileNotFoundError: return
+        raise Hold("A previous exact tag attempt remains quarantined", HoldReason.PENDING_RECEIPT)
+
     def arm(self, tag, image):
-        if not re.fullmatch(r"local/candiapl-trail:sha-[0-9a-f]{40}",tag) or not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
+        key = self.tag_pattern.fullmatch(tag)
+        if not key or not self.image_pattern.fullmatch(image):
             raise Hold("Not an exact staging receipt")
-        self.before()
+        name = "pending-" + key[1] + ".json"
+        self.before(name)
         raw=(json.dumps({"schema":1,"tag":tag,"image":image},sort_keys=True)+"\n").encode()
-        fd=os.open(self.name,os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600,dir_fd=self.parent)
+        fd=os.open(name,os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600,dir_fd=self.parent)
         with os.fdopen(fd,"wb") as f:
             f.write(raw); f.flush(); os.fsync(f.fileno())
             st=os.fstat(f.fileno()); stamp=(st.st_dev,st.st_ino)
         os.fsync(self.parent)
         self.check_directory()
-        return stamp,raw
+        return name,stamp,raw
+
     def finish(self, receipt, *, postconditions_verified):
         if postconditions_verified is not True:
             raise Hold("Receipt stays armed until protected state and absence are verified")
-        self.check_directory()
-        stamp,raw=receipt
-        fd=os.open(self.name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=self.parent)
-        with os.fdopen(fd,"rb") as f:
-            st=os.fstat(f.fileno())
-            if (not stat.S_ISREG(st.st_mode) or st.st_uid!=os.geteuid() or stat.S_IMODE(st.st_mode)!=0o600
-                or st.st_nlink!=1 or (st.st_dev,st.st_ino)!=stamp or f.read(self.max_bytes+1)!=raw):
-                raise Hold("Pending receipt custody changed")
-        st=os.stat(self.name,dir_fd=self.parent,follow_symlinks=False)
-        if (st.st_dev,st.st_ino)!=stamp:raise Hold("Pending receipt replaced")
-        os.unlink(self.name,dir_fd=self.parent)
+        name,stamp,raw=receipt
+        if not self.name_pattern.fullmatch(name) or self.read_receipt(name) != (stamp,raw):
+            raise Hold("Pending receipt custody changed", HoldReason.RECEIPT_CUSTODY)
+        os.unlink(name,dir_fd=self.parent)
         os.fsync(self.parent)
+
 
 
 STAGING_STATE = "/var/lib/candiapl-trail-tagged-gc"
@@ -84,14 +155,34 @@ def release_docker(g, seconds_left):
     return invoke
 
 
-def require(valid, reason):
+def require(valid, message, reason=HoldReason.PREFLIGHT_OR_OUTCOME):
     if not valid:
-        raise Hold(reason)
+        raise Hold(message, reason)
+
+def verify_pending_mapping(snapshot, pending):
+    for tag, (image, _stamp, _raw) in pending.items():
+        if tag in snapshot["observed"] and snapshot["observed"][tag] != image:
+            raise Hold("A quarantined tag was reassigned", HoldReason.RECEIPT_CUSTODY)
+
+
+def choose_tags(g, snapshot, protected, pending):
+    # A legacy or per-tag unresolved receipt authorizes no removal, even if
+    # its tag disappears or becomes an alias. Protect its immutable ID as well.
+    blocked = set(protected) | {receipt[0] for receipt in pending.values()}
+    return sorted((tag for tag in snapshot["records"]
+                   if tag not in pending and g.eligible(snapshot, tag)
+                   and snapshot["records"][tag]["id"] not in blocked),
+                  key=lambda tag: (snapshot["records"][tag]["when"], tag))[:g.MAX_TAGS]
+
 
 def run_cleanup(g, scan, cli, valid_lock, seconds_left, interlock, current, previous):
     """Protect current, three verified rollback IDs, and the immediate previous release."""
     require(valid_lock(), "Deployment lock unavailable")
-    interlock.before()
+    quarantined = interlock.quarantined()
+    def verify_quarantine(s):
+        if interlock.quarantined() != quarantined:
+            raise Hold("Pending receipt inventory changed", HoldReason.RECEIPT_CUSTODY)
+        verify_pending_mapping(s, quarantined)
     def protection(s):
         require(s["current"] == current and s["active"] in s["keep"] and s["active"] in s["refs"] and len(s["keep"]) == 4,
                 "Current release or verified rollback set changed")
@@ -102,22 +193,22 @@ def run_cleanup(g, scan, cli, valid_lock, seconds_left, interlock, current, prev
             keep.add(record["id"])
         return (s["current"], s["active"], frozenset(keep))
     original = scan()
+    verify_quarantine(original)
     baseline = protection(original)
     if original["free"] < g.CRITICAL:
         return {"state": "critical-hold", "removed": []}
-    selected = sorted((tag for tag in original["records"]
-                       if g.eligible(original, tag) and original["records"][tag]["id"] not in baseline[2]),
-                      key=lambda tag: (original["records"][tag]["when"], tag))[:g.MAX_TAGS]
+    selected = choose_tags(g, original, baseline[2], quarantined)
     removed = []
     verified_after_uncertain_exit = []
     def result(state):
-        return {"state": state, "plannedCount": len(selected), "removed": removed,
+        return {"state": state, "plannedCount": len(selected), "quarantinedCount":len(quarantined), "removed": removed,
                 "verifiedAfterUncertainExit": verified_after_uncertain_exit}
     for tag in selected:
         require(valid_lock(), "Deployment lock custody lost")
         if seconds_left() < reserved_seconds(g):
             return result("budget-hold")
         prior = scan()
+        verify_quarantine(prior)
         require(protection(prior) == baseline, "Protected release set changed")
         if prior["free"] < g.CRITICAL:
             return result("critical-hold")
@@ -139,13 +230,14 @@ def run_cleanup(g, scan, cli, valid_lock, seconds_left, interlock, current, prev
             # read-only exact verification can still resolve the receipt.
             incomplete = True
             require(valid_lock() and seconds_left() >= (g.SNAPSHOT_COMMANDS + 1) * g.COMMAND_CAP + 5,
-                    "Exact outcome not confirmed; pending receipt retained")
+                    "Exact outcome not confirmed; pending receipt retained", HoldReason.REMOVAL_UNCONFIRMED)
         require(not cli("image", "ls", "--filter", "reference=" + tag, "--format", "{{.Repository}}:{{.Tag}}"),
-                "Exact absence not confirmed")
+                "Exact absence not confirmed", HoldReason.TAG_ABSENCE_UNCONFIRMED)
         require(valid_lock(), "Deployment lock changed after tag operation")
         after = scan()
-        require(protection(after) == baseline and tag not in after["records"], "Post-operation evidence disagrees")
+        require(protection(after) == baseline and tag not in after["observed"], "Post-operation evidence disagrees", HoldReason.PROTECTION_UNCONFIRMED)
         interlock.finish(receipt, postconditions_verified=True)
+        verify_quarantine(after)
         removed.append(tag)
         if incomplete:
             verified_after_uncertain_exit.append(tag)
@@ -197,6 +289,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (Hold, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        print(json.dumps({"state": "hold", "reason": "Cleanup preflight or exact outcome not confirmed; do not replay uncertain attempts"}), flush=True)
+    except (Hold, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+        print(json.dumps(hold_report(error), sort_keys=True), flush=True)
         raise SystemExit(2)

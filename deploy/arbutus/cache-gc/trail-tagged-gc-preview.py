@@ -83,6 +83,7 @@ def snapshot(docker):
     # Inspect by exact tag; one engine object may have multiple aliases.
     found = json.loads(docker("image","inspect",*tags))
     records = {}
+    observed = {}
     unique = {x["Id"]:x for x in found}
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     for image in unique.values():
@@ -93,6 +94,8 @@ def snapshot(docker):
         for tag in aliases:
             if tag not in tags:
                 continue
+            require(tag not in observed, "Duplicate engine tag")
+            observed[tag] = ident
             rev = tag[len(TAG):]
             if labels.get("org.opencontainers.image.revision") != rev or labels.get("org.opencontainers.image.source") != "https://github.com/CanDIAPL/TRAIL" or labels.get("ca.candiapl.environment") != "staging":
                 continue
@@ -101,6 +104,7 @@ def snapshot(docker):
                 continue
             require(tag not in records, "Duplicated staging tag")
             records[tag] = {"id":ident, "only_tag":aliases==[tag], "when":when, "age":now-when}
+    require(set(observed) == set(tags), "Incomplete exact engine tags")
     current_tag = TAG + current.name
     require(current_tag in records and records[current_tag]["id"] in refs, "No verified current image")
     ordered = sorted(records,key=lambda t:(records[t]["when"],t),reverse=True)
@@ -116,7 +120,7 @@ def snapshot(docker):
     require(link.resolve(strict=True) == current, "Current release changed while reading")
     s = os.statvfs(DOCKER_ROOT)
     return {"current":current_tag,"active":records[current_tag]["id"],"keep":keep,"refs":refs,
-            "records":records,"free":s.f_bavail*s.f_frsize}
+            "records":records,"observed":observed,"free":s.f_bavail*s.f_frsize}
 
 def eligible(s,tag):
     p=s["records"].get(tag)
