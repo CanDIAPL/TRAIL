@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from .metadata import ValidationError, json_data
 from .security import NoRedirect
 from .autofill_publication import publication_configuration
-from .autofill_fits_profiles import recipe_files, verified_fits_metadata_paths
+from .autofill_fits_profiles import recipe_files, verified_fits_metadata_paths, verified_fits_recipe
 from .autofill_identity import identity_document
 
 
@@ -269,18 +269,36 @@ class GitHubSourceReader:
             # then limit extra context only for that exact complete recipe.
             required = audited | audited_metadata
             required_sizes = [item["size"] for item in eligible if item["path"] in required]
-            if (audited and 0 < len(required) <= 18 and not tree.get("truncated")
-                    and len(required_sizes) == len(required)
-                    and {item["path"] for item in eligible if item["path"] in required} == required
-                    and sum(required_sizes) <= max_total_bytes):
+            complete_audit = (
+                bool(audited) and 0 < len(required) <= 18 and not tree.get("truncated")
+                and len(required_sizes) == len(required)
+                and {item["path"] for item in eligible if item["path"] in required} == required
+                and sum(required_sizes) <= max_total_bytes
+            )
+            if complete_audit:
                 max_files = 18
             eligible.sort(key=lambda item: (item["path"] not in audited, item["path"] not in audited_metadata,
                                              self._priority(item, publication=publication)))
-            files, total, omitted = [], 0, len(supported) - len(eligible)
-            for item in eligible:
-                if len(files) >= max_files or total + item["size"] > max_total_bytes:
-                    omitted += 1
-                    continue
+            narrowed = None
+            if complete_audit and not authorization.private:
+                relevant = [index for index, item in enumerate(eligible)
+                            if item["path"] in required
+                            or item["size"] <= 10000 and identity_document(item["path"])]
+                last = relevant[-1]
+                # Guarantee that the old selection could read every required
+                # file and every small identity document in this exact prefix.
+                # Keep full reads for changed revisions, truncated trees,
+                # private sources, or ambiguous byte/file-budget boundaries.
+                if (len(relevant) < min(max_files, len(eligible)) and last < max_files
+                        and sum(item["size"] for item in eligible[:last + 1]) <= max_total_bytes):
+                    narrowed = [eligible[index] for index in relevant]
+
+            texts = {} if narrowed is not None else None
+
+            def read_text(item):
+                key = (item["sha"], item["size"])
+                if texts is not None and key in texts:
+                    return texts[key]
                 blob = self._json(base + "/git/blobs/" + item["sha"], token, deadline)
                 if not isinstance(blob, dict) or blob.get("sha") != item["sha"] or blob.get("encoding") != "base64" or not isinstance(blob.get("content"), str):
                     raise AutofillError("source_invalid", "Repository returned invalid source data", 502)
@@ -290,13 +308,36 @@ class GitHubSourceReader:
                 try:
                     text = raw.decode("utf-8")
                 except UnicodeDecodeError:
-                    omitted += 1
-                    continue
-                if "\0" in text:
-                    omitted += 1
-                    continue
-                files.append({"path": item["path"], "gitBlob": item["sha"], "content": text})
-                total += len(raw)
+                    text = None
+                if text is not None and "\0" in text:
+                    text = None
+                if texts is not None:
+                    texts[key] = text
+                return text
+
+            def collect(items):
+                files, total, omitted = [], 0, len(supported) - len(items)
+                for item in items:
+                    if len(files) >= max_files or total + item["size"] > max_total_bytes:
+                        omitted += 1
+                        continue
+                    text = read_text(item)
+                    if text is None:
+                        omitted += 1
+                        continue
+                    files.append({"path": item["path"], "gitBlob": item["sha"], "content": text})
+                    total += item["size"]
+                return files, total, omitted
+
+            if narrowed is not None:
+                files, total, omitted = collect(narrowed)
+                # If any selected input was not text, or the exact audited
+                # recipe did not validate, keep the previous bounded policy.
+                # Reuse only blobs already validated in this authorized read.
+                if len(files) != len(narrowed) or verified_fits_recipe({"files": files}, revision) is None:
+                    files, total, omitted = collect(eligible)
+            else:
+                files, total, omitted = collect(eligible)
             if not files:
                 raise AutofillError("source_empty", "No supported bounded source files were found in this revision", 422)
             result = {**revision.public(), **authorization.cache_identity(), "files": files, "filesRead": len(files), "bytesRead": total, "truncated": bool(tree.get("truncated")) or omitted > 0, "coverage": "bounded static source selection", "eligibleFiles": len(supported), "omittedFiles": omitted}
