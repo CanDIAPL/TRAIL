@@ -2,11 +2,11 @@ import {clone, draftConfiguration, draftSamples, connect, edgeKey, inputLabel, o
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
-import {button, download, element, fixedPath, icon, requestJson} from "./ui.js";
+import {button, download, element, fixedPath, icon, pipelineSizeLabel, requestJson} from "./ui.js";
 import {createMotion} from "./motion.js";
 import {arrayItemsError} from "./value-schema.js";
 import {conversionExecution, conversionFields} from "./conversion-contract.js";
-import {createScienceSettings, defaultScienceSettings, scienceAdapter, validateScienceSettings} from "./science-settings.js";
+import {createScienceSettings, defaultScienceSettings, PREPARATION_ADAPTER, scienceAdapter, validateScienceSettings} from "./science-settings.js";
 import {ASTRO_CALIBRATION} from "./astro-calibration-edge.js";
 import {createSourceManager} from "./sources.js";
 import {createPipelineLibrary} from "./pipeline-library.js";
@@ -236,7 +236,7 @@ export function createTrailApp(doc = document, browser = window) {
     const panel = el("section", "conversion-prompt preparation-prompt");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false");
     panel.setAttribute("aria-labelledby", "preparation-prompt-title");
-    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", "Calibrate Cutout images"); title.id = "preparation-prompt-title";
+    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", "Calibrate Orchard images"); title.id = "preparation-prompt-title";
     const close = btn("", "close", "icon-button ghost");
     close.setAttribute("aria-label", "Dismiss calibration converter"); close.addEventListener("click", () => closeConversionPrompt());
     heading.append(title, close);
@@ -363,7 +363,8 @@ export function createTrailApp(doc = document, browser = window) {
 
   function renderPalette() {
     const term = $("tool-search").value.trim().toLowerCase();
-    const tools = state.tools.filter(tool => tool.id !== "candiapl.source.v1" && tool.adapter !== "candiapl.source.v1");
+    const hidden = new Set(["candiapl.source.v1", PREPARATION_ADAPTER]);
+    const tools = state.tools.filter(tool => !hidden.has(tool.id) && !hidden.has(tool.adapter));
     const matches = tools.filter(tool => [tool.label, tool.name, tool.id, tool.description].join(" ").toLowerCase().includes(term));
     $("tool-count").textContent = String(tools.length);
     const cards = matches.map(tool => {
@@ -602,7 +603,7 @@ export function createTrailApp(doc = document, browser = window) {
     $("wrapper-tool").value = id; $("definition-form").hidden = false; $("definition-empty").hidden = true; $("apply-definition").disabled = false;
     $("definition-name").value = state.definition.id; $("definition-description").value = state.definition.description || "";
     $("definition-adapter").replaceChildren();
-    for (const adapter of state.adapters.filter(adapter => adapter.id !== "astrophot.joint.v1" || task.adapter === adapter.id)) {const option = el("option", "", adapter.label || adapter.id); option.value = adapter.id; $("definition-adapter").append(option);}
+    for (const adapter of state.adapters.filter(adapter => !["astrophot.joint.v1", PREPARATION_ADAPTER].includes(adapter.id) || task.adapter === adapter.id)) {const option = el("option", "", adapter.label || adapter.id); option.value = adapter.id; $("definition-adapter").append(option);}
     if (!state.adapters.some(adapter => adapter.id === state.definition.adapter)) {const option = el("option", "", "No installed runtime binding"); option.value = state.definition.adapter; $("definition-adapter").append(option);}
     $("definition-adapter").value = state.definition.adapter;
     portEditor.render(state.definition); const error = definitionError(); $("apply-definition").disabled = !!error; inline("definition-status", error || (state.definitionDirty ? "Unapplied changes" : ""), !!error); updateControls();
@@ -692,7 +693,7 @@ export function createTrailApp(doc = document, browser = window) {
       else label.append(el("small", "", "Enter {} when no settings are needed."));
       details.append(label); $("run-parameters").append(details);
     }
-    inline("run-status"); $("run-submit").disabled = false; $("run-summary").textContent = `${state.graph.tasks.length} tools · ${state.graph.connections.length} connections`;
+    inline("run-status"); $("run-submit").disabled = false; $("run-summary").textContent = pipelineSizeLabel(state.graph);
     $("run-dialog").showModal();
   }
   function runMode() {const bulk = $("run-mode").value === "bulk"; $("run-single").hidden = bulk; $("run-bulk").hidden = !bulk; $("run-item-id").required = !bulk;}

@@ -4,9 +4,9 @@ Orchard is the generic sky-cutout tool. Its `cube` output describes the cutout; 
 
 ## Build the pipeline
 
-1. Add the cutout tool (shown as **Cutout** in TRAIL) and the published **AstroPhot** tool.
+1. Add **Orchard** and the published **AstroPhot** tool.
 2. In the cutout node’s **Sky cutout** settings, enter a target identifier, right ascension and declination in degrees, and width and height in arcseconds. Add at least one source image: an owner-accessible absolute `/arc/` FITS path and HDU, or a public HTTPS HiPS survey. FITS keeps its native pixel scale; **HiPS image pixels** controls survey resampling.
-3. Drag **cube** to AstroPhot’s **cutouts** port. Open **Calibrate Cutout images**, set a positive **PSF FWHM (arcsec)**, and check **Use estimated noise and a Gaussian PSF**. You can enter **Noise sigma (optional)** in image units or let the converter estimate it. Select **Add converter**. The small circle on the wire is the converter, not a third tool node.
+3. Drag **cube** to AstroPhot’s **cutouts** port. Open **Calibrate Orchard images**, set a positive **PSF FWHM (arcsec)**, and check **Use estimated noise and a Gaussian PSF**. You can enter **Noise sigma (optional)** in image units or let the converter estimate it. Select **Add converter**. The small circle on the wire is the converter, not a third tool node.
 4. Wire a compatible source to **models**, or supply the array under **Run inputs**. Adding the converter preserves an existing model connection and never invents models. Use the AstroPhot node’s declared model schema to structure the array.
 5. Save the private pipeline and reopen it to check its settings and connections. Choose **Run** and review the inputs before submitting to CANFAR.
 

@@ -218,6 +218,7 @@ test('run submission retries retain one idempotency key and duplicate clicks do 
   const runtime=fixtureRuntime(html,async(url,options)=>{if(url.endsWith('/adapters'))return response({adapters:[adapters[0]]});if(url.endsWith('/types'))return response(types);if(url.endsWith('/validate-pipeline'))return response({valid:true,runnable:true,connections:[],errors:[],warnings:[]});if(url.endsWith('/jobs')&&options.method==='POST'){posts.push(options);if(++attempts===1)throw new Error('Connection interrupted');return response({id:'12345678-1234-4234-8234-123456789abc'});}return response({jobs:[]});});
   try{
     createTrailApp(runtime.doc,runtime.browser);await runtime.settle();runtime.doc.querySelector('.palette-tool button').click();await runtime.timers();runtime.doc.getElementById('run-open').click();
+    assert.equal(runtime.doc.getElementById('run-summary').textContent,'1 tool · 0 connections');
     runtime.doc.getElementById('run-parameters').querySelector('textarea').value='{}';const form=runtime.doc.getElementById('run-form');form.dispatch('submit');form.dispatch('submit');await runtime.settle();
     assert.equal(posts.length,1);assert.match(runtime.doc.getElementById('run-status').textContent,/same submission key/);form.dispatch('submit');await runtime.settle();
     assert.equal(posts.length,2);assert.equal(posts[0].headers['Idempotency-Key'],posts[1].headers['Idempotency-Key']);assert.equal(posts[0].body,posts[1].body);assert.equal(JSON.parse(posts[0].body).layout,undefined);assert.equal(runtime.doc.getElementById('run-dialog').open,false);assert.equal(runtime.doc.getElementById('view-runs').hidden,false);
@@ -437,11 +438,12 @@ test('conversion step progress uses the supplied readable label while ordinary t
   }finally{instance.destroy();}
 });
 
-test('new execution adapter choices omit legacy AstroPhot while imported legacy tasks remain editable',async()=>{
+test('new tools omit legacy AstroPhot and preparation while imported tasks remain editable',async()=>{
   const legacy={id:'astrophot.joint.v1',label:'astrophot.joint.v1',inputs:[],outputs:[port('result','object')]};
+  const preparation={id:'candiapl.astrophot.prepare.v1',label:'Prepare AstroPhot inputs',inputs:[],outputs:[port('result','object')]};
   const approved={id:'mmp.12345678-1234-4234-8234-123456789abc.87654321-4321-4321-8321-cba987654321',label:'AstroPhot',inputs:[],outputs:[port('result','object')]};
   const sourceAdapter={id:'candiapl.source.v1',label:'Source',inputs:[],outputs:[port('value','file')]};
-  const runtime=fixtureRuntime(html,async url=>url.endsWith('/adapters')?response({adapters:[sourceAdapter,legacy,approved],tools:[]}):url.endsWith('/types')?response(types):response({valid:true,runnable:true,connections:[],errors:[],warnings:[]}));
+  const runtime=fixtureRuntime(html,async url=>url.endsWith('/adapters')?response({adapters:[sourceAdapter,legacy,approved,preparation],tools:[{...preparation,adapter:preparation.id},{...approved,adapter:approved.id}]}):url.endsWith('/types')?response(types):response({valid:true,runnable:true,connections:[],errors:[],warnings:[]}));
   const open=async adapter=>{
     const value={schemaVersion:1,pipeline:{id:'example',tasks:[{id:'data',adapter,inputs:[],outputs:[port('value','file')]}],connections:[],externalInputs:[]}};
     const file=runtime.doc.getElementById('draft-file');file.files=[{size:500,text:async()=>JSON.stringify(value)}];file.dispatch('change');await runtime.settle();
@@ -450,12 +452,18 @@ test('new execution adapter choices omit legacy AstroPhot while imported legacy 
   };
   try{
     createTrailApp(runtime.doc,runtime.browser);await runtime.settle();
+    assert.equal(runtime.doc.querySelectorAll('.palette-tool').length,1);
+    assert.match(runtime.doc.querySelector('.palette-tool').textContent,/AstroPhot/);
+    assert.doesNotMatch(runtime.doc.querySelector('.palette-tool').textContent,/Prepare/);
     const fresh=await open('candiapl.source.v1');
-    assert(!fresh.children.some(option=>option.value===legacy.id));
+    assert(!fresh.children.some(option=>option.value===legacy.id||option.value===preparation.id));
     assert.equal(fresh.children.filter(option=>option.textContent==='AstroPhot').length,1);
     const historical=await open(legacy.id);
     assert(historical.children.some(option=>option.value===legacy.id));
     assert.equal(historical.value,legacy.id);
+    const savedPreparation=await open(preparation.id);
+    assert(savedPreparation.children.some(option=>option.value===preparation.id));
+    assert.equal(savedPreparation.value,preparation.id);
   }finally{runtime.restore();}
 });
 

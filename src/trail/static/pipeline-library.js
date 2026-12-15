@@ -1,4 +1,4 @@
-import {button, element, icon} from "./ui.js";
+import {button, element, icon, pipelineSizeLabel} from "./ui.js";
 import {sameData} from "./scientific-contracts.js";
 const safeId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{8,128}$/.test(value);
 
@@ -128,7 +128,7 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
     publicationDraft = saved; name.value = saved.name; description.value = saved.description || "";
     preview.replaceChildren(nameLabel, descriptionLabel, el("p", "", "Everyone can open and fork this template. They attach their own data before running it."));
     const sanitized = result.document || result.pipeline?.document;
-    if (sanitized) preview.append(el("p", "muted", `${sanitized.pipeline?.tasks?.length || 0} tools · ${sanitized.pipeline?.connections?.length || 0} connections`));
+    if (sanitized) preview.append(el("p", "muted", pipelineSizeLabel(sanitized.pipeline)));
     const warnings = result.reviewWarnings || []; if (warnings.length) {const items = el("ul", "issue-list"); for (const warning of warnings) items.append(el("li", "", typeof warning === "string" ? warning : warning.message)); preview.append(items);}
     preview.append(el("p", "muted", "Private source bindings, sample data and credentials are excluded."));
     destination.replaceChildren(); for (const [value, label] of [["community", "Community"], ...(capabilities.canPublishCanDIAPL ? [["candiapl", "CanDIAPL curated"]] : [])]) {const option = el("option", "", label); option.value = value; destination.append(option);} publishStatus.textContent = ""; publishButton.disabled = false; publication.showModal();

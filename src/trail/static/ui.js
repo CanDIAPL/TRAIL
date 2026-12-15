@@ -64,6 +64,11 @@ export function fixedPath(value) {
   return typeof value === "string" && /^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(value) ? value : "";
 }
 
+export function pipelineSizeLabel(graph) {
+  const tools = graph?.tasks?.length || 0, connections = graph?.connections?.length || 0;
+  return `${tools} ${tools === 1 ? "tool" : "tools"} · ${connections} ${connections === 1 ? "connection" : "connections"}`;
+}
+
 const errors = {
   pipeline_fork_attempt_conflict: "This save attempt already belongs to a different copy. Check My pipelines before retrying.",
   authentication_required: "Sign in through CanDIAPL to continue.",
@@ -71,6 +76,8 @@ const errors = {
   pipeline_service_unavailable: "TRAIL is temporarily unavailable. Try again.",
   pipeline_definition_rejected: "Check the graph and its port definitions.",
   pipeline_job_request_rejected: "Check the run settings and required inputs.",
+  invalid_pipeline_conversion: "This converter was rejected. Check its settings and the connected ports.",
+  invalid_pipeline_destination_path: "This input field was rejected. Reopen the input and reconnect the field.",
   pipeline_response_too_large: "The response is too large. Use a smaller selection.",
   forbidden: "This action is not available to your account.",
 };
