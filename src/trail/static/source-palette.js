@@ -52,20 +52,59 @@ export function createSourcePalette({document: doc, root, load, onAdd}) {
   const session = el("select"); session.setAttribute("aria-label", "SILKEN workspace"); session.hidden = true;
   const status = el("div", "muted"); status.setAttribute("role", "status");
   const list = el("div", "source-palette-items"); details.append(controls, session, status, list); root.replaceChildren(details);
+  const categories = el("div", "source-kind-filters"); categories.setAttribute("role", "group"); categories.setAttribute("aria-label", "Data source type");
+  const kinds = [["", "All", "layout"], ["Catalog tables", "Tables", "database"], ["Images & cubes", "Layers", "eye"]];
+  const categoryControls = kinds.map(([value, label, symbol]) => {
+    const control = button(label, symbol, "source-kind", doc);
+    control.addEventListener("click", () => {kind = value; list.scrollTop = 0; render();});
+    categories.append(control);
+    return [value, control];
+  });
+  const filters = el("div", "source-filter-controls");
+  const provider = el("select"); provider.setAttribute("aria-label", "Data provider");
+  const order = el("select"); order.setAttribute("aria-label", "Sort data sources");
+  const option = (value, label) => {const entry = el("option", "", label); entry.value = value; return entry;};
+  order.append(option("az", "A–Z"), option("za", "Z–A")); order.value = "az";
+  filters.append(provider, order);
+  details.insertBefore(categories, status); details.insertBefore(filters, status);
+  const scopeOf = item => item.scope || "Other sources";
+  const hiddenGroups = new Set();
+  let kind = "";
   let request = 0, items = new Map(), current = "", loaded = false;
 
   function render() {
     list.replaceChildren();
     const term = find.value.trim().toLowerCase();
+    for (const [value, control] of categoryControls) control.setAttribute("aria-pressed", String(kind === value));
+    const scopes = [...new Set([...items.values()].filter(item => !kind || sourceKind(item) === kind).map(scopeOf))].sort((a, b) => a.localeCompare(b));
+    const prior = provider.value;
+    provider.replaceChildren(option("", "All providers"), ...scopes.map(scope => option(scope, scope)));
+    provider.value = scopes.includes(prior) ? prior : ""; provider.hidden = scopes.length < 2;
+    const inventory = [...items.values()];
+    const names = new Map();
+    for (const item of inventory) {
+      const name = String(item.label || "").toLowerCase();
+      names.set(name, (names.get(name) || 0) + 1);
+    }
     for (const group of ["Catalog tables", "Images & cubes"]) {
-      const matches = [...items.values()].filter(item => sourceKind(item) === group && `${item.label} ${item.scope || ""} ${item.formatHint || ""}`.toLowerCase().includes(term));
+      if (kind && kind !== group) continue;
+      const matches = inventory.filter(item => sourceKind(item) === group && (!provider.value || scopeOf(item) === provider.value)
+        && `${item.label} ${scopeOf(item)} ${item.formatHint || ""}`.toLowerCase().includes(term))
+        .sort((a, b) => (order.value === "za" ? -1 : 1) * String(a.label || "").localeCompare(String(b.label || ""), undefined, {numeric: true})
+          || scopeOf(a).localeCompare(scopeOf(b)) || a.catalogKey.localeCompare(b.catalogKey));
       if (!matches.length) continue;
-      const section = el("section", "source-palette-group");
-      section.append(el("h3", "", group));
+      const section = el("details", "source-palette-group");
+      section.open = !!term || !hiddenGroups.has(group);
+      section.addEventListener("toggle", () => {if (!term && list.contains(section)) section.open ? hiddenGroups.delete(group) : hiddenGroups.add(group);});
+      const captionHeading = el("summary", "source-group-heading", group);
+      captionHeading.append(el("span", "muted", String(matches.length))); section.append(captionHeading);
       for (const item of matches) {
-        const caption = item.label || "Unnamed data";
+        const caption = item.label || "Unnamed data", scope = scopeOf(item);
         const row = button(caption, group === "Catalog tables" ? "database" : "eye", "palette-source", doc);
-        row.title = `${caption} · ${item.scope || group}`; row.setAttribute("aria-label", `Add ${caption} source`);
+        const duplicate = names.get(String(item.label || "").toLowerCase()) > 1;
+        if (duplicate) row.querySelector("span").append(el("small", "source-provider", scope));
+        row.title = `${caption} · ${scope}`;
+        row.setAttribute("aria-label", `Add ${caption} source${duplicate ? " · " + scope : ""}`);
         row.draggable = true;
         row.addEventListener("dragstart", event => {
           if (!event.dataTransfer) return;
@@ -77,7 +116,7 @@ export function createSourcePalette({document: doc, root, load, onAdd}) {
       }
       list.append(section);
     }
-    if (!list.children.length && loaded) status.textContent = term ? "No matching data sources." : "No saved SILKEN tables or layers.";
+    if (!list.children.length && loaded) status.textContent = term || kind || provider.value ? "No matching data sources." : "No saved SILKEN tables or layers.";
     else if (loaded) status.textContent = "";
   }
 
@@ -110,10 +149,13 @@ export function createSourcePalette({document: doc, root, load, onAdd}) {
 
   details.addEventListener("toggle", () => {if (details.open && !loaded && !refresh.disabled) reload();});
   session.addEventListener("change", () => reload(session.value));
-  find.addEventListener("input", render);
+  const rerender = () => {list.scrollTop = 0; render();};
+  find.addEventListener("input", rerender);
+  provider.addEventListener("change", rerender);
+  order.addEventListener("change", rerender);
   refresh.addEventListener("click", () => reload());
   return {add, reset() {
     request++; items.clear(); current = ""; loaded = false; details.open = false; session.replaceChildren(); session.hidden = true;
-    session.disabled = false; refresh.disabled = false; status.textContent = ""; find.value = ""; render();
+    session.disabled = false; refresh.disabled = false; status.textContent = ""; find.value = ""; kind = ""; provider.value = ""; order.value = "az"; hiddenGroups.clear(); render();
   }};
 }

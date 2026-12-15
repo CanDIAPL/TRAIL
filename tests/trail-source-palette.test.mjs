@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
 import {createTrailApp} from "../src/trail/static/app.js";
-import {catalogSelection, coneSelection, planeRangeSelection, regionSelection, SOURCE_MIME} from "../src/trail/static/source-palette.js";
-import {fixtureRuntime} from "./trail-dom-fixture.mjs";
+import {createSourcePalette, catalogSelection, coneSelection, planeRangeSelection, regionSelection, SOURCE_MIME} from "../src/trail/static/source-palette.js";
+import {fixtureDocument, fixtureRuntime} from "./trail-dom-fixture.mjs";
 
 const html = readFileSync(new URL("../src/trail/static/index.html", import.meta.url), "utf8").replaceAll("__BASE__", "/launch/trail").replaceAll("__API_PATH__", "/api/pipeline-builder").replaceAll("__JOBS_PATH__", "/api/pipeline-builder/jobs").replaceAll("__SESSION_PATH__", "").replaceAll("__OUTPUT_PATH__", "/workspace").replaceAll("__NAVIGATION__", "");
 const response = data => ({ok: true, status: 200, json: async () => data});
@@ -81,7 +81,7 @@ test("catalog and survey cards are draggable source nodes and use owned source i
     assert.equal(query.options.headers["X-CSRF-Token"], "fixture");
     picker.querySelector(".form-actions button").click(); picker.dispatch("close");
     assert.equal(picker.open, false);
-    cards[1].click();
+    cards.find(card => card.textContent === "DSS").click();
     const fields = picker.querySelectorAll(".source-picker-content input");
     fields[0].value = "1"; fields[1].value = "-1";
     picker.querySelector(".source-picker-content button").click(); await runtime.settle();
@@ -89,7 +89,7 @@ test("catalog and survey cards are draggable source nodes and use owned source i
     assert.deepEqual(JSON.parse(region.options.body).selection, {kind: "sky-region", ra: 1, dec: -1, fov: 0.02});
     picker.querySelector(".form-actions button").click(); picker.dispatch("close");
     assert.equal(runtime.doc.querySelectorAll(".source-node").length, 2);
-    cards[2].click();
+    cards.find(card => card.textContent === "Cube").click();
     assert.match(picker.textContent, /Use whole FITS file.*Select spectral planes/);
     const planes = picker.querySelectorAll(".source-plane-range input");
     assert.deepEqual(planes.map(field => field.value), ["0", "", "1"]);
@@ -102,4 +102,42 @@ test("catalog and survey cards are draggable source nodes and use owned source i
     assert.equal(runtime.doc.querySelectorAll(".source-node").length, 3);
     assert.equal(calls.some(call => call.url.endsWith("/jobs") && call.options.method === "POST"), false);
   } finally {runtime.restore();}
+});
+
+test("the data library separates identical Gaia labels by provider and retains exact drag identity", async () => {
+  const doc = fixtureDocument("<html><body><div id='mount'></div></body></html>");
+  const payload = {items: [
+    {catalogKey: "configured:gaia", label: "Gaia DR3", kind: "catalog", scope: "SILKEN catalogues"},
+    {catalogKey: "registered:gaia", label: "Gaia DR3", kind: "catalog", scope: "registered SILKEN catalogues"},
+    {catalogKey: "des", label: "DES DR2", kind: "catalog", scope: "SILKEN catalogues"},
+    {catalogKey: "image", label: "DSS", kind: "image-layer", scope: "Saved images"},
+  ]};
+  const added = [];
+  const mount = doc.getElementById("mount");
+  createSourcePalette({document: doc, root: mount, load: async () => payload, onAdd: item => added.push(item.catalogKey)});
+  const details = mount.querySelector("details"); details.open = true; details.dispatch("toggle"); await Promise.resolve();
+  let cards = mount.querySelectorAll(".palette-source");
+  assert.equal(cards.length, 4);
+  assert.match(cards[0].textContent, /DES DR2/);
+  const [gaiaA, gaiaB] = cards.filter(card => card.textContent.includes("Gaia DR3"));
+  assert.notEqual(gaiaA.getAttribute("aria-label"), gaiaB.getAttribute("aria-label"));
+  assert.match(gaiaA.textContent + gaiaB.textContent, /registered SILKEN catalogues/);
+  mount.querySelectorAll(".source-kind")[1].click();
+  assert.equal(mount.querySelectorAll(".palette-source").length, 3);
+  const provider = mount.querySelectorAll(".source-filter-controls select")[0];
+  provider.value = "registered SILKEN catalogues"; provider.dispatch("change");
+  cards = mount.querySelectorAll(".palette-source");
+  assert.equal(cards.length, 1);
+  let drag;
+  cards[0].dispatch("dragstart", {dataTransfer: {setData: (type, key) => {drag = [type, key];}}});
+  assert.deepEqual(drag, [SOURCE_MIME, "registered:gaia"]);
+  cards[0].click(); assert.deepEqual(added, ["registered:gaia"]);
+  provider.value = ""; provider.dispatch("change");
+  const sort = mount.querySelectorAll(".source-filter-controls select")[1];
+  sort.value = "za"; sort.dispatch("change");
+  assert.match(mount.querySelector(".palette-source").textContent, /Gaia/);
+  mount.querySelectorAll(".source-kind")[2].click();
+  const find = mount.querySelector('input');
+  find.value = "saved images"; find.dispatch("input");
+  assert.deepEqual(mount.querySelectorAll(".palette-source").map(card => card.textContent), ["DSS"]);
 });

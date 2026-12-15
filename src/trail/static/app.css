@@ -139,3 +139,29 @@
 .operations-rounding{display:inline-flex;align-items:center;gap:3px;font-size:.72rem}
 
 .operations-up svg{transform:rotate(180deg)}
+
+/* Keep the source library as the only visible inner scrollbar. Other views
+   retain keyboard, touch, and wheel access when their content is long. */
+.graph-viewport,.inspector,.type-menu,.generated-panel pre,.run-dialog,
+.conversion-prompt,.source-dialog,.pipeline-library-dialog,.pipeline-publish-dialog,
+.source-files,.inspection-tree{scrollbar-width:none}
+.graph-viewport::-webkit-scrollbar,.inspector::-webkit-scrollbar,
+.type-menu::-webkit-scrollbar,.generated-panel pre::-webkit-scrollbar,
+.run-dialog::-webkit-scrollbar,.conversion-prompt::-webkit-scrollbar,
+.source-dialog::-webkit-scrollbar,.pipeline-library-dialog::-webkit-scrollbar,
+.pipeline-publish-dialog::-webkit-scrollbar,.source-files::-webkit-scrollbar,
+.inspection-tree::-webkit-scrollbar{display:none}
+.canvas-layout,.wrappers-view,.runs-view{min-inline-size:0}
+.inspector,.conversion-prompt,.run-dialog,.source-dialog,.type-menu,
+.pipeline-library-dialog,.pipeline-publish-dialog{overflow-x:hidden}
+.inspector,.source-result,.inline-status{overflow-wrap:anywhere}
+.generated-panel pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.tool-list{overflow:visible;max-height:none}
+.tool-list .palette-tool>div{min-inline-size:0}
+.graph-viewport.panning,.graph-viewport.panning *{cursor:grabbing!important}
+@media(max-width:850px){
+  .canvas-layout .tool-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,145px),1fr));overflow:visible}
+  .tool-list .palette-tool{min-inline-size:0;max-inline-size:none}
+}
+
+.source-palette *{min-width:0}.source-palette-items{overflow-x:hidden;overscroll-behavior:contain}.source-kind-filters{display:flex;gap:3px;margin:5px 0}.source-kind-filters .source-kind{flex:1;font-size:.68rem;padding:3px;min-height:26px;gap:3px;justify-content:center}.source-kind-filters .source-kind>.icon{width:12px;height:12px;flex:none}.source-kind-filters [aria-pressed=true]{background:#244a44;border-color:#77b6a4;color:#e1fff3}.source-filter-controls{display:flex;gap:4px}.source-filter-controls select{width:auto;max-width:100%;flex:1}.source-filter-controls select[aria-label="Sort data sources"]{flex:0 0 53px}.source-palette-group>summary{cursor:pointer;font-size:.73rem;color:#c1e4db;padding:3px 0}.source-group-heading>.muted{margin-left:5px;font-size:.64rem}.source-palette-group>.palette-source{margin-bottom:3px}.palette-source .source-provider{display:block;font-size:.65rem;color:#a6c9c4;line-height:1.35}

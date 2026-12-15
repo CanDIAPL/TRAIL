@@ -395,7 +395,30 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     return node;
   }
 
+  let pan = null;
+  const isBackground = target => [viewport, stage, nodes, edges].includes(target);
+  function endPan() {
+    if (!pan) return;
+    if (pan.moved) {
+      viewport.classList.remove("panning");
+      ignoreReleaseClick = true;
+      requestAnimationFrame(() => {ignoreReleaseClick = false;});
+    }
+    pan = null;
+  }
+  viewport.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || event.pointerType === "touch" || !isBackground(event.target) || wire || drag || pan) return;
+    pan = {pointer: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop, moved: false};
+  });
   function pointerMove(event) {
+    if (pan && pan.pointer === event.pointerId) {
+      const dx = event.clientX - pan.x, dy = event.clientY - pan.y;
+      if (!pan.moved && Math.abs(dx) + Math.abs(dy) < 5) return;
+      if (!pan.moved) {pan.moved = true; viewport.classList.add("panning"); viewport.setPointerCapture?.(event.pointerId);}
+      event.preventDefault();
+      viewport.scrollLeft = Math.max(0, pan.left - dx); viewport.scrollTop = Math.max(0, pan.top - dy);
+      return;
+    }
     if (drag && event.pointerId === drag.pointer) {
       const current = point(event), x = Math.max(24, drag.origin.x + current.x - drag.start.x), y = Math.max(24, drag.origin.y + current.y - drag.start.y);
       drag.moved ||= Math.abs(current.x - drag.start.x) + Math.abs(current.y - drag.start.y) > 3;
@@ -408,6 +431,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     }
   }
   function pointerUp(event) {
+    if (pan && pan.pointer === event.pointerId) {endPan(); return;}
     if (drag && event.pointerId === drag.pointer) {
       nodeElements.get(drag.task)?.classList.remove("dragging");
       if (drag.moved) onMove(drag.task, positions[drag.task], true);
@@ -422,11 +446,22 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
   }
   doc.addEventListener("pointermove", pointerMove);
   doc.addEventListener("pointerup", pointerUp);
-  doc.addEventListener("pointercancel", () => {
+  doc.addEventListener("pointercancel", event => {
+    if (pan && pan.pointer === event.pointerId) {endPan(); return;}
     if (drag) {nodeElements.get(drag.task)?.classList.remove("dragging"); if (drag.moved) onMove(drag.task, positions[drag.task], true);}
     drag = null; clearWire();
   });
-  viewport.addEventListener("keydown", event => {if (event.key === "Escape") {clearWire(); onNotice("");}});
+  viewport.addEventListener("lostpointercapture", event => {if (pan?.pointer === event.pointerId) endPan();});
+  viewport.addEventListener("keydown", event => {
+    if (event.key === "Escape") {endPan(); clearWire(); onNotice("");}
+    if (event.target !== viewport || event.altKey || event.ctrlKey || event.metaKey) return;
+    const directions = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1]};
+    if (!Object.hasOwn(directions, event.key)) return;
+    event.preventDefault();
+    const [dx, dy] = directions[event.key], step = event.shiftKey ? 152 : 38;
+    viewport.scrollLeft = Math.max(0, viewport.scrollLeft + dx * step);
+    viewport.scrollTop = Math.max(0, viewport.scrollTop + dy * step);
+  });
   viewport.addEventListener("click", event => {if ([viewport, stage, nodes, edges].includes(event.target)) {if (ignoreReleaseClick) {ignoreReleaseClick = false; return;} clearWire(); onSelect(null);}});
   viewport.addEventListener("dragover", event => {if (["application/x-trail-tool", SOURCE_MIME].some(type => event.dataTransfer?.types.includes(type))) {event.preventDefault(); event.dataTransfer.dropEffect = "copy"; viewport.classList.add("drag-over");}});
   viewport.addEventListener("dragleave", event => {if (!viewport.contains(event.relatedTarget)) viewport.classList.remove("drag-over");});

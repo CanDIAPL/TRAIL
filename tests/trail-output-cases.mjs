@@ -495,3 +495,27 @@ test('a nested input can start a drag to an incompatible nested output and the s
     assert.ok(runtime.doc.querySelector('.edge.invalid .connection-add'), 'draft conversion control remains available');
   } finally {runtime.restore();}
 });
+
+test('canvas background drag and focused keyboard pan without capturing touch or node movement', async () => {
+  const runtime = await boot();
+  try {
+    addTools(runtime);
+    const viewport = runtime.doc.querySelector('#graph-viewport');
+    viewport.scrollLeft = 100; viewport.scrollTop = 80;
+    const start = (target, pointerType) => viewport.dispatch('pointerdown', {target, pointerType, pointerId: 3, clientX: 80, clientY: 80});
+    const move = () => runtime.doc.dispatch('pointermove', {pointerId: 3, clientX: 48, clientY: 62});
+    start(viewport, 'touch'); assert.equal(move().defaultPrevented, false);
+    const heading = runtime.doc.querySelector('.node-heading');
+    start(heading, 'mouse'); assert.equal(move().defaultPrevented, false);
+    start(viewport, 'mouse');
+    assert.equal(runtime.doc.dispatch('pointermove', {pointerId: 3, clientX: 81, clientY: 81}).defaultPrevented, false);
+    assert.equal(move().defaultPrevented, true);
+    assert.ok(viewport.classList.contains('panning'));
+    assert.deepEqual([viewport.scrollLeft, viewport.scrollTop], [132, 98]);
+    runtime.doc.dispatch('pointerup', {pointerId: 3});
+    assert.ok(!viewport.classList.contains('panning'));
+    assert.equal(viewport.dispatch('keydown', {target: heading, key: 'ArrowLeft'}).defaultPrevented, false);
+    assert.equal(viewport.dispatch('keydown', {key: 'ArrowLeft'}).defaultPrevented, true);
+    assert.equal(viewport.scrollLeft, 94);
+  } finally {runtime.restore();}
+});
