@@ -97,19 +97,16 @@ export class FixtureElement {
       const match = /translate\(([\d.]+)px, ([\d.]+)px\)/.exec(node.style.transform || '');
       if (match) {x = Number(match[1]); y = Number(match[2]);}
       width = 238; height = 130;
-      const panels = node.querySelectorAll('.output-tree');
-      const panelHeight = panel => 76 + panel.querySelectorAll('.output-tree-row').length * 30 + panel.querySelectorAll('.field-add,.field-more').length * 27;
-      height += panels.reduce((sum, panel) => sum + panelHeight(panel), 0);
+      const groups = column => column?.children.filter(group => group.classList.contains('port-group')) || [];
+      const panel = group => group.querySelector('.node-field-tree');
+      const metric = group => 44 + (panel(group) ? 30 + panel(group).querySelectorAll('.output-tree-row').length * 32 + panel(group).querySelectorAll('.field-add,.field-more').length * 27 : 0);
+      const columns = node.querySelectorAll('.port-column');
+      height += Math.max(0, ...columns.map(column => groups(column).reduce((sum, group) => sum + metric(group), 0)));
       if (this.classList.contains('port-dot')) {
         x += this.dataset.direction === 'output' ? 238 : 0;
-        const row = this.closest('.output-tree-row');
-        if (row) {
-          const panel = row.closest('.output-tree');
-          y += 130 + panels.slice(0, panels.indexOf(panel)).reduce((sum, before) => sum + panelHeight(before), 0) + 76 + panel.querySelectorAll('.output-tree-row').indexOf(row) * 30 + 9;
-        } else {
-          const port = this.closest('.port');
-          y += 78 + (port?.parentElement.children.indexOf(port) || 0) * 44;
-        }
+        const group = this.closest('.port-group'), row = this.closest('.output-tree-row');
+        y += 78 + groups(group?.parentElement).slice(0, groups(group?.parentElement).indexOf(group)).reduce((sum, before) => sum + metric(before), 0);
+        if (row) y += 35 + panel(group).querySelectorAll('.output-tree-row').indexOf(row) * 32;
         width = height = 13;
       }
     }
