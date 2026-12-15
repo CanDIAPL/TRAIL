@@ -148,8 +148,11 @@ def _document(value):
                 raise PipelineLibraryError()
             if not isinstance(edge["from"], dict) or set(edge["from"]) - {"task", "output", "path", "projection"} or not {"task", "output"} <= edge["from"].keys():
                 raise PipelineLibraryError()
-            if not isinstance(edge["to"], dict) or set(edge["to"]) != {"task", "input"}:
+            if not isinstance(edge["to"], dict) or set(edge["to"]) - {"task", "input", "path"} or not {"task", "input"} <= edge["to"].keys():
                 raise PipelineLibraryError()
+            if "path" in edge["to"]:
+                from .projections import path_tokens
+                path_tokens(edge["to"]["path"])
             for node, field in ((edge["from"], "task"), (edge["from"], "output"), (edge["to"], "task"), (edge["to"], "input")):
                 identifier(node[field], field)
         for item in external:

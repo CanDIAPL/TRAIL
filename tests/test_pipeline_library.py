@@ -682,3 +682,18 @@ class PipelineLibraryApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NestedLibraryDestinationTest(unittest.TestCase):
+    def test_exact_nested_destination_can_be_saved(self):
+        from trail.pipeline_library import _document
+        document = science_document()
+        endpoint = document["pipeline"]["connections"][0]["to"]
+        endpoint["path"] = [0, "0", "name"]
+        edge = document["pipeline"]["connections"][0]
+        edge["conversion"] = {"kind": "operations", "version": 1, "stages": [[{"op": "fits-reference", "hdu": "SCI"}]]}
+        self.assertEqual(_document(document)["pipeline"]["connections"], [edge])
+        for invalid in (None, ["name", -1], [True], "name", [0] * 129):
+            endpoint["path"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(PipelineLibraryError):
+                _document(document)
