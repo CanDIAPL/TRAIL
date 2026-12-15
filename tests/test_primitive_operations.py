@@ -177,6 +177,8 @@ class PrimitiveOperationsTests(unittest.TestCase):
         from trail.projections import destination_assembly_issues, destination_contract, prepare_inputs, projection_contract
 
         cutouts, models = _astronomy()[0]
+        # The published staging AstroPhot contract requires a nonempty cutout name.
+        cutouts["nestedSchema"]["items"]["properties"]["name"]["minLength"] = 1
         cutouts = variable(cutouts, "cutouts")
         raw = variable({"name": "cube", "type": "object", "nestedSchema": CUTOUT_SCHEMA}, "Orchard")
         maps = {name: variable({"name": name, "type": "file", "mediaType": "application/fits",

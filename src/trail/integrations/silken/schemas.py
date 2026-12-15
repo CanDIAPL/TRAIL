@@ -57,7 +57,8 @@ CUTOUT_SCHEMA = {
             "type": "object",
             "properties": {
                 "id": {"type": "string"}, "image_id": {"type": "string"},
-                "name": {"type": "string"}, "filename": {"type": "string"},
+                # Orchard always generates a nonempty image_N (or image_N_plane_M) name.
+                "name": {"type": "string", "minLength": 1}, "filename": {"type": "string"},
                 "kind": {"type": "string"}, "mime_type": {"type": "string"},
                 "path": {"type": "string", "x-trail": {
                     "type": "file", "semanticType": "image", "mediaType": "application/fits",
