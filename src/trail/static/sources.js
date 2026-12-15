@@ -45,7 +45,7 @@ export function previewPaths(graph, taskId, firstEdges, validation, sourceStatus
 /** Browser-owned data picker. Private tokens exist only until one create POST. */
 export function createSourceManager({document: doc = document, basePath, getState, onBind, onPreview, onStatus = () => {}}) {
   const base = fixedPath(basePath), el = (tag, cls, text) => element(tag, cls, text, doc), btn = (text, name, cls) => button(text, name, cls, doc);
-  let csrf = "", identity = null, epoch = 0, tabRender = 0, inspectionRequest = 0, chosenTask = null, mode = "run", activeTab = "files", selected = null, inspecting = false;
+  let csrf = "", csrfOwner = null, epoch = 0, tabRender = 0, inspectionRequest = 0, chosenTask = null, mode = "run", activeTab = "files", selected = null, inspecting = false;
   const dialog = el("dialog", "source-dialog"), heading = el("div", "dialog-heading"), title = el("h2", "", "Choose data"), close = btn("", "close", "icon-button"); title.id = "source-dialog-heading"; dialog.setAttribute("aria-labelledby", title.id); close.setAttribute("aria-label", "Close data picker"); close.addEventListener("click", () => dialog.close()); heading.append(title, close);
   const modeRow = el("div", "source-modes"), tabs = el("div", "source-tabs"), content = el("div", "source-picker-content"), status = el("p", "inline-status"), result = el("div", "source-result"), actions = el("div", "form-actions"); status.setAttribute("role", "status");
   for (const [value, text, symbol] of [["run", "Pipeline input", "database"], ["sample", "Test sample", "flask"]]) {const control = btn(text, symbol); control.dataset.mode = value; control.addEventListener("click", () => {mode = value; renderMode();}); modeRow.append(control);}
@@ -54,21 +54,43 @@ export function createSourceManager({document: doc = document, basePath, getStat
   const operationEpoch = () => `${epoch}:${getState().ownerEpoch}`;
   const current = value => value === operationEpoch();
   function renderMode() {for (const control of modeRow.children) control.setAttribute("aria-pressed", String(control.dataset.mode === mode)); use.querySelector("span").textContent = mode === "run" ? "Use for runs" : "Keep test sample";}
-  async function session() {
-    if (!base) throw new Error("This deployment has no SILKEN data service."); if (csrf) return;
-    const started = operationEpoch(), response = await fetch(base + "/session/identity", {credentials: "same-origin", cache: "no-store", redirect: "error"});
-    const data = await response.json(); if (!current(started)) throw new DOMException("The account changed.", "AbortError");
-    if (!response.ok || typeof data.csrf_token !== "string") throw new Error("Open SILKEN to start your signed-in data workspace."); csrf = data.csrf_token; identity = data;
+  function assertCurrent(started) {
+    if (!current(started)) throw new DOMException("The account changed.", "AbortError");
+  }
+  async function session(started) {
+    assertCurrent(started);
+    if (!base) throw new Error("This deployment has no SILKEN data service.");
+    const owner = getState().ownerEpoch;
+    if (csrf && csrfOwner === owner) return;
+    const unavailable = "SILKEN is temporarily unavailable. Wait a moment, then retry loading data sources.";
+    let response;
+    try {
+      response = await fetch(base + "/session/identity", {credentials: "same-origin", cache: "no-store", redirect: "error", headers: {Accept: "application/json"}});
+    } catch {
+      assertCurrent(started);
+      throw new Error(unavailable);
+    }
+    assertCurrent(started);
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("Open SILKEN and sign in, then retry loading data sources.");
+    }
+    if (!response.ok) throw new Error(unavailable);
+    let data;
+    try {data = await response.json();} catch {data = null;}
+    assertCurrent(started);
+    if (typeof data?.csrf_token !== "string" || !data.csrf_token.trim()) throw new Error(unavailable);
+    csrf = data.csrf_token; csrfOwner = owner;
   }
   async function api(suffix, {method = "GET", body, upload} = {}) {
-    await session(); const started = operationEpoch(), headers = {Accept: "application/json"};
+    const started = operationEpoch(), headers = {Accept: "application/json"};
+    await session(started); assertCurrent(started);
     if (method !== "GET") headers["X-CSRF-Token"] = csrf;
     if (upload) {headers["Content-Type"] = "application/octet-stream"; headers["X-SILKEN-Filename"] = encodeURIComponent(upload.name);}
     else if (body !== undefined) headers["Content-Type"] = "application/json";
     const response = await fetch(base + suffix, {method, credentials: "same-origin", cache: "no-store", redirect: "error", headers, ...(upload ? {body: upload} : body === undefined ? {} : {body: JSON.stringify(body)})});
     let data; try {data = await response.json();} catch {data = {};}
     if (!current(started)) throw new DOMException("The account changed.", "AbortError");
-    if (!response.ok) {if (response.status === 401) {csrf = ""; identity = null;} const message = [data.message, data.detail, data.error].find(value => typeof value === "string" && value.trim()) || "The data source could not be inspected."; throw new Error(message.trim().slice(0, 240));}
+    if (!response.ok) {if (response.status === 401) {csrf = ""; csrfOwner = null;} const message = [data.message, data.detail, data.error].find(value => typeof value === "string" && value.trim()) || "The data source could not be inspected."; throw new Error(message.trim().slice(0, 240));}
     return data;
   }
   async function inspect(id, expectedPort) {if (!sourceId(id)) throw new Error("Choose a valid owned data source."); return api(`/api/trail/sources/${id}/inspect`, {method: "POST", body: expectedPort ? {expectedPort} : {}});}
@@ -265,5 +287,5 @@ export function createSourceManager({document: doc = document, basePath, getStat
     if (sample) {const checkButton = btn("Check path", "activity"), clear = btn("", "close", "icon-button ghost"); checkButton.addEventListener("click", () => check(task)); clear.setAttribute("aria-label", "Remove test sample"); clear.addEventListener("click", () => onBind(task.id, null, "sample")); root.append(el("small", "muted", `Sample: ${sample.label}`), checkButton, clear);}
     return root;
   }
-  return {open, openCatalogueItem, catalogue, check, inspector, reset: () => {epoch++; csrf = ""; identity = null; chosenTask = null; selected = null; inspecting = false; content.replaceChildren(); result.replaceChildren(); if (dialog.open) dialog.close();}, inspect};
+  return {open, openCatalogueItem, catalogue, check, inspector, reset: () => {epoch++; csrf = ""; csrfOwner = null; chosenTask = null; selected = null; inspecting = false; content.replaceChildren(); result.replaceChildren(); if (dialog.open) dialog.close();}, inspect};
 }

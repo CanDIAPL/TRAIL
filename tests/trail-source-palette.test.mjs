@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
+import {createSourceManager} from "../src/trail/static/sources.js";
 import {createTrailApp} from "../src/trail/static/app.js";
 import {createSourcePalette, catalogSelection, coneSelection, planeRangeSelection, regionSelection, SOURCE_MIME} from "../src/trail/static/source-palette.js";
 import {fixtureDocument, fixtureRuntime} from "./trail-dom-fixture.mjs";
@@ -140,4 +141,74 @@ test("the data library separates identical Gaia labels by provider and retains e
   const find = mount.querySelector('input');
   find.value = "saved images"; find.dispatch("input");
   assert.deepEqual(mount.querySelectorAll(".palette-source").map(card => card.textContent), ["DSS"]);
+});
+
+test("data source refresh shows actionable identity errors and only retries when clicked", async () => {
+  const calls = [];
+  const failures = [
+    [async () => ({ok: true, status: 200, json: async () => {throw new SyntaxError("Unexpected end of JSON input");}}), "temporarily unavailable"],
+    [async () => ({ok: true, status: 200, json: async () => null}), "temporarily unavailable"],
+    [async () => ({ok: true, status: 200, json: async () => ({csrf_token: " ", message: "untrusted upstream body"})}), "temporarily unavailable"],
+    [async () => ({ok: false, status: 401, json: async () => {throw new Error("untrusted upstream body");}}), "Open SILKEN and sign in"],
+    [async () => ({ok: false, status: 503, json: async () => ({message: "untrusted upstream body"})}), "temporarily unavailable"],
+    [async () => {throw new TypeError("internal upstream host unavailable");}, "temporarily unavailable"],
+  ];
+  let identity = failures[0][0];
+  const runtime = fixtureRuntime(html, async (url, options) => {
+    calls.push({url, options});
+    if (url.endsWith("/adapters")) return response({adapters: []});
+    if (url.endsWith("/types")) return response({types: []});
+    if (url.endsWith("/session/identity")) return identity();
+    if (url.includes("/sources/catalog")) return response(catalogue);
+    return response({});
+  });
+  try {
+    createTrailApp(runtime.doc, runtime.browser); await runtime.settle();
+    const details = runtime.doc.querySelector(".source-palette"), status = details.querySelector('[role="status"]');
+    const refresh = details.querySelectorAll("button").find(item => item.getAttribute("aria-label") === "Refresh data sources");
+    for (const [idx, [reply, expected]] of failures.entries()) {
+      identity = reply;
+      if (!idx) {details.open = true; details.dispatch("toggle");} else refresh.click();
+      await runtime.settle(); await runtime.settle();
+      assert.match(status.textContent, new RegExp(expected));
+      assert.match(status.textContent, /retry loading data sources/);
+      assert.doesNotMatch(status.textContent, /Unexpected end|untrusted|internal upstream/i);
+      assert.equal(refresh.disabled, false);
+      assert.equal(calls.filter(call => call.url.endsWith("/session/identity")).length, idx + 1);
+    }
+    assert.equal(calls.some(call => call.url.includes("/sources/catalog")), false);
+    identity = async () => response({csrf_token: "healthy"});
+    refresh.click(); await runtime.settle(); await runtime.settle();
+    assert.equal(calls.filter(call => call.url.includes("/sources/catalog")).length, 1);
+    assert.match(details.textContent, /Gaia.*DSS/);
+  } finally {runtime.restore();}
+});
+
+test("identity failure cannot submit or replay data requests or use a stale account token", async () => {
+  const calls = [], sourceId = "source-1234567890ab1234567890ab";
+  let resolveOldJSON, ownerEpoch = 1, reply = () => ({ok: true, status: 200, json: () => new Promise(resolve => {resolveOldJSON = resolve;})});
+  const runtime = fixtureRuntime(html, async (url, options) => {
+    calls.push({url, options});
+    return url.endsWith("/session/identity") ? reply() : response({observed: true});
+  });
+  try {
+    const manager = createSourceManager({document: runtime.doc, basePath: "/workspace", getState: () => ({ownerEpoch})});
+    const oldRequest = assert.rejects(manager.inspect(sourceId), {name: "AbortError"});
+    await runtime.settle();
+    ownerEpoch++;
+    reply = () => ({ok: false, status: 503});
+    await assert.rejects(manager.inspect(sourceId), /temporarily unavailable/);
+    resolveOldJSON({csrf_token: "old-owner-token"});
+    await oldRequest;
+    assert.deepEqual(calls.map(call => call.url), ["/workspace/session/identity", "/workspace/session/identity"]);
+    reply = () => response({csrf_token: "current-owner-token"});
+    await manager.inspect(sourceId);
+    const posts = calls.filter(call => call.options.method === "POST");
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].options.headers["X-CSRF-Token"], "current-owner-token");
+    ownerEpoch++;
+    reply = () => ({ok: false, status: 401});
+    await assert.rejects(manager.inspect(sourceId), /sign in/);
+    assert.equal(calls.filter(call => call.options.method === "POST").length, 1);
+  } finally {runtime.restore();}
 });
