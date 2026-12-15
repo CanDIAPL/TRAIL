@@ -18,6 +18,7 @@ from .autofill_sources import AutofillError, GitHubSourceReader, source_revision
 from .autofill_diagnostics import SuggestionValidationError
 from .autofill_fits_profiles import recipe_files, recipe_cache_revision, verified_fits_recipe, verified_fits_metadata
 from .autofill_identity import identity_files, refine_full_name
+from .autofill_fits_header_evidence import verified_header_observations
 from .autofill_provider import ProviderResult
 from .autofill_recovery import (PUBLICATION_REQUEST_SECONDS, PUBLICATION_FINALIZE_RESERVE_SECONDS, configuration_binding_facts,
     PUBLICATION_CORRECTION_MIN_SECONDS, PUBLICATION_MODEL_SECONDS, correction_feedback, correction_context)
@@ -449,6 +450,9 @@ class AutofillService:
                   "evidence": evidence, "warnings": warnings[:32],
                   "missingFields": [field for field in dict.fromkeys(missing) if field not in {"inputs", "outputs", "name"}],
                   "_publicationObservedAt": time.time(), "_publicationCacheable": cacheable}
+        header_observations = verified_header_observations(source, revision)
+        if header_observations:
+            result["fitsHeaderObservations"] = header_observations
         if credits:
             result["creditSuggestions"] = credits
         if cacheable:

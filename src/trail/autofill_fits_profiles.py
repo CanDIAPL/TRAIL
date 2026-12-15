@@ -40,6 +40,8 @@ def recipe_cache_revision(revision):
         return None
     if (revision.repository, revision.commit) == ASTROPHOT:
         return "audited-astrophot-fits-v2"
+    if (revision.repository, revision.commit) == THREEDACS:
+        return "audited-3dacs-header-evidence-v1"
     return "audited-cli-evidence-v1"
 
 
