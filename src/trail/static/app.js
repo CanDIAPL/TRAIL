@@ -6,7 +6,8 @@ import {button, download, element, fixedPath, icon, requestJson} from "./ui.js";
 import {createMotion} from "./motion.js";
 import {arrayItemsError} from "./value-schema.js";
 import {conversionExecution, conversionFields} from "./conversion-contract.js";
-import {createScienceSettings, defaultScienceSettings, scienceAdapter, preparationOffer, insertPreparation, validateScienceSettings} from "./science-settings.js";
+import {createScienceSettings, defaultScienceSettings, scienceAdapter, validateScienceSettings} from "./science-settings.js";
+import {ASTRO_CALIBRATION} from "./astro-calibration-edge.js";
 import {createSourceManager} from "./sources.js";
 import {createPipelineLibrary} from "./pipeline-library.js";
 
@@ -172,8 +173,9 @@ export function createTrailApp(doc = document, browser = window) {
     closeConversionPrompt(false);
     const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index], result = edgeDiagnostics(index), offer = result?.offer;
     if (!edge) return;
-    const preparation = preparationOffer(state.graph, edge, state.adapters);
-    if (preparation) {openPreparationPrompt(key, edge, point); return;}
+    if (offer?.descriptor?.kind === ASTRO_CALIBRATION || edge.conversion?.kind === ASTRO_CALIBRATION) {
+      openCalibrationPrompt(key, edge, point, offer?.available === true); return;
+    }
     if (!offer?.available && !edge.conversion) return;
     const editing = !!edge.conversion, panel = el("section", "conversion-prompt");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false"); panel.setAttribute("aria-labelledby", "conversion-prompt-title"); panel.setAttribute("aria-describedby", "conversion-prompt-description");
@@ -229,30 +231,61 @@ export function createTrailApp(doc = document, browser = window) {
     panel.style.top = Math.max(12, Math.min(browser.innerHeight - height - 12, Number.parseFloat(panel.style.top))) + "px";
     (editing ? mode.disabled ? close : mode : add).focus({preventScroll: true});
   }
-  function openPreparationPrompt(key, edge, point) {
+  function openCalibrationPrompt(key, edge, point, available) {
+    const editing = edge.conversion?.kind === ASTRO_CALIBRATION, settings = edge.conversion?.settings || {};
     const panel = el("section", "conversion-prompt preparation-prompt");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false");
     panel.setAttribute("aria-labelledby", "preparation-prompt-title");
-    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", "Prepare AstroPhot inputs"); title.id = "preparation-prompt-title";
-    const close = btn("", "close", "icon-button ghost"); close.setAttribute("aria-label", "Dismiss preparation choice"); close.addEventListener("click", () => closeConversionPrompt());
-    heading.append(title, close); panel.append(heading,
-      el("p", "", "Raw cutout files need variance, mask, PSF, and model arrays before fitting."),
-      el("p", "muted", "Add a visible preparation step, then choose provided calibration or explicitly estimated noise and a Gaussian PSF. The original connection stays incompatible until this step is added."));
-    const add = btn("Add preparation step", "plus", "primary"); add.dataset.preparationAction = "add";
+    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", "Calibrate Cutout images"); title.id = "preparation-prompt-title";
+    const close = btn("", "close", "icon-button ghost");
+    close.setAttribute("aria-label", "Dismiss calibration converter"); close.addEventListener("click", () => closeConversionPrompt());
+    heading.append(title, close);
+    const number = (label, value, min, max) => {
+      const wrap = el("label", "conversion-dataset", label), control = el("input");
+      control.type = "number"; control.step = "any"; control.min = String(min); if (max) control.max = String(max);
+      control.value = value === undefined ? "" : String(value); control.disabled = !available;
+      wrap.append(control); return {wrap, control};
+    };
+    const psf = number("PSF FWHM (arcsec)", settings.psf_fwhm_arcsec, .01, 600);
+    const noise = number("Noise sigma (optional)", settings.noise_sigma, 0);
+    noise.control.placeholder = "Estimate from image";
+    const confirm = el("label", "conversion-dataset"), acknowledgement = el("input");
+    acknowledgement.type = "checkbox"; acknowledgement.style.flex = "none"; acknowledgement.style.width = "16px"; acknowledgement.style.height = "16px"; acknowledgement.checked = settings.acknowledged === true;
+    acknowledgement.disabled = !available; confirm.append(acknowledgement, el("span", "", "Use estimated noise and a Gaussian PSF"));
+    const error = el("p", "connection-error conversion-form-error"); error.hidden = available; error.setAttribute("role", "alert");
+    if (!available) error.textContent = "This wire no longer matches the installed Cutout and AstroPhot ports.";
+    const actions = el("div", "conversion-prompt-actions");
+    const add = btn(editing ? "Apply" : "Add converter", editing ? null : "plus", "primary");
+    add.dataset.conversionAction = "add"; add.disabled = !available;
     add.addEventListener("click", () => {
       try {
-        const prepared = insertPreparation(state.graph, edge, state.adapters), source = state.positions[prepared.sourceId] || {x: 48, y: 55}, target = state.positions[prepared.targetId] || {x: 738, y: 55};
-        const positions = {...state.positions, [prepared.task.id]: {x: source.x + 345, y: source.y}, [prepared.targetId]: {x: Math.max(target.x, source.x + 690), y: target.y}};
-        const configuration = clone(state.configuration); configuration.parameters[prepared.task.id] = defaultScienceSettings(prepared.task);
-        closeConversionPrompt(false); commit(prepared.graph, {positions, configuration}); select({task: prepared.task.id});
-        status(prepared.modelsConnected ? "Preparation step added. Choose its calibration and scene models." : "Preparation step added. The existing models input is preserved.");
-      } catch (error) {status(error.message, true);}
+        const data = {mode: "estimated", acknowledged: acknowledgement.checked, psf_fwhm_arcsec: Number(psf.control.value)};
+        if (noise.control.value.trim()) data.noise_sigma = Number(noise.control.value);
+        const next = {...edge, conversion: {kind: ASTRO_CALIBRATION, version: 1, execution: "per-slice", settings: data}};
+        conversionFields(next);
+        let graph = {...state.graph, connections: state.graph.connections.map(item => edgeKey(item) === key ? next : item)};
+        const modelBound = graph.connections.some(item => item.to.task === edge.to.task && item.to.input === "models")
+          || graph.externalInputs.some(item => item.task === edge.to.task && item.input === "models");
+        if (!modelBound) graph = externalInput(graph, edge.to.task, "models", true);
+        closeConversionPrompt(false); commit(graph); select({edge: key}); canvas.focusConnection(key);
+        status(modelBound ? "Calibration is on the wire. The current models input was preserved."
+          : "Calibration is on the wire. Supply the models separately in Run inputs or connect their source.");
+      } catch (err) {error.textContent = err.message; error.hidden = false;}
     });
-    panel.append(add); panel.addEventListener("keydown", event => {if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); closeConversionPrompt();}});
+    actions.append(add);
+    if (editing) {
+      const remove = btn("Remove", "trash", "ghost"); remove.dataset.conversionAction = "remove";
+      remove.addEventListener("click", () => removeConversion(key)); actions.append(remove);
+    }
+    panel.append(heading, el("p", "", "Prepare science images, variance, mask, and PSF for each slice. Models are a separate input."),
+      psf.wrap, noise.wrap, confirm, error, actions);
+    panel.addEventListener("keydown", event => {if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); closeConversionPrompt();}});
     const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180}, width = Math.max(0, Math.min(340, browser.innerWidth - 24));
     panel.style.width = width + "px"; panel.style.left = Math.max(12, Math.min(browser.innerWidth - width - 12, anchor.clientX + 12)) + "px";
-    panel.style.top = Math.max(12, Math.min(browser.innerHeight - 300, anchor.clientY + 12)) + "px"; panel.style.maxHeight = Math.max(80, browser.innerHeight - 24) + "px";
-    conversionPrompt = {element: panel, key, to: edge.to, converter: false}; doc.body.append(panel); add.focus({preventScroll: true});
+    panel.style.top = Math.max(12, Math.min(browser.innerHeight - 370, anchor.clientY + 12)) + "px";
+    panel.style.maxHeight = Math.max(80, browser.innerHeight - 24) + "px";
+    conversionPrompt = {element: panel, key, to: edge.to, converter: editing}; doc.body.append(panel);
+    (available ? psf.control : close).focus({preventScroll: true});
   }
   function scienceImageIds(task) {
     const upstream = state.graph.connections.find(edge => edge.to.task === task.id && edge.to.input === "cube" && !edge.to.path?.length);
@@ -488,7 +521,7 @@ export function createTrailApp(doc = document, browser = window) {
       const details = el("div", "connection-details"); details.append(el("span", "", outputLabel(edge.from)), icon("arrow-right", doc), el("span", "", inputLabel(edge.to))); root.append(details);
       const result = edgeDiagnostics(index);
       root.append(connectionFeedback(result));
-      if (edge.conversion || result?.offer?.available || preparationOffer(state.graph, edge, state.adapters)) root.append(el("p", "muted", "Select the line or conversion dot to change this connection."));
+      if (edge.conversion || result?.offer?.available) root.append(el("p", "muted", "Select the line or conversion dot to change this connection."));
       root.append(pathEditor(edge.from, {edgeIndex: index}));
       const disconnect = btn("Disconnect", "trash", "danger"); disconnect.addEventListener("click", () => commit({...state.graph, connections: state.graph.connections.filter((edge, position) => position !== index)})); root.append(disconnect);
       return;

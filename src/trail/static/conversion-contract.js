@@ -1,3 +1,4 @@
+import {ASTRO_CALIBRATION, checkAstroCalibration} from "./astro-calibration-edge.js";
 /* Conversion offers follow developer-declared types; defaults and examples do not change contracts. */
 import {portSchema, sameJson, schemaType, validPortSchema} from "./value-schema.js";
 import {shapeLabel} from "./type-shape.js";
@@ -18,6 +19,10 @@ export function conversionFields(edge) {
   const result = {};
   if (own(edge, "conversion")) {
     const value = edge.conversion;
+    if (value?.kind === ASTRO_CALIBRATION) {
+      if (own(edge, "allowNumericMismatch")) throw new Error("Choose a converter or an unconverted numeric connection.");
+      return {conversion: copy(checkAstroCalibration(value))};
+    }
     const keys = value?.kind === "cast" ? ["kind", "version", "rounding", "execution"] : value?.kind === "file-format" ? ["kind", "version", "execution", "hdf5Dataset"] : [];
     if (!object(value) || !keys.length || Object.keys(value).some(key => !keys.includes(key))
         || value.version !== 1 || own(value, "rounding") && value.rounding !== "truncate"

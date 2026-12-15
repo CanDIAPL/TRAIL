@@ -14,6 +14,7 @@ from typing import Any
 
 from ..metadata import ValidationError, identifier, json_data, task_manifest
 from ..conversions import connection_diagnostics, conversion_execution, conversion_task_id
+from ..integrations.silken.astro_calibration_edge import KIND as ASTRO_CALIBRATION, approved_edge, conversion_settings
 from ..projections import destination_contract, paths_overlap, projection_contract
 
 
@@ -210,9 +211,15 @@ def compile_graph(request: Any, allowed_adapters: set[str]) -> dict[str, Any]:
                     raise ValidationError("An input can receive only one connection")
                 raise ValidationError("Destination bindings overlap: choose either the whole field or disjoint child fields")
         path, selected = projection_contract(output, edge["from"])
-        diagnostics = connection_diagnostics(selected, target, edge)
-        if not diagnostics["compatible"]:
-            raise ValidationError(diagnostics["errors"][0]["message"])
+        descriptor = edge.get("conversion")
+        if isinstance(descriptor, dict) and descriptor.get("kind") == ASTRO_CALIBRATION:
+            if not approved_edge(edge, by_id[source[0]]["adapter"], by_id[destination[0]]["adapter"], selected, target):
+                raise ValidationError("This calibration converter needs a registered Cutout Cube and AstroPhot cutouts input")
+            conversion_settings(descriptor)
+        else:
+            diagnostics = connection_diagnostics(selected, target, edge)
+            if not diagnostics["compatible"]:
+                raise ValidationError(diagnostics["errors"][0]["message"])
         producers.setdefault(destination, []).append(target_path)
         dataset = output["dataset"]
         binding = {

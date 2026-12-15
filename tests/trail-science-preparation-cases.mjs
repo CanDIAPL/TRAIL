@@ -70,7 +70,7 @@ test("saved configuration rejects execution identity and foreign tasks while old
   assert.throws(()=>draftConfiguration(value,{parameters:{Cutout:{identity:{subject:"forged"}}}}),/Execution identity/);
 });
 
-test("the controller authors, configures, saves, reopens and submits the exact explicit preparation graph", async () => {
+test("the controller adds inline calibration, saves, and submits a two-tool graph", async () => {
   const calls=[], runtime=fixtureRuntime(html,async(url,options={})=>{
     calls.push({url,options});
     if(url.endsWith("/adapters"))return response({adapters,tools:adapters.map(item=>({...item,adapter:item.id,runnable:true}))});
@@ -96,24 +96,32 @@ test("the controller authors, configures, saves, reopens and submits the exact e
     const input=runtime.doc.querySelector('[data-direction="input"][data-task="AstroPhot"][data-port="cutouts"]');
     output.dispatch("click",{detail:0}); input.click(); runtime.paint();
     assert.equal(runtime.doc.querySelector(".edge").getAttribute("data-status"),"incompatible");
-    runtime.doc.querySelector('[data-preparation-action="add"]').click(); runtime.paint();
-    assert.equal(runtime.doc.querySelectorAll(".graph-node").length,3);
-    assert.equal(runtime.doc.querySelectorAll(".edge").length,3);
-    await runtime.timers(); assert.equal(runtime.doc.getElementById("run-open").disabled,true);
-    const prepId="Prepare_AstroPhot_inputs";
-    find(prepId+" image_1 variance FITS").value="/arc/home/fixture/variance.fits";
-    find(prepId+" image_1 PSF FITS").value="/arc/home/fixture/psf.fits";
-    save(); await runtime.timers();
+    const dialog=runtime.doc.querySelector(".preparation-prompt");
+    assert.ok(dialog);
+    const controls=dialog.querySelectorAll("input");
+    assert.equal(controls.length,3);
+    controls[0].value="4";
+    controls[2].checked=true;
+    dialog.querySelector('[data-conversion-action="add"]').click(); runtime.paint();
+    assert.equal(runtime.doc.querySelectorAll(".graph-node").length,2);
+    assert.equal(runtime.doc.querySelectorAll(".edge").length,1);
+    assert.equal(runtime.doc.querySelector(".edge").getAttribute("data-conversion"),"astrophot-calibration");
+    await runtime.timers();
     assert.equal(runtime.doc.getElementById("run-open").disabled,false);
     runtime.doc.getElementById("export-draft").click(); assert.ok(savedBlob);
     const saved=JSON.parse(await savedBlob.text());
-    assert.equal(saved.configuration.parameters[prepId].models[0].params.sampling_mode,"midpoint");
+    assert.deepEqual(saved.pipeline.externalInputs,[{task:"AstroPhot",input:"models"}]);
+    assert.equal(saved.pipeline.connections[0].conversion.settings.psf_fwhm_arcsec,4);
     assert.equal(saved.configuration.parameters.Cutout.cutout.images[0].path,"/arc/home/fixture/science.fits");
     runtime.doc.getElementById("new-draft").click(); runtime.paint();
     const file=runtime.doc.getElementById("draft-file"); file.files=[{size:JSON.stringify(saved).length,text:async()=>JSON.stringify(saved)}]; file.dispatch("change");
     await runtime.settle(); await runtime.timers();
-    assert.equal(runtime.doc.querySelectorAll(".graph-node").length,3);
+    assert.equal(runtime.doc.querySelectorAll(".graph-node").length,2);
     runtime.doc.getElementById("run-open").click();
+    const modelInput=runtime.doc.querySelector('#run-inputs [data-port="models"]')
+      || runtime.doc.querySelectorAll("#run-inputs [data-port]").find(el=>el.dataset.port==="models");
+    assert.ok(modelInput);
+    modelInput.value=JSON.stringify([{name:"source",type:"point model",ra:150,dec:2,params:{sampling_mode:"midpoint"}}]);
     runtime.doc.getElementById("run-form").dispatch("submit");
     await runtime.settle();
     const submitted=calls.filter(call=>call.url.endsWith("/jobs")&&call.options.method==="POST");
@@ -121,7 +129,8 @@ test("the controller authors, configures, saves, reopens and submits the exact e
     const body=JSON.parse(submitted[0].options.body);
     assert.deepEqual(body.pipeline,saved.pipeline);
     assert.deepEqual(body.slices[0].parameters,saved.configuration.parameters);
-    assert.equal(body.pipeline.connections.some(edge=>edge.conversion),false);
-    assert.equal(body.pipeline.tasks.at(-1).adapter,PREPARATION_ADAPTER);
+    assert.equal(body.pipeline.tasks.some(task=>task.adapter===PREPARATION_ADAPTER),false);
+    assert.equal(body.pipeline.connections[0].conversion.kind,"astrophot-calibration");
+    assert.equal(body.slices[0].inputs.AstroPhot.models[0].type,"point model");
   } finally {URL.createObjectURL=create;URL.revokeObjectURL=revoke;runtime.restore();}
 });

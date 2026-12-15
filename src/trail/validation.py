@@ -8,6 +8,7 @@ from typing import Any
 from .compiler import compile_graph
 from .metadata import ADAPTER_ID, ValidationError, identifier, json_data, task_manifest
 from .conversions import connection_diagnostics
+from .integrations.silken.astro_calibration_edge import edge_diagnostics
 from .projections import destination_assembly_issues, destination_contract, paths_overlap, projection_contract
 from .workflows import enrich_registered_output_schemas, validate_registered_contracts
 
@@ -72,7 +73,9 @@ def validate_pipeline(request: Any, entries: dict) -> dict:
         except ValidationError as exc:
             issue("connection_invalid", str(exc), connection=index)
             continue
-        diagnostics = connection_diagnostics(selected, target_port, edge)
+        diagnostics = edge_diagnostics(edge, tasks[source[0]]["adapter"], tasks[target[0]]["adapter"], selected, target_port)
+        if diagnostics is None:
+            diagnostics = connection_diagnostics(selected, target_port, edge)
         results[index].update({key: value for key, value in diagnostics.items() if key != "errors"})
         for error in diagnostics["errors"]:
             issue(error["code"], error["message"], connection=index)

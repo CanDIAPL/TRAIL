@@ -24,16 +24,28 @@ ADAPTER_ID = "candiapl.astrophot.prepare.v1"
 OUTPUTS = {"cutouts", "models", "provenance"}
 
 
-def _validate_outputs(outputs):
+def _validate_outputs(outputs, *, image_only=False):
     from ...workflows import validate_value
-    if type(outputs) is not dict or set(outputs) != OUTPUTS or type(outputs.get("provenance")) is not dict:
-        raise ValidationError("Preparation must return cutouts, models, and provenance")
+    fields = OUTPUTS - {"models"} if image_only else OUTPUTS
+    if type(outputs) is not dict or set(outputs) != fields or type(outputs.get("provenance")) is not dict:
+        required = "cutouts and provenance" if image_only else "cutouts, models, and provenance"
+        raise ValidationError(f"Preparation must return {required}")
     for field in PREPARATION_OUTPUTS:
-        validate_value(outputs[field["name"]], field)
+        if field["name"] in fields:
+            validate_value(outputs[field["name"]], field)
     json_data(outputs, max_bytes=4_194_304)
 
 
 def run_preparation(*, parameters: dict, cube: dict) -> dict:
+    return _run_preparation(parameters=parameters, cube=cube, image_only=False)
+
+
+def run_cutout_calibration(*, parameters: dict, cube: dict) -> dict:
+    """The reviewed edge conversion prepares planes, never scene models."""
+    return _run_preparation(parameters=parameters, cube=cube, image_only=True)
+
+
+def _run_preparation(*, parameters: dict, cube: dict, image_only: bool) -> dict:
     directory = Path(os.environ["TRAIL_SLICE_DIR"]).resolve()
     task_id = identifier(parameters["taskId"], "Task ID")
     state_path = directory / f"{task_id}.state.json"
@@ -46,13 +58,17 @@ def run_preparation(*, parameters: dict, cube: dict) -> dict:
     source_id = cube.get("step_id") or cube.get("stepId") if isinstance(cube, dict) else None
     if not isinstance(source_id, str) or not re.fullmatch(r"cutout-[0-9a-f]{12}", source_id):
         raise ValidationError("Preparation requires a completed Cutout dependency")
-    if type(parameters.get("calibration")) is not dict or type(parameters.get("models")) is not list:
-        raise ValidationError("Choose explicit calibration and scene models before preparing inputs")
+    if type(parameters.get("calibration")) is not dict:
+        raise ValidationError("Choose explicit calibration before preparing inputs")
+    if not image_only and type(parameters.get("models")) is not list:
+        raise ValidationError("Choose explicit scene models before preparing inputs")
     body = {
         "adapter": ADAPTER_ID, "inputs": {"cube": cube},
-        "calibration": parameters["calibration"], "models": parameters["models"],
+        "calibration": parameters["calibration"],
+        **({"outputMode": "cutouts"} if image_only else {"models": parameters["models"]}),
         "idempotencyKey": hashlib.sha256((
             parameters["jobId"] + "/" + parameters["sliceId"] + "/" + task_id + "/" + ADAPTER_ID
+            + ("/cutouts" if image_only else "")
         ).encode()).hexdigest(),
     }
     json_data(body, max_bytes=1_048_576)
@@ -65,7 +81,7 @@ def run_preparation(*, parameters: dict, cube: dict) -> dict:
         if prior.get("preparationRequestHash") != request_hash:
             raise ValidationError("Completed preparation has no matching request reservation")
         result = json.loads(completed.read_text(encoding="utf-8"))
-        _validate_outputs(result)
+        _validate_outputs(result, image_only=image_only)
         return result
     step_id = prior.get("id")
     if not step_id:
@@ -107,11 +123,9 @@ def run_preparation(*, parameters: dict, cube: dict) -> dict:
                                  "preparationRequestHash": request_hash, "status": phase, "updatedAt": time.time()})
         if phase == "completed":
             outputs = status.get("outputs")
-            if type(outputs) is not dict or set(outputs) != OUTPUTS:
-                raise ValidationError("Preparation omitted its declared cutouts, models, or provenance")
             if status.get("target") != cube.get("target"):
                 raise ValidationError("Prepared inputs belong to a different sky target")
-            _validate_outputs(outputs)
+            _validate_outputs(outputs, image_only=image_only)
             private_json(completed, outputs)
             return outputs
         if phase == "cancelled":

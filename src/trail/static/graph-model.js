@@ -1,3 +1,4 @@
+import {astroCalibrationDiagnostics} from "./astro-calibration-edge.js";
 import {connectionCompatibility, conversionFields} from "./conversion-contract.js";
 import {canonicalUnit, sameData} from "./scientific-contracts.js";
 /* Data-only graph editing. View coordinates never enter compiler or run requests. */
@@ -369,7 +370,8 @@ export function localValidation(graph, baseTypes = []) {
     const input = tasks.get(edge.to.task)?.inputs.find(port => port.name === edge.to.input);
     const selected = resolveOutput(output, edge.from), target = resolveInput(input, edge.to);
     const failures = [...selected.errors, ...target.errors];
-    const result = failures.length ? {compatible: false, status: "incompatible", errors: failures, warnings: []} : connectionCompatibility(selected.port, target.port, edge, (source, targetPort) => compatiblePorts(source, targetPort, baseTypes));
+    const result = failures.length ? {compatible: false, status: "incompatible", errors: failures, warnings: []} : (astroCalibrationDiagnostics(edge, tasks.get(edge.from.task), tasks.get(edge.to.task), selected.port, target.port)
+      ?? connectionCompatibility(selected.port, target.port, edge, (source, targetPort) => compatiblePorts(source, targetPort, baseTypes)));
     if (incoming.get(portKey(edge.to.task, edge.to.input)).some(other => other !== edge && pathsOverlap(other.to.path, edge.to.path))) result.errors.push(problem("duplicate_binding", "Destination bindings overlap"));
     if (reaches(edge.to.task, edge.from.task)) result.errors.push(problem("cycle", "Connection makes a loop"));
     return {...result, index, compatible: !result.errors.length, status: result.errors.some(error => error.code !== "numeric_mismatch_ack_required") ? "incompatible" : result.status};

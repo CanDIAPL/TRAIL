@@ -70,7 +70,20 @@ def dispatch_conversion(parameters: dict, envelope: dict | None, binding: dict) 
     try:
         if (directory / "cancel").exists() or (directory.parent / "cancel").exists():
             raise StepCancelled("Slice cancelled before conversion")
-        value = prepare_inputs({"sourceValue": envelope}, [binding], context=parameters)[binding["port"]["name"]]
+        from .integrations.silken.astro_calibration_edge import KIND as ASTRO_CALIBRATION
+        if binding["conversion"].get("kind") == ASTRO_CALIBRATION:
+            from .integrations.silken.astro_calibration_edge import conversion_settings
+            from .integrations.silken.preparation import run_cutout_calibration
+            from .workflows import validate_value
+            calibration = conversion_settings(binding["conversion"])
+            raw_binding = {key: val for key, val in binding.items() if key not in {"conversion", "conversionId"}}
+            raw_binding["port"] = {**binding["projection"], "name": "cube"}
+            cube = prepare_inputs({"sourceValue": envelope}, [raw_binding], context=parameters)["cube"]
+            result = run_cutout_calibration(parameters={**parameters, "calibration": calibration}, cube=cube)
+            value = result["cutouts"]
+            validate_value(value, binding["port"])
+        else:
+            value = prepare_inputs({"sourceValue": envelope}, [binding], context=parameters)[binding["port"]["name"]]
         private_json(directory / f"{task_id}.outputs.json", {"convertedValue": value})
         mark("completed")
         return value

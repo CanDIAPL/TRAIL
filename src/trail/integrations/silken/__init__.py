@@ -26,7 +26,7 @@ def register() -> Integration:
                     label="Source", configurable_outputs=frozenset({"value"})),
             Adapter("candiapl.file.convert.v1", registered_conversion, "Internal owner-bound image conversion lifecycle.",
                     (port("file", dtype="file"),), (port("convertedFile", dtype="file"),), cancel_step, hidden=True),
-            Adapter("candiapl.cutout.v1", run_cutout, "Existing CanDIAPL cutout runner; one coordinate per quantum.", (), (port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),), cancel_step),
+            Adapter("candiapl.cutout.v1", run_cutout, "Existing CanDIAPL cutout runner; one coordinate per quantum.", (), (port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),), cancel_step, label="Orchard"),
             Adapter(PREPARATION_ID, run_preparation, "Prepare calibrated image, variance, mask, PSF, and model arrays for AstroPhot; no fit is launched.",
                     (port("cube", dataset="cutout_cube", description="An owned, completed Cutout manifest."),),
                     (*copy.deepcopy(PREPARATION_OUTPUTS), port("provenance", description="Actual measured or explicitly estimated calibration provenance.")),
