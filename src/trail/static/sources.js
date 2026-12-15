@@ -1,6 +1,7 @@
 import {button, element, icon, fixedPath} from "./ui.js";
 import {clone, edgeKey, localValidation} from "./graph-model.js";
 import {unitInput} from "./contract-editor.js";
+import {catalogSelection, coneSelection, planeRangeSelection, regionSelection, sourceBinding} from "./source-palette.js";
 import {canonicalUnit} from "./scientific-contracts.js";
 const sourceId = value => typeof value === "string" && /^source-[a-f0-9]{24}$/.test(value);
 
@@ -75,6 +76,10 @@ export function createSourceManager({document: doc = document, basePath, getStat
   function showInspection(data) {
     result.replaceChildren(); const inspection = data.inspection || {}, source = data.source || {};
     result.append(el("strong", "", source.label || "Selected data"));
+    if (source.sourceSelection?.kind === "fits-plane-range-v1") {
+      const {start, stop, step} = source.sourceSelection;
+      result.append(el("p", "muted", `Spectral planes [${start}, ${stop}) · stride ${step}`));
+    }
     const count = inspection.hdus?.length ?? inspection.datasets?.length;
     result.append(el("p", "muted", `${inspection.format || source.format || "Data"}${count == null ? "" : ` · ${count} ${inspection.hdus ? "HDUs" : "datasets"}`}`));
     const issues = data.compatibility?.issues || []; if (issues.length) {const list = el("ul", "source-issues"); for (const issue of issues) list.append(el("li", issue.severity === "error" ? "error" : "", sourceIssueMessage(issue, configuredPort()))); result.append(list);}
@@ -117,6 +122,63 @@ export function createSourceManager({document: doc = document, basePath, getStat
     } catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;} finally {if (current(started) && requestId === inspectionRequest) inspecting = false;}
   }
   function input(label, type = "text", placeholder = "") {const field = el("label", "", label), control = el("input"); control.type = type; control.placeholder = placeholder; field.append(control); return {field, control};}
+  const catalogue = workspaceId => api(`/api/trail/sources/catalog${workspaceId ? `?workspaceSessionId=${encodeURIComponent(workspaceId)}` : ""}`);
+  function configureCatalogueItem(container, item, workspaceId) {
+    const binding = sourceBinding(item, workspaceId);
+    container.replaceChildren(el("strong", "", item.label));
+    const planeRange = item.planeRange?.kind === "fits-plane-range-v1" && item.kind === "image-layer";
+    if (!planeRange && item.availability !== "selection_required") {create(binding); return;}
+    const submit = (label, fields, read, target = container) => {
+      const action = btn(label, "search");
+      const run = () => {
+        try {create({...binding, selection: read()});}
+        catch (error) {status.textContent = error.message;}
+      };
+      for (const field of fields) {
+        target.append(field.field);
+        field.control.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); run();}});
+      }
+      action.addEventListener("click", run); target.append(action);
+    };
+    if (planeRange) {
+      const whole = btn("Use whole FITS file", "database");
+      whole.addEventListener("click", () => create(binding)); container.append(whole);
+      const range = el("details", "source-plane-range");
+      range.append(el("summary", "", "Select spectral planes"),
+        el("p", "muted", "For single-image FITS cubes; this keeps the sky and spectral coordinates."));
+      const start = input("Start plane · zero-based", "number"), stop = input("Stop plane · exclusive", "number"), step = input("Stride", "number");
+      start.control.value = "0"; step.control.value = "1";
+      for (const field of [start, stop, step]) {field.control.step = "1"; field.control.min = field === start ? "0" : "1";}
+      container.append(range);
+      const fieldGroup = el("div", "source-picker-content"); range.append(fieldGroup);
+      submit("Inspect selected planes", [start, stop, step], () => planeRangeSelection(start.control.value, stop.control.value, step.control.value), fieldGroup);
+    } else if (item.selection?.kind === "sky-region") {
+      const ra = input("RA · deg", "number"), dec = input("Dec · deg", "number"), fov = input("Field of view · deg", "number");
+      for (const field of [ra, dec, fov]) field.control.step = "any";
+      fov.control.value = "0.02";
+      submit("Inspect region", [ra, dec, fov], () => regionSelection(ra.control.value, dec.control.value, fov.control.value));
+    } else if (item.selection?.kind === "catalog-query" && item.kind !== "image-layer") {
+      const columns = input("Columns · comma separated", "text"), limit = input("Rows", "number");
+      columns.control.value = (item.columns || []).map(column => column.name).filter(Boolean).join(", ");
+      limit.control.value = "100"; limit.control.min = "1"; limit.control.max = "5000";
+      const fields = [columns, limit];
+      if (item.selection.coneSearch === true) {
+        const ra = input("Cone RA · deg", "number"), dec = input("Cone Dec · deg", "number"), radius = input("Cone radius · arcsec", "number");
+        for (const field of [ra, dec, radius]) field.control.step = "any";
+        const cone = el("details", "source-query-cone");
+        cone.append(el("summary", "", "Filter by sky region"), ra.field, dec.field, radius.field);
+        submit("Inspect rows", fields, () => {
+          const selection = catalogSelection(columns.control.value, Number(limit.control.value));
+          const region = coneSelection(ra.control.value, dec.control.value, radius.control.value);
+          return region ? {...selection, cone: region} : selection;
+        });
+        const action = container.querySelector("button"); container.insertBefore(cone, action);
+        for (const field of [ra, dec, radius]) field.control.addEventListener("keydown", event => {
+          if (event.key === "Enter") {event.preventDefault(); action.click();}
+        });
+      } else submit("Inspect rows", fields, () => catalogSelection(columns.control.value, Number(limit.control.value)));
+    } else status.textContent = "This layer does not expose a supported data selection.";
+  }
   async function renderTab() {
     const renderId = ++tabRender;
     content.replaceChildren(); status.textContent = ""; for (const control of tabs.children) control.setAttribute("aria-pressed", String(control.dataset.tab === activeTab));
@@ -134,29 +196,13 @@ export function createSourceManager({document: doc = document, basePath, getStat
     if (activeTab === "silken") {
       const query = input("Find a layer or catalogue", "search"), choices = el("div", "source-files"), workspaceLabel = el("label", "", "Saved workspace"), workspace = el("select");
       workspace.setAttribute("aria-label", "SILKEN saved workspace"); workspaceLabel.append(workspace); content.append(workspaceLabel, query.field, choices);
-      let catalogue = {items: []}, catalogRequest = 0;
-      const binding = item => ({kind: "catalog", catalogKey: item.catalogKey, ...(workspace.value ? {workspaceSessionId: workspace.value} : {})});
+      let inventory = {items: []}, catalogRequest = 0;
       function render() {
         choices.replaceChildren();
-        for (const item of catalogue.items || []) {
+        for (const item of inventory.items || []) {
           if (!`${item.label} ${item.kind}`.toLowerCase().includes(query.control.value.toLowerCase())) continue;
           const card = el("div", "source-catalogue-item"), choose = btn(item.label, item.kind === "image-layer" ? "eye" : "database", "source-file"); choose.title = `${item.scope || "SILKEN"} · ${item.kind}`;
-          choose.addEventListener("click", () => {
-            if (item.availability !== "selection_required") {create(binding(item)); return;}
-            card.replaceChildren(el("strong", "", item.label));
-            if (item.kind === "image-layer") {
-              const ra = input("RA · deg", "number"), dec = input("Dec · deg", "number"), fov = input("Field of view · deg", "number");
-              for (const field of [ra, dec, fov]) {field.control.step = "any"; card.append(field.field);} fov.control.value = "0.02";
-              const selected = btn("Inspect region", "search"); selected.addEventListener("click", () => {
-                const selection = {kind: "sky-region", ra: Number(ra.control.value), dec: Number(dec.control.value), fov: Number(fov.control.value)};
-                if (!ra.control.value || !dec.control.value || !(selection.ra >= 0 && selection.ra < 360 && selection.dec >= -90 && selection.dec <= 90 && selection.fov > 0)) {status.textContent = "Choose a valid sky position and field of view."; return;}
-                create({...binding(item), selection});
-              }); card.append(selected);
-            } else {
-              const columns = input("Columns · comma separated", "text"), limit = input("Rows", "number"); limit.control.value = "1000"; limit.control.min = "1"; limit.control.max = "5000";
-              const selected = btn("Inspect rows", "search"); selected.addEventListener("click", () => create({...binding(item), selection: {kind: "catalog-query", columns: columns.control.value.split(",").map(value => value.trim()).filter(Boolean), limit: Number(limit.control.value)}})); card.append(columns.field, limit.field, selected);
-            }
-          });
+          choose.addEventListener("click", () => configureCatalogueItem(card, item, workspace.value));
           card.append(choose, el("small", "muted", `${item.kind} · ${item.scope || "SILKEN"}`)); choices.append(card);
         }
         if (!choices.children.length) choices.append(el("p", "muted", "No matching layers or catalogues in this workspace."));
@@ -164,9 +210,9 @@ export function createSourceManager({document: doc = document, basePath, getStat
       async function loadCatalogue() {
         const requestId = ++catalogRequest, workspaceId = workspace.value || ""; status.textContent = "Loading SILKEN data…"; choices.replaceChildren();
         try {
-          const response = await api(`/api/trail/sources/catalog${workspaceId ? `?workspaceSessionId=${encodeURIComponent(workspaceId)}` : ""}`);
+          const response = await catalogue(workspaceId);
           if (renderId !== tabRender || requestId !== catalogRequest || activeTab !== "silken") return;
-          catalogue = response; workspace.replaceChildren(); const currentWorkspace = el("option", "", "Current saved workspace"); currentWorkspace.value = ""; workspace.append(currentWorkspace);
+          inventory = response; workspace.replaceChildren(); const currentWorkspace = el("option", "", "Current saved workspace"); currentWorkspace.value = ""; workspace.append(currentWorkspace);
           for (const item of catalogue.workspaces || []) {if (!item.id) continue; const option = el("option", "", item.label || item.id); option.value = item.id; workspace.append(option);}
           workspace.value = workspaceId; workspaceLabel.hidden = workspace.children.length < 2; status.textContent = ""; render();
         } catch (error) {if (renderId === tabRender && requestId === catalogRequest && error.name !== "AbortError") status.textContent = error.message;}
@@ -201,6 +247,17 @@ export function createSourceManager({document: doc = document, basePath, getStat
     const binding = mode === "sample" ? getState().samples[task.id]?.sourceId : getState().configuration.parameters[task.id]?.sourceId;
     if (sourceId(binding)) {const started = operationEpoch(), requestId = ++inspectionRequest; inspect(binding, configuredPort()).then(data => {if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = false; use.disabled = false;}).catch(error => {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;});}
   }
+  function openCatalogueItem(task, item, workspaceId) {
+    epoch++; tabRender++; inspecting = false; chosenTask = clone(task); selected = null; mode = "run"; activeTab = "silken";
+    use.disabled = true; content.replaceChildren(); result.replaceChildren(); observedLabel.hidden = true;
+    status.textContent = ""; title.textContent = "Configure pipeline source"; renderMode();
+    modeRow.hidden = true; tabs.hidden = true;
+    if (!dialog.open) dialog.showModal();
+    configureCatalogueItem(content, item, workspaceId);
+  }
+  dialog.addEventListener("close", () => {
+    epoch++; inspecting = false; modeRow.hidden = false; tabs.hidden = false;
+  });
   function inspector(task) {
     const root = el("div", "source-controls"), binding = getState().configuration.parameters[task.id]?.sourceId, sample = getState().samples[task.id];
     const bind = btn(binding ? "Change run data" : "Choose run data", "database"), choose = btn(sample ? "Change sample" : "Test sample", "flask", "ghost"); bind.addEventListener("click", () => open(task, "run")); choose.addEventListener("click", () => open(task, "sample")); root.append(bind, choose);
@@ -208,5 +265,5 @@ export function createSourceManager({document: doc = document, basePath, getStat
     if (sample) {const checkButton = btn("Check path", "activity"), clear = btn("", "close", "icon-button ghost"); checkButton.addEventListener("click", () => check(task)); clear.setAttribute("aria-label", "Remove test sample"); clear.addEventListener("click", () => onBind(task.id, null, "sample")); root.append(el("small", "muted", `Sample: ${sample.label}`), checkButton, clear);}
     return root;
   }
-  return {open, check, inspector, reset: () => {epoch++; csrf = ""; identity = null; chosenTask = null; selected = null; inspecting = false; content.replaceChildren(); result.replaceChildren(); if (dialog.open) dialog.close();}, inspect};
+  return {open, openCatalogueItem, catalogue, check, inspector, reset: () => {epoch++; csrf = ""; identity = null; chosenTask = null; selected = null; inspecting = false; content.replaceChildren(); result.replaceChildren(); if (dialog.open) dialog.close();}, inspect};
 }

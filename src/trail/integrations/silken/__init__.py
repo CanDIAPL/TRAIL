@@ -3,7 +3,8 @@
 import os
 
 from ...registry import Adapter, Integration, Preset, port
-from .adapters import cancel_step, run_astrophot, run_cutout
+from .adapters import cancel_step, run_astrophot, run_cutout, run_connected_cutout
+from .orchard_inputs import IMAGE_FILE, TARGET_TABLE
 from .preset import prepare
 from .schemas import CUTOUT_SCHEMA, FIT_SCHEMA
 from .preparation import ADAPTER_ID as PREPARATION_ID, run_preparation
@@ -29,6 +30,11 @@ def register() -> Integration:
             Adapter("candiapl.cutout.v1", run_cutout, "Existing CanDIAPL cutout runner; one coordinate per quantum.",
                     (), ({**port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),
                           "nestedSchema": copy.deepcopy(CUTOUT_SCHEMA)},),
+                    cancel_step, frozenset({"cube"}), hidden=True, label="Orchard"),
+            Adapter("candiapl.cutout.v2", run_connected_cutout, "Create a cutout using a connected sky table or image.",
+                    (copy.deepcopy(TARGET_TABLE), copy.deepcopy(IMAGE_FILE)),
+                    ({**port("cube", dataset="cutout_cube", description="Completed cutout artifact manifest for this sky slice."),
+                      "nestedSchema": copy.deepcopy(CUTOUT_SCHEMA)},),
                     cancel_step, frozenset({"cube"}), label="Orchard"),
             Adapter(PREPARATION_ID, run_preparation, "Prepare calibrated image, variance, mask, PSF, and model arrays for AstroPhot; no fit is launched.",
                     (port("cube", dataset="cutout_cube", description="An owned, completed Cutout manifest."),),

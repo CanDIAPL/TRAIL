@@ -70,7 +70,7 @@ test("saved configuration rejects execution identity and foreign tasks while old
   assert.throws(()=>draftConfiguration(value,{parameters:{Cutout:{identity:{subject:"forged"}}}}),/Execution identity/);
 });
 
-test("the controller adds inline calibration, saves, and submits a two-tool graph", async () => {
+test("the controller does not offer special calibration on new wires but can submit a saved legacy graph", async () => {
   const calls=[], runtime=fixtureRuntime(html,async(url,options={})=>{
     calls.push({url,options});
     if(url.endsWith("/adapters"))return response({adapters,tools:adapters.map(item=>({...item,adapter:item.id,runnable:true}))});
@@ -96,23 +96,19 @@ test("the controller adds inline calibration, saves, and submits a two-tool grap
     const input=runtime.doc.querySelector('[data-direction="input"][data-task="AstroPhot"][data-port="cutouts"]');
     output.dispatch("click",{detail:0}); input.click(); runtime.paint();
     assert.equal(runtime.doc.querySelector(".edge").getAttribute("data-status"),"incompatible");
-    const dialog=runtime.doc.querySelector(".preparation-prompt");
-    assert.ok(dialog);
-    const controls=dialog.querySelectorAll("input");
-    assert.equal(controls.length,3);
-    controls[0].value="4";
-    controls[2].checked=true;
-    dialog.querySelector('[data-conversion-action="add"]').click(); runtime.paint();
+    assert.equal(runtime.doc.querySelector(".preparation-prompt"),null);
     assert.equal(runtime.doc.querySelectorAll(".graph-node").length,2);
     assert.equal(runtime.doc.querySelectorAll(".edge").length,1);
-    assert.equal(runtime.doc.querySelector(".edge").getAttribute("data-conversion"),"astrophot-calibration");
+    assert.equal(runtime.doc.querySelector(".edge").getAttribute("data-conversion"),null);
     await runtime.timers();
-    assert.equal(runtime.doc.getElementById("run-open").disabled,false);
+    assert.equal(runtime.doc.getElementById("run-open").disabled,true);
     runtime.doc.getElementById("export-draft").click(); assert.ok(savedBlob);
     const saved=JSON.parse(await savedBlob.text());
-    assert.deepEqual(saved.pipeline.externalInputs,[{task:"AstroPhot",input:"models"}]);
-    assert.equal(saved.pipeline.connections[0].conversion.settings.psf_fwhm_arcsec,4);
+    assert.equal(saved.pipeline.connections[0].conversion,undefined);
     assert.equal(saved.configuration.parameters.Cutout.cutout.images[0].path,"/arc/home/fixture/science.fits");
+    saved.pipeline.externalInputs=[{task:"AstroPhot",input:"models"}];
+    saved.pipeline.connections[0].conversion={kind:"astrophot-calibration",version:1,execution:"per-slice",
+      settings:{mode:"estimated",acknowledged:true,psf_fwhm_arcsec:4}};
     runtime.doc.getElementById("new-draft").click(); runtime.paint();
     const file=runtime.doc.getElementById("draft-file"); file.files=[{size:JSON.stringify(saved).length,text:async()=>JSON.stringify(saved)}]; file.dispatch("change");
     await runtime.settle(); await runtime.timers();

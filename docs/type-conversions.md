@@ -15,6 +15,23 @@ The same decision applies when connecting different numeric declarations, includ
 
 Select an existing connection to add a converter later. Click a converter dot, or focus its connection and press Enter or Space, to open **Conversion**. The compact panel shows the declared source and destination, execution choice, and relevant warning. Choose **Apply** to save a change, or **Remove** to remove the conversion. Escape closes the panel without accepting its pending changes.
 
+## Stack reusable operations
+
+Select a connection, then choose **Operation stack** if the quick conversion
+menu opens. Add stages, use the arrow buttons to reorder them, and add parallel
+operations within a stage for disjoint fields. Each stage receives the previous
+stage's result. A parallel stage cannot write the same field twice or write both
+a parent and one of its descendants. Inputs to operations are the selected wire
+value or an explicitly selected literal field, not arbitrary code.
+
+Generic operations include casts, trimming text, scaling numbers, and offsetting
+numbers. Operations can run over corresponding leaves of compatible arrays
+without changing their shape. Decimal-to-integer truncation is explicit. Choose
+**In wrapper** or **Separate step per slice** for the whole stack. A cast does
+not change physical units or produce a science calibration product. Use **FITS
+reference** by itself to package a FITS file path with an optional HDU index or
+name. It preserves the file and does not read or transform the image pixels.
+
 ## Choose where the conversion runs
 
 Each converter has a **Run** choice:

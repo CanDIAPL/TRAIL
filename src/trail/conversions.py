@@ -221,7 +221,14 @@ def connection_diagnostics(source: dict, target: dict, edge: dict | None = None)
     if has_conversion and has_ack:
         errors.append(_item("conversion_conflict", "Choose a converter or acknowledge a numeric mismatch, not both."))
     elif has_conversion:
-        if not offer["available"]:
+        candidate = edge["conversion"]
+        if isinstance(candidate, dict) and candidate.get("kind") == "operations":
+            from .primitive_operations import plan_operations
+            try:
+                plan_operations(source, target, candidate)
+            except ValidationError as exc:
+                errors.append(_item("operation_stack_invalid", str(exc)))
+        elif not offer["available"]:
             errors.append(_item("conversion_unavailable", "These declared contracts do not support a type conversion."))
             errors.extend(offer["errors"])
         elif not _descriptor_matches(edge["conversion"], offer):
@@ -388,6 +395,12 @@ def convert_value(value: Any, source: dict, target: dict, descriptor: dict, *, _
     if not _source_validated:
         json_data(value, max_bytes=4_194_304)
         validate_value(value, source)
+    if descriptor["kind"] == "operations":
+        from .primitive_operations import execute_operations
+        converted = execute_operations(value, source, target, descriptor)
+        json_data(converted, max_bytes=4_194_304)
+        validate_value(converted, target)
+        return converted
     if descriptor["kind"] == "file-format":
         from .file_conversions import convert_file_value
         converted = convert_file_value(value, source, target, descriptor, context=context)

@@ -186,6 +186,8 @@ def validate_job(value: Any) -> dict:
             if task["adapter"] == "candiapl.source.v1":
                 from .integrations.silken.sources import source_parameters
                 parameters[task["id"]] = source_parameters(parameters.get(task["id"], {}), task["outputs"][0])
+        from .integrations.silken.orchard_inputs import validate_connected_graph
+        validate_connected_graph(graph, parameters)
         inputs = copy.deepcopy(slice_.get("inputs", {}))
         if not isinstance(inputs, dict) or set(inputs) - task_ids:
             raise ValidationError("External inputs must name declared tasks")

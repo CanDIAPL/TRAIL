@@ -405,7 +405,9 @@ test('port labels expand input and output structure inside the node, one level a
     labelled(runtime, 'Explore fields of input Consumer.config').querySelector('.port-name').parentElement.parentElement.click();
     const current = () => runtime.doc.querySelectorAll('.graph-node').find(node => node.dataset.taskId === 'Consumer');
     const inputPanel = () => current().querySelector('.input-tree');
-    assert.equal(inputPanel().parentElement.parentElement, current());
+    assert.equal(inputPanel().parentElement.querySelector('.port-name').textContent, 'config');
+    assert.equal(inputPanel().parentElement.parentElement, current().querySelector('.port-column.inputs'));
+    assert.equal(current().querySelector('.node-field-explorer'), null);
     const names = () => inputPanel().querySelectorAll('.nested-output-label').map(el => el.textContent);
     assert.deepEqual(names(), ['observation', 'count']);
     labelled(runtime, 'Inspect input Consumer.config.observation').click();
@@ -417,7 +419,8 @@ test('port labels expand input and output structure inside the node, one level a
     assert.match(labelled(runtime, 'Inspect input Consumer.config.observation.rows[item].flux').closest('.output-tree-row').textContent, /Jy/);
     assert.ok(inputPanel().querySelectorAll('.port-dot').length > 0, 'declared input fields are connectable');
     labelled(runtime, 'Explore fields of Consumer.config').click();
-    assert.ok(current().querySelector('.output-tree'));
+    assert.equal(current().querySelector('.output-tree').parentElement.parentElement, current().querySelector('.port-column.outputs'));
+    assert.equal(current().querySelector('.output-tree').parentElement.querySelector('.port-name').textContent, 'config');
     assert.deepEqual(current().querySelector('.output-tree').querySelectorAll('.nested-output-label').map(el => el.textContent), ['observation', 'count']);
     assert.ok(current().querySelector('.node-ports .input-expand'));
     labelled(runtime, 'Explore fields of input Consumer.config').click();
@@ -468,4 +471,27 @@ test('partially wired inputs keep compatible editable wires and block Run only f
     assert.deepEqual(result.errors.map(item => [item.code, item.path]), entry.issue ? [entry.issue] : [], entry.name);
     assert.deepEqual(importDraft(graphRequest(graph)).graph.connections, graph.connections, entry.name);
   }
+});
+
+test('a nested input can start a drag to an incompatible nested output and the saved draft retains both exact endpoints', async () => {
+  const config = port('config', 'object', {nestedSchema: {type: 'object', properties: {coords: {type: 'object', properties: {active: {type: 'boolean'}}, required: ['active']}}, required: ['coords']}});
+  const runtime = await boot([tools[0], {...tools[1], inputs: [config]}]);
+  try {
+    addTools(runtime); openRoot(runtime);
+    labelled(runtime, 'Inspect AstroPhot.fit.target').click();
+    labelled(runtime, 'Explore fields of input Consumer.config').click();
+    labelled(runtime, 'Inspect input Consumer.config.coords').click();
+    const input = runtime.doc.querySelectorAll('.port-dot.input').find(el => el.dataset.path === '["coords","active"]');
+    const out = dot(runtime, ['target','ra']);
+    assert.ok(input && out);
+    input.dispatch('pointerdown', {clientX: 620, clientY: 140});
+    runtime.doc.dispatch('pointermove', {clientX: 260, clientY: 180});
+    runtime.doc.pointTarget = out;
+    runtime.doc.dispatch('pointerup', {clientX: 260, clientY: 180});
+    await runtime.settle(); runtime.paint();
+    const saved = (await exportDraft(runtime)).pipeline;
+    assert.deepEqual(saved.connections, [{from: from(['target','ra']), to: {task: 'Consumer', input: 'config', path: ['coords','active']}}]);
+    assert.equal(localValidation(saved, types.baseTypes).valid, false);
+    assert.ok(runtime.doc.querySelector('.edge.invalid .connection-add'), 'draft conversion control remains available');
+  } finally {runtime.restore();}
 });

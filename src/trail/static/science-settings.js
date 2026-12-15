@@ -2,8 +2,9 @@ import {clone, compatiblePorts, connect, taskFromTool, validateJsonData} from ".
 import {button, element} from "./ui.js";
 
 export const CUTOUT_ADAPTER = "candiapl.cutout.v1";
+export const CONNECTED_ORCHARD_ADAPTER = "candiapl.cutout.v2";
 export const PREPARATION_ADAPTER = "candiapl.astrophot.prepare.v1";
-export const scienceAdapter = task => [CUTOUT_ADAPTER, PREPARATION_ADAPTER].includes(task?.adapter);
+export const scienceAdapter = task => [CUTOUT_ADAPTER, CONNECTED_ORCHARD_ADAPTER, PREPARATION_ADAPTER].includes(task?.adapter);
 
 export function preparationOffer(graph, edge, adapters) {
   const source = graph.tasks.find(task => task.id === edge?.from?.task);
@@ -70,7 +71,7 @@ const file = (path, extension) => {
   return {path: value, hdu: hdu(extension)};
 };
 
-export function validateScienceSettings(task, value) {
+export function validateScienceSettings(task, value, connected) {
   validateJsonData(value);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(task.id + " needs its settings.");
   if (task.adapter === CUTOUT_ADAPTER) {
@@ -87,6 +88,32 @@ export function validateScienceSettings(task, value) {
       if (image.type === "fits") file(image.path, image.hdu);
       else if (image.type === "hips") {let url; try {url = new URL(image.url);} catch {throw new Error("Use a complete HTTPS HiPS URL.");} if (url.protocol !== "https:" || url.username || url.password) throw new Error("Use a public HTTPS HiPS URL without credentials.");}
       else throw new Error("Choose FITS or HiPS in this editor.");
+    }
+  } else if (task.adapter === CONNECTED_ORCHARD_ADAPTER) {
+    const boundTable = connected?.has("targetTable") ?? Boolean(value.targetColumns);
+    const boundImage = connected?.has("imageFile") ?? !Boolean(value.cutout?.images?.length);
+    if (!boundTable && !boundImage) throw new Error("Connect a target table or scientific image to Orchard.");
+    if (!value.target || !value.cutout) throw new Error("Save Orchard's target and image settings first.");
+    identifier(value.target.id, "Target name");
+    finite(value.target.width_arcsec, "Width", .1, 3600);
+    finite(value.target.height_arcsec, "Height", .1, 3600);
+    if (boundTable) {
+      const {ra, dec} = value.targetColumns || {};
+      if (typeof ra !== "string" || !ra.trim() || typeof dec !== "string" || !dec.trim() || ra === dec)
+        throw new Error("Choose distinct RA and Dec columns in degrees.");
+      if (Object.hasOwn(value.target, "ra") || Object.hasOwn(value.target, "dec")) throw new Error("Save Orchard's settings for the connected table.");
+      if (value.targetRow !== undefined && (!Number.isSafeInteger(value.targetRow) || value.targetRow < 0)) throw new Error("Choose a valid table row.");
+    } else {
+      finite(value.target.ra, "Right ascension", 0, 359.99999999999994);
+      finite(value.target.dec, "Declination", -90, 90);
+    }
+    if (boundImage) {
+      if (value.cutout.images?.length) throw new Error("Save Orchard's settings for the connected image.");
+      hdu(value.imageSelection?.hdu);
+      const plane = value.imageSelection?.plane;
+      if (plane !== undefined && (!Number.isSafeInteger(plane) || plane < 0 || plane > 99999)) throw new Error("Choose a valid cube plane.");
+    } else {
+      validateScienceSettings({...task, adapter: CUTOUT_ADAPTER}, value);
     }
   } else if (task.adapter === PREPARATION_ADAPTER) {
     const calibration = value.calibration;
@@ -111,7 +138,7 @@ export function validateScienceSettings(task, value) {
 }
 
 /** Typed, visible settings for this installed integration; execution validates again. */
-export function createScienceSettings({document: doc, task, value, imageIds = ["image_1"], onSave}) {
+export function createScienceSettings({document: doc, task, value, imageIds = ["image_1"], onSave, connected = new Set(), tableColumns = []}) {
   const el = (tag, className = "", text = "") => element(tag, className, text, doc);
   const root = el("section", "science-settings");
   const current = clone(value || defaultScienceSettings(task));
@@ -133,7 +160,66 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
     return () => optional && !path.value.trim() ? undefined : file(path.value, extension.value);
   };
   let readValue;
-  if (task.adapter === CUTOUT_ADAPTER) {
+  if (task.adapter === CONNECTED_ORCHARD_ADAPTER) {
+    const recipe = (boundTable, boundImage) => {
+      const target = current.target || {}, cutout = current.cutout || {};
+      const grid = el("div", "science-fields"); root.append(grid);
+      const targetName = field(grid, "Target name", target.id || "target-1");
+      const width = field(grid, "Width (arcsec)", target.width_arcsec ?? 60, {type: "number"});
+      const height = field(grid, "Height (arcsec)", target.height_arcsec ?? 60, {type: "number"});
+      let ra, dec, row;
+      if (boundTable) {
+        const chooseColumn = (title, original) => tableColumns.length
+          ? select(grid, title, [["", "Choose a column"], ...tableColumns.map(name => [name, name])], original || "")
+          : field(grid, title, original, {maxLength: 256});
+        ra = chooseColumn("RA column (degrees)", current.targetColumns?.ra);
+        dec = chooseColumn("Dec column (degrees)", current.targetColumns?.dec);
+        row = field(grid, "Table row (1-based; blank for single row)", current.targetRow === undefined ? "" : current.targetRow + 1, {type: "number", step: "1"});
+      } else {
+        ra = field(grid, "Right ascension (degrees)", target.ra, {type: "number"});
+        dec = field(grid, "Declination (degrees)", target.dec, {type: "number"});
+      }
+      let path, extension, plane, hips, sourceKind;
+      const configured = cutout.images?.[0] || {};
+      if (!boundImage) {
+        sourceKind = select(grid, "Image source", [["fits", "Owner FITS file"], ["hips", "Public HiPS survey"]], configured.type || "fits");
+        path = field(grid, "Science FITS path", configured.path, {placeholder: "/arc/home/…/image.fits"});
+        hips = field(grid, "HiPS URL", configured.url || (configured.hips_id?.includes("://") ? configured.hips_id : ""), {placeholder: "https://…"});
+      }
+      extension = field(grid, "FITS HDU", boundImage ? current.imageSelection?.hdu ?? 0 : configured.hdu ?? 0);
+      plane = field(grid, "Cube plane (optional, zero-based)", boundImage ? current.imageSelection?.plane : configured.plane, {type: "number", step: "1"});
+      if (sourceKind) {
+        const update = () => {const isFits = sourceKind.value === "fits"; for (const control of [path, extension, plane]) control.parentElement.hidden = !isFits; hips.parentElement.hidden = isFits;};
+        sourceKind.addEventListener("change", update); update();
+      }
+      return () => {
+        if (!boundTable && !boundImage) throw new Error("Connect a target table or scientific image to Orchard.");
+        const result = {target: {id: identifier(targetName.value, "Target name"),
+          width_arcsec: finite(width.value, "Width", .1, 3600), height_arcsec: finite(height.value, "Height", .1, 3600)},
+          cutout: {pixels: cutout.pixels ?? 256}};
+        if (boundTable) {
+          if (!ra.value.trim() || !dec.value.trim() || ra.value === dec.value) throw new Error("Choose distinct RA and Dec columns in degrees.");
+          result.targetColumns = {ra: ra.value, dec: dec.value};
+          if (row.value !== "") {const index = finite(row.value, "Table row", 1, Number.MAX_SAFE_INTEGER); if (!Number.isInteger(index)) throw new Error("Table row must be a whole number."); result.targetRow = index - 1;}
+        } else Object.assign(result.target, {ra: finite(ra.value, "Right ascension", 0, 359.99999999999994), dec: finite(dec.value, "Declination", -90, 90)});
+        const selection = {};
+        if (boundImage || sourceKind.value === "fits") {
+          selection.hdu = hdu(extension.value);
+          if (plane.value !== "") {const index = finite(plane.value, "Cube plane", 0, 99999); if (!Number.isInteger(index)) throw new Error("Cube plane must be a whole number."); selection.plane = index;}
+        }
+        if (boundImage) result.imageSelection = selection;
+        else if (sourceKind.value === "fits") result.cutout.images = [{id: configured.id || "image_1", type: "fits", ...file(path.value, selection.hdu), ...selection}];
+        else {
+          let url; try {url = new URL(hips.value);} catch {throw new Error("Use a complete HTTPS HiPS URL.");}
+          if (url.protocol !== "https:" || url.username || url.password) throw new Error("Use a public HTTPS HiPS URL without credentials.");
+          result.cutout.images = [{id: configured.id || "image_1", type: "hips", url: hips.value}];
+        }
+        if (!boundImage && cutout.images?.length > 1) result.cutout.images.push(...cutout.images.slice(1));
+        return result;
+      };
+    };
+    readValue = recipe(connected.has("targetTable"), connected.has("imageFile"));
+  } else if (task.adapter === CUTOUT_ADAPTER) {
     root.append(el("h3", "", "Sky cutout"), el("p", "muted", "Crop actual science pixels around one sky coordinate. FITS inputs need celestial WCS."));
     const grid = el("div", "science-fields"); root.append(grid);
     const target = current.target || {}, cutout = current.cutout || {};
@@ -203,7 +289,7 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
       return {calibration: result, models: readers.map(entry => entry.read())};
     };
   }
-  const read = () => validateScienceSettings(task, readValue());
+  const read = () => validateScienceSettings(task, readValue(), connected);
   if (onSave) {const save = button("Save tool settings", "check", "primary", doc); save.addEventListener("click", () => {try {onSave(read()); status.textContent = "Tool settings saved with this pipeline draft."; status.className = "inline-status";} catch (error) {status.textContent = error.message; status.className = "inline-status error";}}); root.append(save, status);}
   return {element: root, read};
 }

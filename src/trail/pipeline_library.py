@@ -202,7 +202,7 @@ def _config_descriptor(key, label, task, path, dtype, schema):
             "nestedSchema": schema}
 
 
-def _builtin_inputs(tasks):
+def _builtin_inputs(tasks, connections=()):
     """Configuration grammar of installed scientific integrations, not AI guesses."""
     from .integrations.silken.schemas import TARGET_SCHEMA
     result = []
@@ -229,6 +229,28 @@ def _builtin_inputs(tasks):
                     "images": {"type": "array", "minItems": 1, "maxItems": 16, "items": image},
                     "pixels": {"type": "integer", "units": "1", "minimum": 16, "maximum": 2048}},
                  "required": ["images", "pixels"]}))
+        if adapter == "candiapl.cutout.v2":
+            wired = {edge["to"]["input"] for edge in connections if edge.get("to", {}).get("task") == task_id}
+            target = _clone(TARGET_SCHEMA)
+            if "targetTable" in wired:
+                for key in ("ra", "dec"):
+                    target["properties"].pop(key)
+                    target["required"].remove(key)
+                result.append(_config_descriptor("targetColumns", "Sky table columns (degrees)", task_id,
+                    ["targetColumns"], "object", {"type": "object", "properties": {
+                        "ra": {"type": "string"}, "dec": {"type": "string"}}, "required": ["ra", "dec"]}))
+                result.append({**_config_descriptor("targetRow", "Table row index (zero-based)", task_id,
+                    ["targetRow"], "integer", {"type": "integer", "minimum": 0, "units": "1"}), "required": False})
+            result.append(_config_descriptor("target", "Sky target", task_id, ["target"], "object", target))
+            if "imageFile" in wired:
+                result.append({**_config_descriptor("imageSelection", "FITS selection", task_id, ["imageSelection"], "object",
+                    {"type": "object", "properties": {"hdu": {"type": ["integer", "string"], "units": "1"},
+                     "plane": {"type": "integer", "minimum": 0, "maximum": 99999, "units": "1"}}}), "required": False})
+            else:
+                result.append(_config_descriptor("cutout", "Cutout images and size", task_id, ["cutout"], "object",
+                    {"type": "object", "properties": {"images": {"type": "array", "minItems": 1, "maxItems": 16,
+                     "items": {"type": "object"}}, "pixels": {"type": "integer", "units": "1", "minimum": 64, "maximum": 1024}},
+                     "required": ["images"]}))
         if adapter == "candiapl.astrophot.prepare.v1":
             reference = {"type": "object", "properties": {
                 "path": {"type": "string", "minLength": 1},
@@ -285,7 +307,7 @@ def _inputs(document, supplied=None):
                         **{key: _clone(value) for key, value in port.items() if key in port_fields},
                         "binding": {"kind": "external", "taskId": item["task"], "input": item["input"]}})
     if supplied is None:
-        raw = derived + _builtin_inputs(list(tasks.values()))
+        raw = derived + _builtin_inputs(list(tasks.values()), document["pipeline"].get("connections", []))
         used = set()
         for item in raw:
             candidate = item["key"]
@@ -464,9 +486,9 @@ def public_document(document, inputs):
                 warnings.add("Source bindings were removed. Choose your own input data before running.")
             for port in task.get("outputs", []):
                 port.pop("defaultValue", None)
-        if task["adapter"] == "candiapl.cutout.v1":
+        if task["adapter"] in {"candiapl.cutout.v1", "candiapl.cutout.v2"}:
             target = parameters.get(task_id, {}).get("target")
-            if isinstance(target, dict):
+            if isinstance(target, dict) and ("ra" in target or "dec" in target):
                 target.update(id="", ra=None, dec=None)
                 warnings.add("Example target coordinates were cleared. Select a target before running.")
         if task["adapter"] == "candiapl.astrophot.prepare.v1":

@@ -1,4 +1,5 @@
 import {button, element, icon, svg} from "./ui.js";
+import {SOURCE_MIME} from "./source-palette.js";
 import {edgeKey, outputKey, outputLabel, outputChildren, resolveOutput, resolveInput, inputKey, inputLabel, formatOutputPath, OUTPUT_PATH_LIMIT} from "./graph-model.js";
 
 const shortErrors = {
@@ -11,10 +12,11 @@ const shortErrors = {
 };
 export const shortError = error => shortErrors[error?.code] || String(error?.message || "Incompatible connection").slice(0, 65);
 
-export function createCanvas({document: doc = document, viewport, stage, nodes, edges, empty, onSelect, onMove, onConnect, onAdd, onDisconnect, onNotice, onAddPath = () => {}, onConversion = () => {}, typeLabel}) {
+export function createCanvas({document: doc = document, viewport, stage, nodes, edges, empty, onSelect, onMove, onConnect, onAdd, onAddSource = () => {}, onDisconnect, onNotice, onAddPath = () => {}, onConversion = () => {}, typeLabel}) {
   let graph = {tasks: [], connections: [], externalInputs: []}, positions = {}, validation = {connections: []}, extraOutputs = [];
   let selected = null, wire = null, drag = null, frame = 0, ignoreReleaseClick = false, samplePreview = null;
   const nodeElements = new Map(), portElements = new Map(), expanded = new Set(), knownRoots = new Set(), knownPaths = new Set(), searches = new Map(), rowLimits = new Map(), inputIndexes = new Map();
+  const dotEndpoints = new WeakMap();
   const samePrefix = (path, prefix) => prefix.length <= path.length && prefix.every((token, index) => token === path[index]);
   const rootKey = (task, output) => outputKey({task, output});
   const el = (tag, className, text) => element(tag, className, text, doc);
@@ -65,7 +67,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       const gap = to.x - from.x, midpoint = {x: (from.x + to.x) / 2, y: (from.y + to.y) / 2};
       let d = path(from, to);
       // A close or backwards connection needs a short detour to keep its control outside the tool cards.
-      if (gap < 58 && (connection.conversion || invalid || warning)) {
+      if (gap < 58) {
         const sourceTop = positions[connection.from.task]?.y || 24, targetTop = positions[connection.to.task]?.y || 24;
         const top = Math.min(sourceTop, targetTop);
         midpoint.y = top >= 58 ? top - 28 : Math.max(sourceTop + (nodeElements.get(connection.from.task)?.getBoundingClientRect().height || 130), targetTop + (nodeElements.get(connection.to.task)?.getBoundingClientRect().height || 130)) + 28;
@@ -73,7 +75,14 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       }
       const available = Math.max(24, gap - 22);
       group.append(svg("path", {d, class: "edge-hit"}, doc), svg("path", {d, class: "edge-path"}, doc));
-      const title = svg("title", {}, doc); title.textContent = description + (connection.conversion && offer ? ": " + offer.sourceLabel + " → " + offer.targetLabel + ". Select to edit or remove the converter." : ". Select to choose a converter or inspect this connection."); group.append(title);
+      const title = svg("title", {}, doc); title.textContent = description + (connection.conversion && offer ? ": " + offer.sourceLabel + " → " + offer.targetLabel + ". Select to edit or remove the converter." : ". Select to add operations or inspect this connection."); group.append(title);
+      if (!connection.conversion) {
+        const add = svg("g", {class: "connection-add", "aria-hidden": "true"}, doc);
+        add.append(svg("circle", {class: "conversion-hit", cx: midpoint.x, cy: midpoint.y, r: 14}, doc),
+          svg("circle", {class: "connection-add-ring", cx: midpoint.x, cy: midpoint.y, r: 6}, doc),
+          svg("path", {class: "connection-add-mark", d: "M " + (midpoint.x - 2.5) + " " + midpoint.y + " h 5 M " + midpoint.x + " " + (midpoint.y - 2.5) + " v 5"}, doc));
+        group.append(add);
+      }
       if (connection.conversion) {
         group.setAttribute("data-conversion", connection.conversion.kind);
         const dot = svg("g", {class: "conversion-node", "aria-hidden": "true"}, doc);
@@ -92,8 +101,8 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
         const text = invalid ? shortError(result.errors?.[0]) : warning ? connection.allowNumericMismatch ? "Numeric types differ · unchanged" : "Numeric types differ · choose conversion" : connection.from.output + formatOutputPath(connection.from.path);
         if ((invalid || warning) && available < text.length * 6 + 16) {
           const badge = svg("g", {class: "connection-badge"}, doc);
-          badge.append(svg("rect", {x: midpoint.x - 12, y: midpoint.y - 12, width: 24, height: 24, rx: 12}, doc));
-          const mark = svg("text", {x: midpoint.x, y: midpoint.y + 4}, doc); mark.textContent = "!"; badge.append(mark); group.append(badge);
+          badge.append(svg("rect", {x: midpoint.x - 12, y: midpoint.y - 31, width: 24, height: 24, rx: 12}, doc));
+          const mark = svg("text", {x: midpoint.x, y: midpoint.y - 15}, doc); mark.textContent = "!"; badge.append(mark); group.append(badge);
         } else if (available >= 70) {
           const label = svg("text", {x: midpoint.x, y: midpoint.y - 11}, doc), limit = Math.min(58, Math.floor(available / 6));
           label.textContent = text.length > limit ? text.slice(0, limit - 1) + "…" : text; group.append(label);
@@ -108,8 +117,12 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       if (focusedKey === key) group.focus({preventScroll: true});
     });
     if (wire) {
-      const from = anchor(wire.from.task, "output", wire.from.output, wire.from);
-      if (from) edges.append(svg("path", {d: path(from, wire.point || {x: from.x + 80, y: from.y}), class: "draft-wire"}, doc));
+      const active = wire.endpoint, output = wire.direction === "output";
+      const start = anchor(active.task, wire.direction, output ? active.output : active.input, active);
+      if (start) {
+        const end = wire.point || {x: start.x + (output ? 80 : -80), y: start.y};
+        edges.append(svg("path", {d: output ? path(start, end) : path(end, start), class: "draft-wire"}, doc));
+      }
     }
   }
   function queueDraw() {if (!frame) frame = requestAnimationFrame(draw);}
@@ -119,20 +132,24 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     onNotice("");
     queueDraw();
   }
-  function beginWire(from, event) {
+  function activateDot(endpoint, direction, event) {
+    if (ignoreReleaseClick) return;
+    if (wire && wire.direction !== direction) {finishWire(endpoint, direction, event); return;}
     clearWire();
-    wire = {from, point: event ? point(event) : null, start: event ? point(event) : null, moved: false};
-    portElements.get("out:" + outputKey(from))?.classList.add("connecting");
-    onNotice("Choose an input, or drag to its dot. Escape cancels.");
+    wire = {endpoint, direction, point: null, start: null, moved: false};
+    if (event?.type === "pointerdown") wire.point = wire.start = point(event);
+    portElements.get(direction === "output" ? "out:" + outputKey(endpoint) : "in:" + inputKey(endpoint))?.classList.add("connecting");
+    onNotice(direction === "output" ? "Choose an input, or drag to its dot. Escape cancels." : "Choose an output, or drag to its dot. Escape cancels.");
     queueDraw();
   }
-  function finishWire(target, event) {
-    if (!wire) return;
-    const from = wire.from;
-    if (event?.type === "pointerup") {ignoreReleaseClick = true; requestAnimationFrame(() => {ignoreReleaseClick = false;});}
+  function finishWire(endpoint, direction, event) {
+    if (!wire || wire.direction === direction) return;
+    const from = direction === "output" ? endpoint : wire.endpoint;
+    const to = direction === "input" ? endpoint : wire.endpoint;
+    if (event?.type === "pointerup" || event?.type === "pointerdown") {ignoreReleaseClick = true; requestAnimationFrame(() => {ignoreReleaseClick = false;});}
     clearWire();
-    const rect = portElements.get("in:" + inputKey(target))?.getBoundingClientRect();
-    onConnect(from, target, {clientX: Number.isFinite(event?.clientX) ? event.clientX : rect?.left, clientY: Number.isFinite(event?.clientY) ? event.clientY : rect?.bottom});
+    const rect = portElements.get("in:" + inputKey(to))?.getBoundingClientRect();
+    onConnect(from, to, {clientX: direction === "input" && Number.isFinite(event?.clientX) ? event.clientX : rect?.left, clientY: direction === "input" && Number.isFinite(event?.clientY) ? event.clientY : rect?.bottom});
   }
 
   function inputEndpoint(task, name, path = []) {return {task, input: name, ...(path.length ? {path} : {})};}
@@ -147,14 +164,17 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     dot.setAttribute("aria-label", `${direction === "input" ? "Input" : "Output"} ${label}, ${kind}`); dot.title = `${label} · ${kind}`;
     if (direction === "input" && !target.path?.length && graph.externalInputs.some(binding => binding.task === task.id && binding.input === port.name)) dot.classList.add("external");
     dot.dataset.path = JSON.stringify(reference.path || []);
-    if (direction === "output") {
-      dot.addEventListener("pointerdown", event => {if (event.button === 0) {event.preventDefault(); event.stopPropagation(); beginWire(reference, event);}});
-      dot.addEventListener("click", event => {if (event.detail === 0) beginWire(reference);});
-      portElements.set("out:" + outputKey(reference), dot);
-    } else {
-      dot.addEventListener("click", event => {event.stopPropagation(); if (wire) finishWire(target, event); else onSelect({task: task.id, port: port.name});});
-      portElements.set("in:" + inputKey(target), dot);
-    }
+    const endpoint = direction === "output" ? reference : target;
+    dotEndpoints.set(dot, {endpoint, direction});
+    dot.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      event.preventDefault(); event.stopPropagation(); activateDot(endpoint, direction, event);
+    });
+    dot.addEventListener("click", event => {
+      event.stopPropagation();
+      if (event.detail === 0 || wire?.direction !== direction) activateDot(endpoint, direction, event);
+    });
+    portElements.set(direction === "output" ? "out:" + outputKey(endpoint) : "in:" + inputKey(endpoint), dot);
     return dot;
   }
   function sourceReferences(task, port, direction = "output") {
@@ -191,7 +211,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     return {parent, children};
   }
   function toggleBranch(reference, direction, force, focusField = false) {
-    clearWire(); const key = fieldKey(direction, reference), open = force ?? !expanded.has(key);
+    const key = fieldKey(direction, reference), open = force ?? !expanded.has(key);
     open ? expanded.add(key) : expanded.delete(key); renderNodes();
     const toggle = [...nodes.querySelectorAll("[data-port-branch]")].find(node => node.dataset.portBranch === key);
     (focusField ? toggle?.parentElement.querySelector(".nested-output-label") : toggle)?.focus({preventScroll: true});
@@ -201,16 +221,8 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     const key = fieldKey(direction, root), panel = el("section", "node-field-tree " + (output ? "output-tree" : "input-tree"));
     panel.dataset[output ? "outputTree" : "inputTree"] = key;
     panel.setAttribute("aria-label", direction + " " + port.name + " structure");
-    const heading = el("div", "output-tree-heading");
-    const title = el("div", "field-tree-title");
-    title.append(el("span", "field-direction " + direction, output ? "Output" : "Input"), el("strong", "", port.name)); heading.append(title);
-    if (output) {
-      const add = button("Path", "plus", "output-add-path ghost", doc); add.setAttribute("aria-label", `Add a field path to ${task.id}.${port.name}`);
-      add.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [""]}, true)); heading.append(add);
-    }
-    panel.append(heading);
     const list = el("div", "output-tree-list"); list.setAttribute("role", "tree"); list.setAttribute("aria-label", `Fields of ${direction} ${task.id}.${port.name}`);
-    const search = el("input", "output-field-search"); search.type = "search"; search.value = searches.get(key) || ""; search.placeholder = "Find a field"; search.setAttribute("aria-label", `Find fields in ${task.id}.${port.name}`); panel.append(search, list);
+    const search = el("input", "output-field-search"); search.type = "search"; search.value = searches.get(key) || ""; search.placeholder = "Find a field"; search.setAttribute("aria-label", `Find fields in ${task.id}.${port.name}`); panel.append(list, search);
     const sources = sourceReferences(task, port, direction);
     const rootDetails = childReferences(task, port, root, sources);
     function inputIndexControl(reference) {
@@ -241,7 +253,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       const limit = rowLimits.get(key) || 40;
       while (stack.length && rows.length <= limit) {
         const reference = stack.pop(), details = childReferences(task, port, reference, sources);
-        const selected = resolveOutput(port, reference), addable = output && !reference.examples?.length && details.parent.canAdd;
+        const selected = output ? resolveOutput(port, reference) : resolveInput(port, inputEndpoint(task.id, port.name, reference.path)), addable = output && !reference.examples?.length && details.parent.canAdd;
         const branch = fieldKey(direction, reference), open = expanded.has(branch);
         const expandable = reference.path.length < OUTPUT_PATH_LIMIT && Boolean(details.children.length || addable);
         if (!term || fieldLabel(reference).toLowerCase().includes(term) || (selected.port?.type || "").includes(term)) rows.push({reference, selected, details, expandable, addable, open});
@@ -250,7 +262,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       for (const {reference, selected, details, expandable, addable, open} of rows.slice(0, limit)) {
         const row = el("div", "output-tree-row" + (selected.errors.length && output && !reference.examples?.length ? " unresolved" : ""));
         row.setAttribute("role", "treeitem"); row.setAttribute("aria-level", String(reference.path.length));
-        row.style.setProperty("--field-indent", `${Math.min(reference.path.length - 1, 6) * 8}px`);
+        row.style.setProperty("--field-indent", `${Math.min(reference.path.length - 1, 5) * 4}px`);
         row.dataset[output && !reference.examples?.length ? "outputPath" : "schemaPath"] = JSON.stringify(reference.path);
         if (expandable) row.setAttribute("aria-expanded", String(open));
         const toggle = button("", expandable ? "chevron" : null, "field-expand" + (expandable ? "" : " placeholder"), doc);
@@ -281,7 +293,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
         kind.title = kind.textContent;
         if (reference.projection && !selected.known && !selected.errors.length) {kind.title = "Declared type: " + withUnits; kind.setAttribute("aria-label", kind.title);}
         row.append(kind);
-        if (!reference.examples?.length && (output || !selected.errors.length)) row.append(portDot(task, port, direction, reference));
+        if (!reference.examples?.length) row.append(portDot(task, port, direction, reference));
         list.append(row);
         if (!output && !term && open && !reference.examples?.length && details.parent.itemIndex != null && reference.path.length < OUTPUT_PATH_LIMIT) list.append(inputIndexControl(reference));
         if (!term && open && addable && reference.path.length < OUTPUT_PATH_LIMIT) {
@@ -293,7 +305,8 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       }
       if (!output && rootDetails.parent.itemIndex != null && !term) list.append(inputIndexControl(root));
       if (output && rootDetails.parent.kind === "array" && rootDetails.parent.canAdd && !term) {
-        const index = button("Choose item index…", "plus", "field-add ghost", doc);
+        const index = button("Item index", "plus", "field-add output-add-path ghost", doc);
+        index.setAttribute("aria-label", "Choose an item index for " + outputLabel(root));
         index.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [0]}, true)); list.append(index);
       }
       if (rows.length > limit) {
@@ -303,6 +316,10 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
           list.querySelectorAll(".nested-output-label")[limit]?.focus({preventScroll: true});
         }); list.append(more);
       }
+      if (output && rootDetails.parent.kind !== "array" && rootDetails.parent.canAdd && !term) {
+        const add = button("Path", "plus", "output-add-path ghost", doc); add.setAttribute("aria-label", "Add a field path to " + task.id + "." + port.name);
+        add.addEventListener("click", () => onAddPath({task: task.id, output: port.name, path: [""]}, true)); list.append(add);
+      }
       if (!rows.length) list.append(el("p", "output-fields-empty", term ? "No matching declared fields." : !rootDetails.parent.canAdd ? "This type declares no fields." : output ? "No fields are declared. Add an exact path and its type." : "No fields are declared for this input."));
       bounds(); queueDraw();
     }
@@ -310,18 +327,20 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     return panel;
   }
   function renderNodes() {
-    nodeElements.clear(); portElements.clear(); nodes.replaceChildren(...graph.tasks.map(renderNode)); empty.hidden = !!graph.tasks.length; bounds(); queueDraw();
+    nodeElements.clear(); portElements.clear(); nodes.replaceChildren(...graph.tasks.map(renderNode)); empty.hidden = !!graph.tasks.length;
+    if (wire) portElements.get(wire.direction === "output" ? "out:" + outputKey(wire.endpoint) : "in:" + inputKey(wire.endpoint))?.classList.add("connecting");
+    bounds(); queueDraw();
   }
 
   function renderNode(task) {
     const node = el("article", "graph-node" + (selected?.task === task.id ? " selected" : "") + (task.adapter === "candiapl.source.v1" ? " source-node" : ""));
     node.dataset.taskId = task.id;
-    node.setAttribute("aria-label", `${task.id} tool`);
+    node.setAttribute("aria-label", `${task.id} ${task.adapter === "candiapl.source.v1" ? "source" : "tool"}`);
     const location = positions[task.id] || {x: 50, y: 60};
     node.style.transform = `translate(${location.x}px, ${location.y}px)`;
     const heading = el("div", "node-heading");
     heading.tabIndex = 0; heading.setAttribute("role", "button"); heading.setAttribute("aria-label", `Move or select ${task.id}. Use arrow keys to move.`);
-    const title = el("div"); title.append(el("div", "node-name", task.id), el("div", "node-adapter", task.adapter));
+    const title = el("div"); title.append(el("div", "node-name", task.id), el("div", "node-adapter", task.adapter === "candiapl.source.v1" ? "Data source" : task.adapter));
     heading.append(icon(task.adapter === "candiapl.source.v1" ? "database" : "box", doc), title);
     heading.addEventListener("pointerdown", event => {
       if (event.button !== 0) return;
@@ -344,6 +363,7 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
     for (const kind of ["inputs", "outputs"]) {
       const column = el("div", "port-column " + kind);
       for (const port of task[kind]) {
+        const group = el("div", "port-group");
         const item = el("div", "port");
         const direction = kind === "inputs" ? "input" : "output";
         const reference = {task: task.id, output: port.name};
@@ -362,17 +382,14 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
           toggle.addEventListener("click", event => {event.stopPropagation(); toggleBranch(reference, direction);}); item.append(toggle);
         } else item.append(name, type);
         const dot = portDot(task, port, direction);
-        item.append(dot); column.append(item);
+        item.append(dot); group.append(item);
+        if (expanded.has(fieldKey(direction, reference))) group.append(fieldTree(task, port, direction));
+        column.append(group);
       }
       if (!task[kind].length) column.append(el("span", "port-empty", kind === "inputs" ? "Source tool" : "No outputs"));
       rows.append(column);
     }
     node.append(rows);
-    const fields = el("div", "node-field-explorer");
-    for (const [direction, ports] of [["input", task.inputs], ["output", task.outputs]]) for (const port of ports) {
-      if (expanded.has(fieldKey(direction, {task: task.id, output: port.name}))) fields.append(fieldTree(task, port, direction));
-    }
-    if (fields.childElementCount || fields.children.length) node.append(fields);
     node.addEventListener("click", event => {if (!event.target.closest("button")) onSelect({task: task.id});});
     nodeElements.set(task.id, node);
     return node;
@@ -397,8 +414,9 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
       drag = null; return;
     }
     if (wire) {
-      const target = doc.elementFromPoint(event.clientX, event.clientY)?.closest('[data-direction="input"]');
-      if (target) finishWire(inputEndpoint(target.dataset.task, target.dataset.port, JSON.parse(target.dataset.path || "[]")), event);
+      const dot = doc.elementFromPoint(event.clientX, event.clientY)?.closest(".port-dot");
+      const target = dotEndpoints.get(dot);
+      if (target && target.direction !== wire.direction) finishWire(target.endpoint, target.direction, event);
       else if (wire.moved) {clearWire(); onNotice("");}
     }
   }
@@ -410,13 +428,16 @@ export function createCanvas({document: doc = document, viewport, stage, nodes, 
   });
   viewport.addEventListener("keydown", event => {if (event.key === "Escape") {clearWire(); onNotice("");}});
   viewport.addEventListener("click", event => {if ([viewport, stage, nodes, edges].includes(event.target)) {if (ignoreReleaseClick) {ignoreReleaseClick = false; return;} clearWire(); onSelect(null);}});
-  viewport.addEventListener("dragover", event => {if (event.dataTransfer?.types.includes("application/x-trail-tool")) {event.preventDefault(); event.dataTransfer.dropEffect = "copy"; viewport.classList.add("drag-over");}});
+  viewport.addEventListener("dragover", event => {if (["application/x-trail-tool", SOURCE_MIME].some(type => event.dataTransfer?.types.includes(type))) {event.preventDefault(); event.dataTransfer.dropEffect = "copy"; viewport.classList.add("drag-over");}});
   viewport.addEventListener("dragleave", event => {if (!viewport.contains(event.relatedTarget)) viewport.classList.remove("drag-over");});
   viewport.addEventListener("drop", event => {
     viewport.classList.remove("drag-over");
-    const id = event.dataTransfer?.getData("application/x-trail-tool");
-    if (!id) return;
-    event.preventDefault(); const location = point(event); onAdd(id, {x: Math.max(24, location.x - 115), y: Math.max(24, location.y - 25)});
+    const source = event.dataTransfer?.getData(SOURCE_MIME);
+    const tool = event.dataTransfer?.getData("application/x-trail-tool");
+    if (!source && !tool) return;
+    event.preventDefault();
+    const location = point(event), position = {x: Math.max(24, location.x - 115), y: Math.max(24, location.y - 25)};
+    if (source) onAddSource(source, position); else onAdd(tool, position);
   });
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(queueDraw).observe(viewport);
   return {

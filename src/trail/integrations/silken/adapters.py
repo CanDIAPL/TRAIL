@@ -163,6 +163,12 @@ def run_cutout(parameters: dict) -> dict:
     return _step("candiapl.cutout.v1", parameters, {})
 
 
+def run_connected_cutout(parameters: dict, targetTable: dict | None = None, imageFile: dict | None = None) -> dict:
+    from .orchard_inputs import connected_inputs
+    parameters, inputs = connected_inputs(parameters, targetTable, imageFile)
+    return _step("candiapl.cutout.v1", parameters, inputs)
+
+
 def run_astrophot(parameters: dict, cube: dict) -> dict:
     if cube.get("target") != parameters["target"]:
         raise ValidationError("Cutout manifest belongs to a different sky slice")

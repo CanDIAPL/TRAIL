@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {readFileSync} from "node:fs";
+import {createTrailApp} from "../src/trail/static/app.js";
+import {catalogSelection, coneSelection, planeRangeSelection, regionSelection, SOURCE_MIME} from "../src/trail/static/source-palette.js";
+import {fixtureRuntime} from "./trail-dom-fixture.mjs";
+
+const html = readFileSync(new URL("../src/trail/static/index.html", import.meta.url), "utf8").replaceAll("__BASE__", "/launch/trail").replaceAll("__API_PATH__", "/api/pipeline-builder").replaceAll("__JOBS_PATH__", "/api/pipeline-builder/jobs").replaceAll("__SESSION_PATH__", "").replaceAll("__OUTPUT_PATH__", "/workspace").replaceAll("__NAVIGATION__", "");
+const response = data => ({ok: true, status: 200, json: async () => data});
+const port = (name, type) => ({name, type, cardinality: "one", required: true});
+const catalogue = {items: [
+  {catalogKey: "table", label: "Gaia", kind: "catalog", scope: "registered catalogue", availability: "selection_required", selection: {kind: "catalog-query", coneSearch: true}, columns: [{name: "ra"}, {name: "dec"}]},
+  {catalogKey: "survey", label: "DSS", kind: "image-layer", scope: "saved layer", availability: "selection_required", selection: {kind: "sky-region"}},
+  {catalogKey: "cube", label: "Cube", kind: "image-layer", scope: "saved layer", availability: "file", planeRange: {kind: "fits-plane-range-v1"}},
+], workspaces: [{id: "saved-id", label: "My saved workspace"}]};
+
+test("source controls reject absent or unbounded selections", () => {
+  assert.deepEqual(catalogSelection("ra,dec,ra", 5), {kind: "catalog-query", columns: ["ra", "dec"], limit: 5});
+  assert.throws(() => catalogSelection("ra", 5001));
+  assert.throws(() => catalogSelection("", 10));
+  assert.throws(() => catalogSelection("ra", 1.5));
+  assert.equal(coneSelection("", "", ""), undefined);
+  assert.throws(() => coneSelection("0", "0", ""));
+  assert.throws(() => coneSelection("0", "0", "3601"));
+  assert.deepEqual(coneSelection("1", "0", "20"), {ra_deg: 1, dec_deg: 0, radius_arcsec: 20});
+  assert.deepEqual(planeRangeSelection("0", "4", "2"), {kind: "fits-plane-range-v1", start: 0, stop: 4, step: 2});
+  assert.throws(() => planeRangeSelection("", "4", "2"));
+  assert.throws(() => planeRangeSelection("0", "257", "1"));
+  assert.throws(() => planeRangeSelection("0", "4", "1.5"));
+  assert.throws(() => regionSelection("", "0", "1"));
+  assert.throws(() => regionSelection("360", "0", "1"));
+  assert.deepEqual(regionSelection("0", "-90", "0.02"), {kind: "sky-region", ra: 0, dec: -90, fov: 0.02});
+});
+
+test("catalog and survey cards are draggable source nodes and use owned source inspection", async () => {
+  const calls = [], sourceId = "source-1234567890ab1234567890ab";
+  const runtime = fixtureRuntime(html, async (url, options) => {
+    calls.push({url, options});
+    if (url.endsWith("/adapters")) return response({adapters: [
+      {id: "candiapl.source.v1", label: "Source", inputs: [], outputs: [port("value", "file")]},
+      {id: "sample.target", label: "Sink", inputs: [port("catalog", "object")], outputs: []},
+    ]});
+    if (url.endsWith("/types")) return response({types: [], baseTypes: []});
+    if (url.includes("/session/identity")) return response({csrf_token: "fixture"});
+    if (url.includes("/sources/catalog")) return response(catalogue);
+    if (url.endsWith("/sources")) return response({source: {id: sourceId}});
+    if (url.endsWith("/inspect")) {
+      const isTable = JSON.parse(calls.findLast(entry => entry.url.endsWith("/sources")).options.body).catalogKey === "table";
+      return response({source: {id: sourceId, label: isTable ? "Gaia" : "DSS"}, inspection: {format: isTable ? "table" : "fits"}, suggestedPort: port("value", isTable ? "object" : "file")});
+    }
+    return response({valid: true, runnable: true, connections: [], errors: [], warnings: []});
+  });
+  try {
+    createTrailApp(runtime.doc, runtime.browser); await runtime.settle();
+    const details = runtime.doc.querySelector(".source-palette");
+    assert.equal(calls.some(call => call.url.includes("/sources/catalog")), false);
+    details.open = true; details.dispatch("toggle"); await runtime.settle();
+    const workspace = details.querySelector("select");
+    workspace.value = "saved-id"; workspace.dispatch("change"); await runtime.settle();
+    assert.ok(calls.some(call => call.url.endsWith("sources/catalog?workspaceSessionId=saved-id")));
+    assert.match(details.textContent, /Catalog tables.*Gaia.*Images & cubes.*DSS/);
+    const cards = details.querySelectorAll(".palette-source"), viewport = runtime.doc.getElementById("graph-viewport");
+    const data = new Map(), transfer = {types: [SOURCE_MIME], setData: (key, value) => data.set(key, value), getData: key => data.get(key)};
+    assert.equal(cards[0].draggable, true);
+    cards[0].dispatch("dragstart", {dataTransfer: transfer});
+    assert.equal(viewport.dispatch("dragover", {dataTransfer: transfer}).defaultPrevented, true);
+    viewport.dispatch("drop", {dataTransfer: transfer, clientX: 400, clientY: 150});
+    const source = runtime.doc.querySelector(".source-node");
+    assert.equal(source.querySelectorAll('[data-direction="input"]').length, 0);
+    assert.equal(source.querySelectorAll('[data-direction="output"]').length, 1);
+    assert.match(source.style.transform, /285px, 125px/);
+    const picker = runtime.doc.querySelector(".source-dialog");
+    assert.equal(picker.open, true);
+    assert.equal(picker.querySelector(".source-picker-content label input").value, "ra, dec");
+    const cone = picker.querySelectorAll(".source-query-cone input");
+    cone[0].value = "1"; cone[1].value = "0"; cone[2].value = "20";
+    picker.querySelector(".source-picker-content button").click(); await runtime.settle();
+    const query = calls.findLast(call => call.url.endsWith("/sources"));
+    assert.deepEqual(JSON.parse(query.options.body), {kind: "catalog", catalogKey: "table", workspaceSessionId: "saved-id", selection: {kind: "catalog-query", columns: ["ra", "dec"], limit: 100, cone: {ra_deg: 1, dec_deg: 0, radius_arcsec: 20}}});
+    assert.equal(query.options.credentials, "same-origin");
+    assert.equal(query.options.headers["X-CSRF-Token"], "fixture");
+    picker.querySelector(".form-actions button").click(); picker.dispatch("close");
+    assert.equal(picker.open, false);
+    cards[1].click();
+    const fields = picker.querySelectorAll(".source-picker-content input");
+    fields[0].value = "1"; fields[1].value = "-1";
+    picker.querySelector(".source-picker-content button").click(); await runtime.settle();
+    const region = calls.findLast(call => call.url.endsWith("/sources"));
+    assert.deepEqual(JSON.parse(region.options.body).selection, {kind: "sky-region", ra: 1, dec: -1, fov: 0.02});
+    picker.querySelector(".form-actions button").click(); picker.dispatch("close");
+    assert.equal(runtime.doc.querySelectorAll(".source-node").length, 2);
+    cards[2].click();
+    assert.match(picker.textContent, /Use whole FITS file.*Select spectral planes/);
+    const planes = picker.querySelectorAll(".source-plane-range input");
+    assert.deepEqual(planes.map(field => field.value), ["0", "", "1"]);
+    planes[1].value = "5"; planes[2].value = "2";
+    picker.querySelector(".source-plane-range button").click(); await runtime.settle();
+    const cube = calls.findLast(call => call.url.endsWith("/sources"));
+    assert.deepEqual(JSON.parse(cube.options.body), {kind: "catalog", catalogKey: "cube", workspaceSessionId: "saved-id",
+      selection: {kind: "fits-plane-range-v1", start: 0, stop: 5, step: 2}});
+    picker.querySelector(".form-actions button").click(); picker.dispatch("close");
+    assert.equal(runtime.doc.querySelectorAll(".source-node").length, 3);
+    assert.equal(calls.some(call => call.url.endsWith("/jobs") && call.options.method === "POST"), false);
+  } finally {runtime.restore();}
+});

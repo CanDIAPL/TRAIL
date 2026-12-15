@@ -9,7 +9,9 @@ import {conversionExecution, conversionFields} from "./conversion-contract.js";
 import {createScienceSettings, defaultScienceSettings, PREPARATION_ADAPTER, scienceAdapter, validateScienceSettings} from "./science-settings.js";
 import {ASTRO_CALIBRATION} from "./astro-calibration-edge.js";
 import {createSourceManager} from "./sources.js";
+import {createSourcePalette, sourceKind} from "./source-palette.js";
 import {createPipelineLibrary} from "./pipeline-library.js";
+import {createOperationsEditor} from "./operations-editor.js";
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -51,7 +53,7 @@ export function createTrailApp(doc = document, browser = window) {
   const canvas = createCanvas({
     document: doc, viewport: $("graph-viewport"), stage: $("graph-stage"), nodes: $("graph-nodes"), edges: $("graph-edges"), empty: $("canvas-empty"),
     onSelect: select, onMove: move, onConnect: createConnection, onConversion: openConversionPrompt,
-    onAdd: addTool, onAddPath: (reference, adding) => select({...reference, addingPath: adding}), onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
+    onAdd: addTool, onAddSource: (key, position) => sourcePalette.add(key, position), onAddPath: (reference, adding) => select({...reference, addingPath: adding}), onDisconnect: key => commit({...state.graph, connections: state.graph.connections.filter(edge => edgeKey(edge) !== key)}),
     onNotice: message => {canvasNotice.textContent = message; canvasNotice.hidden = !message;}, typeLabel: displayType,
   });
   const portEditor = createPortEditor($("port-editors"), {document: doc, getTypes: () => state.types, onChange: definitionChanged});
@@ -71,6 +73,8 @@ export function createTrailApp(doc = document, browser = window) {
       for (const control of $("run-parameters").querySelectorAll("[data-run-source]")) control.textContent = configuration.parameters[control.dataset.runSource]?.sourceId ? "Data selected · change" : "Choose data";
     }, onPreview: preview => {state.samplePreview = preview; canvas.preview(preview); renderInspector();},
   });
+  const sourcePalette = createSourcePalette({document: doc, root: $("source-palette"), load: sources.catalogue,
+    onAdd: (item, workspaceId, position) => addSource(item, workspaceId, position)});
   function documentValue() {return {...graphRequest(state.graph), layout: {nodes: clone(state.positions), outputPaths: clone(state.outputPaths)}, configuration: clone(state.configuration), samples: clone(state.samples)};}
   function openDocument(value) {const imported = importDraft(value); drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths, configuration: imported.configuration || {parameters: {}, inputs: {}}, samples: imported.samples || {}}); switchView("canvas");}
   const library = createPipelineLibrary({document: doc, apiPath, request, getDocument: documentValue, onOpen: openDocument, onStatus: status, isAuthenticated: () => state.authenticated});
@@ -120,8 +124,20 @@ export function createTrailApp(doc = document, browser = window) {
       status("");
     } catch (error) {status(error.message, true);}
   }
-  function addSource() {
-    try {const adapter = state.adapters.find(item => item.id === "candiapl.source.v1"); if (!adapter) throw new Error("The data source service is not installed in this deployment."); const task = taskFromTool(state.graph, {...adapter, id: "source", name: "Source", adapter: adapter.id, runnable: true}, state.adapters); commit({...state.graph, tasks: [...state.graph.tasks, task]}); select({task: task.id}); sources.open(task);}
+  function addSource(item = null, workspaceId = "", position) {
+    try {
+      const adapter = state.adapters.find(entry => entry.id === "candiapl.source.v1");
+      if (!adapter) throw new Error("The data source service is not installed in this deployment.");
+      const label = String(item?.label || "Source").slice(0, 120);
+      const catalogTable = item && sourceKind(item) === "Catalog tables";
+      const task = taskFromTool(state.graph, {...adapter, id: "source", name: label, label: undefined,
+        adapter: adapter.id, runnable: true, inputs: [], description: item ? label : adapter.description,
+        outputs: adapter.outputs.map(port => catalogTable ? {...port, type: "object", description: "Rows and columns from the selected table."} : port)}, state.adapters);
+      const positions = position ? {...state.positions, [task.id]: position} : state.positions;
+      commit({...state.graph, tasks: [...state.graph.tasks, task]}, {positions}); select({task: task.id});
+      if (item) sources.openCatalogueItem(task, item, workspaceId);
+      else sources.open(task);
+    }
     catch (error) {status(error.message, true);}
   }
   function select(value) {if (conversionPrompt && value?.edge !== conversionPrompt.key) closeConversionPrompt(false); state.selected = value; canvas.select(value); renderInspector();}
@@ -134,7 +150,8 @@ export function createTrailApp(doc = document, browser = window) {
     try {
       const key = edgeKey({from, to});
       commit(connect(state.graph, from, to)); select({edge: key}); status("");
-      openConversionPrompt(key, point);
+      const offer = edgeDiagnostics(state.graph.connections.findIndex(item => edgeKey(item) === key))?.offer;
+      if (offer?.available && ["cast", "file-format"].includes(offer.descriptor?.kind)) openConversionPrompt(key, point);
     } catch (error) {status(error.message, true);}
   }
   function closeConversionPrompt(restoreFocus = true) {
@@ -173,10 +190,14 @@ export function createTrailApp(doc = document, browser = window) {
     closeConversionPrompt(false);
     const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index], result = edgeDiagnostics(index), offer = result?.offer;
     if (!edge) return;
-    if (offer?.descriptor?.kind === ASTRO_CALIBRATION || edge.conversion?.kind === ASTRO_CALIBRATION) {
+    if (edge.conversion?.kind === ASTRO_CALIBRATION) {
       openCalibrationPrompt(key, edge, point, offer?.available === true); return;
     }
-    if (!offer?.available && !edge.conversion) return;
+    // A validated primitive suggestion is a quick path, not a separate tool or a restriction on the wire.
+    const quickKind = edge.conversion?.kind || offer?.descriptor?.kind;
+    if (!["cast", "file-format"].includes(quickKind)) {
+      openOperationsPrompt(key, edge, offer, point); return;
+    }
     const editing = !!edge.conversion, panel = el("section", "conversion-prompt");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false"); panel.setAttribute("aria-labelledby", "conversion-prompt-title"); panel.setAttribute("aria-describedby", "conversion-prompt-description");
     const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", editing ? "Conversion" : "Add converter?"); title.id = "conversion-prompt-title";
@@ -217,6 +238,9 @@ export function createTrailApp(doc = document, browser = window) {
     }
     panel.append(heading, types);
     if (datasetLabel) panel.append(datasetLabel);
+    const stack = btn("Operation stack", "sliders", "ghost");
+    stack.addEventListener("click", () => {closeConversionPrompt(false); openOperationsPrompt(key, edge, offer, point);});
+    actions.append(stack);
     panel.append(modeLabel, description, warnings, formError, actions);
     panel.addEventListener("keydown", event => {if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); closeConversionPrompt();}});
     const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180};
@@ -231,14 +255,40 @@ export function createTrailApp(doc = document, browser = window) {
     panel.style.top = Math.max(12, Math.min(browser.innerHeight - height - 12, Number.parseFloat(panel.style.top))) + "px";
     (editing ? mode.disabled ? close : mode : add).focus({preventScroll: true});
   }
+  function openOperationsPrompt(key, edge, offer, point) {
+    const {panel, focus} = createOperationsEditor({document: doc, edge,
+      labels: {source: offer?.sourceLabel || outputLabel(edge.from), target: offer?.targetLabel || inputLabel(edge.to)},
+      onClose: () => closeConversionPrompt(),
+      onRemove: () => removeConversion(key),
+      onSave: conversion => {
+        const current = state.graph.connections.find(item => edgeKey(item) === key);
+        if (!current) throw Error("This connection was removed.");
+        const next = {...current, conversion}; delete next.allowNumericMismatch;
+        conversionFields(next);
+        closeConversionPrompt(false);
+        commit({...state.graph, connections: state.graph.connections.map(item => edgeKey(item) === key ? next : item)});
+        select({edge: key}); canvas.focusConnection(key);
+        status("Operations saved. TRAIL checks the resulting type before running.");
+      },
+    });
+    const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180};
+    const width = Math.max(0, Math.min(440, browser.innerWidth - 24));
+    panel.style.width = width + "px";
+    panel.style.maxHeight = Math.max(80, browser.innerHeight - 24) + "px";
+    panel.style.left = Math.max(12, Math.min(browser.innerWidth - width - 12, anchor.clientX + 12)) + "px";
+    conversionPrompt = {element: panel, key, to: edge.to, converter: true};
+    doc.body.append(panel);
+    panel.style.top = Math.max(12, Math.min(browser.innerHeight - panel.getBoundingClientRect().height - 12, anchor.clientY + 12)) + "px";
+    focus();
+  }
   function openCalibrationPrompt(key, edge, point, available) {
     const editing = edge.conversion?.kind === ASTRO_CALIBRATION, settings = edge.conversion?.settings || {};
     const panel = el("section", "conversion-prompt preparation-prompt");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false");
     panel.setAttribute("aria-labelledby", "preparation-prompt-title");
-    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", "Calibrate Orchard images"); title.id = "preparation-prompt-title";
+    const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", "Legacy preparation"); title.id = "preparation-prompt-title";
     const close = btn("", "close", "icon-button ghost");
-    close.setAttribute("aria-label", "Dismiss calibration converter"); close.addEventListener("click", () => closeConversionPrompt());
+    close.setAttribute("aria-label", "Close legacy preparation"); close.addEventListener("click", () => closeConversionPrompt());
     heading.append(title, close);
     const number = (label, value, min, max) => {
       const wrap = el("label", "conversion-dataset", label), control = el("input");
@@ -287,6 +337,15 @@ export function createTrailApp(doc = document, browser = window) {
     conversionPrompt = {element: panel, key, to: edge.to, converter: editing}; doc.body.append(panel);
     (available ? psf.control : close).focus({preventScroll: true});
   }
+  function scienceConnectionOptions(task) {
+    const inbound = state.graph.connections.filter(edge => edge.to.task === task.id);
+    const table = inbound.find(edge => edge.to.input === "targetTable");
+    const upstream = state.graph.tasks.find(source => source.id === table?.from.task);
+    const declared = upstream?.outputs.find(port => port.name === table?.from.output);
+    const projected = declared && table ? resolveOutput(declared, table.from)?.port : undefined;
+    return {connected: new Set(inbound.map(edge => edge.to.input)),
+      tableColumns: Object.keys(projected?.nestedSchema?.properties?.rows?.items?.properties || {})};
+  }
   function scienceImageIds(task) {
     const upstream = state.graph.connections.find(edge => edge.to.task === task.id && edge.to.input === "cube" && !edge.to.path?.length);
     const source = state.graph.tasks.find(item => item.id === upstream?.from.task);
@@ -303,7 +362,7 @@ export function createTrailApp(doc = document, browser = window) {
   function scienceConfigurationError() {
     for (const task of state.graph.tasks.filter(scienceAdapter)) {
       try {
-        const settings = validateScienceSettings(task, state.configuration.parameters[task.id] || {});
+        const settings = validateScienceSettings(task, state.configuration.parameters[task.id] || {}, scienceConnectionOptions(task).connected);
         if (task.adapter === "candiapl.astrophot.prepare.v1" && settings.calibration.mode === "provided") {
           const expected = scienceImageIds(task), present = Object.keys(settings.calibration.per_image);
           if (expected.length && (expected.length !== present.length || expected.some(id => !present.includes(id)))) throw new Error("Provide calibration for each currently connected science image.");
@@ -557,7 +616,7 @@ export function createTrailApp(doc = document, browser = window) {
       }
     }
     if (scienceAdapter(task)) {
-      const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task), onSave: value => {const configuration = clone(state.configuration); configuration.parameters[task.id] = value; commit(state.graph, {configuration}); status("Tool settings saved with this pipeline draft.");}});
+      const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task), ...scienceConnectionOptions(task), onSave: value => {const configuration = clone(state.configuration); configuration.parameters[task.id] = value; commit(state.graph, {configuration}); status("Tool settings saved with this pipeline draft.");}});
       root.append(editor.element);
     }
     if (task.inputs.length) {const title = el("h3", "port-heading"); title.append(icon("input", doc), el("span", "", "Inputs")); root.append(title); for (const port of task.inputs) root.append(bindingSelect(task, port));}
@@ -684,7 +743,7 @@ export function createTrailApp(doc = document, browser = window) {
         const choose = btn(state.configuration.parameters[task.id]?.sourceId ? "Data selected · change" : "Choose data", "database"); choose.dataset.runSource = task.id; choose.addEventListener("click", () => sources.open(task, "run")); details.append(choose, el("small", "muted", "Test samples are excluded from runs.")); $("run-parameters").append(details); continue;
       }
       if (scienceAdapter(task)) {
-        const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task)});
+        const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task), ...scienceConnectionOptions(task)});
         scienceRunEditors.set(task.id, editor); details.append(editor.element); $("run-parameters").append(details); continue;
       }
       const label = el("label", "", "Settings (JSON)");
@@ -722,7 +781,7 @@ export function createTrailApp(doc = document, browser = window) {
       const slices = validateSlices(state.graph, raw);
       for (const slice of slices) for (const task of state.graph.tasks) {
         if (task.adapter === "candiapl.source.v1" && !/^source-[a-f0-9]{24}$/.test(slice.parameters[task.id]?.sourceId || "")) throw new Error(`${task.id}: choose data for each run item.`);
-        if (scienceAdapter(task)) validateScienceSettings(task, slice.parameters[task.id] || {});
+        if (scienceAdapter(task)) validateScienceSettings(task, slice.parameters[task.id] || {}, scienceConnectionOptions(task).connected);
         if (task.adapter === "astrophot.joint.v1") {
           const settings = slice.parameters[task.id] || {};
           if (["target", "cutout", "astrophot"].some(key => !settings[key] || typeof settings[key] !== "object" || Array.isArray(settings[key]))) throw new Error(`${task.id} needs target, cutout, and astrophot settings.`);
@@ -774,7 +833,7 @@ export function createTrailApp(doc = document, browser = window) {
     validationRequest.invalidate(); compilationRequest.invalidate(); catalogueRequest.invalidate(); clearTimeout(validationTimer);
     history.length = 0; future.length = 0; drafts.clear(); state.graph = emptyGraph(); state.positions = {}; state.outputPaths = []; state.configuration = {parameters: {}, inputs: {}}; state.samples = {}; state.samplePreview = null; state.tools = []; state.adapters = []; state.selected = null;
     state.definition = null; state.definitionId = ""; state.validation = null; state.compiling = false; state.submitting = false; state.runAttempt = null;
-    monitor.reset(); sources.reset(); library.reset(); if ($("run-dialog").open) $("run-dialog").close(); commit(state.graph, {record: false}); renderPalette();
+    monitor.reset(); sourcePalette.reset(); sources.reset(); library.reset(); if ($("run-dialog").open) $("run-dialog").close(); commit(state.graph, {record: false}); renderPalette();
   }
   function ensureSession() {
     if (!sessionPath) return Promise.resolve(state.authenticated);
@@ -866,7 +925,7 @@ export function createTrailApp(doc = document, browser = window) {
     finally {$("draft-file").value = "";}
   });
   $("export-draft").addEventListener("click", () => {try {download((state.graph.id || "pipeline") + ".json", JSON.stringify(documentValue(), null, 2) + "\n", "application/json");} catch (error) {status(error.message, true);}});
-  $("add-source").addEventListener("click", addSource);
+  $("add-source").addEventListener("click", () => addSource());
   for (const [id, action] of [["pipeline-library", () => library.open()], ["save-pipeline", () => library.save()], ["publish-pipeline", () => library.publish()]]) $(id).addEventListener("click", async () => {try {if (await ensureSession()) await action();} catch (error) {status(error.message, true);}});
   $("generate").addEventListener("click", () => generate()); $("generate-from-wrappers").addEventListener("click", () => generate()); $("generate-task").addEventListener("click", () => generate(true));
   $("back-to-canvas").addEventListener("click", () => switchView("canvas")); $("wrapper-tool").addEventListener("change", () => loadDefinition($("wrapper-tool").value));

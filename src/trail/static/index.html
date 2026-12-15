@@ -46,12 +46,13 @@
         </div>
       </div>
       <div class="canvas-layout">
-        <aside class="tool-palette" aria-label="Tools">
+        <aside class="tool-palette" aria-label="Pipeline palette">
+          <section id="source-palette" aria-label="SILKEN data sources"></section>
           <div class="panel-heading"><h2>Tools</h2><span id="tool-count" class="muted"></span></div>
           <label class="search-field"><span data-icon="search"></span><input id="tool-search" type="search" placeholder="Find a tool" aria-label="Find a tool" autocomplete="off"></label>
           <button id="add-source" class="add-source" type="button"><span data-icon="database"></span>Add source</button>
           <div id="tool-list" class="tool-list" aria-live="polite"></div>
-          <p class="palette-hint"><span data-icon="grip"></span>Drag a tool onto the canvas.</p>
+          <p class="palette-hint"><span data-icon="grip"></span>Drag a tool or source onto the canvas.</p>
         </aside>
         <div id="graph-viewport" class="graph-viewport" tabindex="0" aria-label="Pipeline canvas. Drag tools to move them. Connect an output on the right to an input on the left.">
           <div id="graph-stage" class="graph-stage"><svg id="graph-edges" class="graph-edges" aria-label="Pipeline connections"></svg><div id="graph-nodes"></div></div>

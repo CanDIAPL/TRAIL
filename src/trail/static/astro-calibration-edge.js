@@ -28,12 +28,12 @@ export function checkAstroCalibration(declaration) {
 
 export function astroCalibrationDiagnostics(edge, sourceTask, targetTask, output, input) {
   const requested = edge.conversion?.kind === ASTRO_CALIBRATION;
+  if (!requested) return null;
   const eligible = astroCalibrationAvailable(edge, sourceTask, targetTask, output, input);
-  if ((!requested && !eligible) || (edge.conversion && !requested)) return null;
   const offer = {available: eligible, numericOnly: false, warnings: [], errors: [],
     descriptor: eligible ? {kind: ASTRO_CALIBRATION, version: 1, execution: "per-slice"} : null,
     sourceLabel: "Cutout manifest", targetLabel: "Calibrated images"};
-  let message = "Raw Cutout is not an AstroPhot image bundle. Add calibration on this wire.";
+  let message = "";
   if (requested) {
     if (!eligible) message = "This converter needs a registered Cutout Cube and AstroPhot cutouts input.";
     else {

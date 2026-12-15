@@ -1,10 +1,22 @@
-# Nested output wiring in TRAIL
+# Nested input and output wiring in TRAIL
 
 A connection selects a value relative to one named output port. The whole output
 continues to work, and the same output can feed several independent selections.
 No extra extraction adapter or processing task is required. A supported
 [converter](type-conversions.md) can be added to the connection after selecting
 the field, without changing its source path.
+
+## Expand a port in place
+
+Select the chevron on a named input or output to show its immediate fields below
+that row. Repeat on any field with internal structure. For a repeated array,
+select a concrete index to wire a value; the example item alone is not a value.
+Declared units and metrics appear alongside the field that specifies them.
+
+Drag between an input and an output from either end. Incompatible types can
+stay connected in an editable draft, but you must resolve the mismatch and
+supply all required fields before running. Select the dot on a connection to
+inspect or add reusable operations without adding a tool.
 
 ## Serialized connection contract
 
@@ -15,7 +27,7 @@ the field, without changing its source path.
     "output": "result",
     "path": ["records", 0, "value"]
   },
-  "to": {"task": "consumer", "input": "value"}
+  "to": {"task": "consumer", "input": "settings", "path": ["value"]}
 }
 ```
 
@@ -43,10 +55,10 @@ Paths are bounded to 128 tokens and 32 KiB of serialized JSON. The complete
 graph retains the existing 16-task, 64-edge, and one-MiB limits. Nested JSON data
 and schemas permit structural depth 320; port metadata remains bounded to 32 KiB.
 
-Several connections may use the same source output and different paths, including
-the root, intermediate objects, arrays, and leaves at once. One destination input
-still receives exactly one connection. Distinct destination inputs can select
-the same value or different values independently.
+Several connections may use the same source output and different paths. Multiple
+connections can fill disjoint fields of one destination input. Connecting a parent
+and one of its descendants at the same time is ambiguous and is rejected. Required
+sibling fields and concrete array indexes must be supplied before execution.
 
 ## Type inference and explicit declarations
 
