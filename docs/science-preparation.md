@@ -1,62 +1,23 @@
-# Cutout to AstroPhot
+# Orchard to AstroPhot
 
-A Cutout result is an object describing science images. AstroPhot expects an array of calibrated cutouts and a separate array of scene models. Connecting those ports directly cannot supply the missing variance, mask, PSF, or model information.
-
-The installed SILKEN integration provides **Prepare AstroPhot inputs** for this boundary. It reads the completed Cutout owned by the signed-in user, creates the calibrated FITS files, and returns the arrays declared by the registered AstroPhot tool. Preparation does not launch a fit. The approved tool still determines the executable image and command used by the following AstroPhot node.
+Orchard is the generic sky-cutout tool. Its `cube` output describes the cutout; it is not the array of calibrated images that AstroPhot expects. AstroPhot also requires a separate `models` array. TRAIL rejects an unconverted `cube` → `cutouts` connection and does not infer models from the images.
 
 ## Build the pipeline
 
-1. Start a new canvas and add **Cutout**.
-2. Select Cutout. In **Sky cutout**, enter a target identifier, right ascension and declination in degrees, and the requested width and height in arcseconds.
-3. Add one or more science images. Choose an owner-accessible absolute `/arc/` FITS path and HDU, or a public HTTPS HiPS survey URL. A FITS cube can select one plane; leaving the plane blank processes its supported planes. FITS keeps its native pixel scale, while **HiPS image pixels** controls the survey resampling.
-4. Save the tool settings and add the approved **AstroPhot** tool.
-5. Connect Cutout's **cube** output to AstroPhot's **cutouts** input. The incompatible connection offers **Prepare AstroPhot inputs**. Choose **Add preparation** to insert the preparation node and its cutouts connection. TRAIL also connects its models output when the AstroPhot models input is not already bound.
-6. Select the preparation node and supply calibration and scene models as described below. Save the tool settings.
-7. Save the pipeline draft. The saved file includes the graph and its tool settings. Reopening it restores those settings; credentials and run identities are not part of the saved configuration.
-8. Choose **Run**, review the tool settings, and submit the pipeline. Cutout runs first, preparation consumes its completed manifest, and the approved AstroPhot adapter consumes the resulting arrays.
+1. Add the cutout tool (shown as **Cutout** in TRAIL) and the published **AstroPhot** tool.
+2. In the cutout node’s **Sky cutout** settings, enter a target identifier, right ascension and declination in degrees, and width and height in arcseconds. Add at least one source image: an owner-accessible absolute `/arc/` FITS path and HDU, or a public HTTPS HiPS survey. FITS keeps its native pixel scale; **HiPS image pixels** controls survey resampling.
+3. Drag **cube** to AstroPhot’s **cutouts** port. Open **Calibrate Cutout images**, set a positive **PSF FWHM (arcsec)**, and check **Use estimated noise and a Gaussian PSF**. You can enter **Noise sigma (optional)** in image units or let the converter estimate it. Select **Add converter**. The small circle on the wire is the converter, not a third tool node.
+4. Wire a compatible source to **models**, or supply the array under **Run inputs**. Adding the converter preserves an existing model connection and never invents models. Use the AstroPhot node’s declared model schema to structure the array.
+5. Save the private pipeline and reopen it to check its settings and connections. Choose **Run** and review the inputs before submitting to CANFAR.
 
-An existing models connection or external models input is preserved when preparation is inserted. Review that binding if you intend to use the models produced by preparation.
+The converter runs per slice. It uses the completed cutout to produce the science, variance, mask, and Gaussian PSF FITS references for that slice. The noise and PSF choices are explicit assumptions, not proof that the source provides measured variance or a measured PSF.
 
-The toolbar distinguishes a valid graph from a graph whose science settings are complete. Missing coordinates, image paths, calibration, or models prevent a science run from being presented as ready.
+## When you already have calibrated data
 
-## Choose calibration deliberately
+Use [nested wiring](nested-output-wiring.md) to connect a source field that actually supplies a compatible array of calibrated cutouts. Expand the source output one level at a time to find the field. No converter is needed on a compatible connection. Orchard’s raw manifest alone is not a calibrated array.
 
-### Provided variance and PSF
+Use the circle on an existing converter wire to review, change, or remove its settings. The [conversion reference](type-conversions.md) describes how TRAIL saves and executes converters.
 
-For every source image identifier, provide a variance FITS file and a PSF FITS file. A mask is optional. These are owner-accessible ARC files, with an explicit HDU index or extension name.
+## Existing pipelines
 
-The variance and mask must align with the original science pixel grid or the resulting cutout, as checked by SILKEN's preparation routine. The PSF must be an odd-sized sampled image with usable normalization. Preparation writes the actual cutout, variance, mask, and normalized PSF files into its own job directory. Invalid science pixels are included in the output mask.
-
-### Explicitly estimated noise and Gaussian PSF
-
-Choose the estimated mode, enter a positive Gaussian PSF FWHM in arcseconds, and explicitly check **Use estimated noise and a Gaussian PSF**. Enter a noise sigma in science-image units or leave it blank for the cutout's robust MAD estimate.
-
-This choice is recorded in provenance. An estimate is an assumption about the data; it does not establish that the supplied survey pixels have a calibrated variance or measured PSF.
-
-## Set the scene models
-
-Each model has a name, an AstroPhot model type, offsets from the target in arcseconds, a PSF sampling choice, and optional initial parameters. The initial default is one point source at the target with midpoint sampling. Server validation accepts the model types and parameters supported by the installed AstroPhot schema.
-
-**Pixel-sampled PSF (midpoint)** preserves an already pixel-sampled PSF during model sampling. **AstroPhot model default** lets AstroPhot choose its sampling behavior; that choice can integrate the PSF again. Choose the option appropriate to the input PSF and scientific model.
-
-Preparation converts offsets into sky coordinates and returns the model array required by the approved wrapper. The editor supports up to 16 models. Model parameters are data, not executable expressions.
-
-## Contract and ownership
-
-The preparation adapter is `candiapl.astrophot.prepare.v1`. Its single input is the whole Cutout `cube` object. Its outputs are:
-
-| Output | Type | Meaning |
-| --- | --- | --- |
-| `cutouts` | Array of objects | Named science, variance, mask, and PSF FITS references |
-| `models` | Array of objects | Named models with sky coordinates and parameters |
-| `provenance` | Object | Actual source and calibration choices |
-
-The server reloads the owned, completed Cutout by its exact step identifier. Caller-supplied filenames and target values do not authorize another user's files. Preparation uses the same owner-bound step lifecycle, cancellation, and idempotency mechanism as the installed integration. An uncertain submission can reuse only the same data-bound request; changing the settings requires a distinct run.
-
-The picker omits the old `astrophot.joint.v1` example and the TRAIL orchestrator itself. The legacy adapter remains registered so saved pipelines can still be loaded and executed through their existing contract.
-
-## Converters and preparation are different actions
-
-Click a compatible format-conversion edge, or focus it and press Enter or Space, to open its conversion choices directly. Supported FITS/HDF5 conversions use an explicit converter dot and preserve the declared shape and metadata constraints.
-
-Input preparation is a visible tool node because it creates additional scientific inputs. It does not coerce an object into an array, and it does not mark an uncalibrated image as ready for fitting.
+Saved pipelines that already contain the legacy **Prepare AstroPhot inputs** node can still be reopened. Its provided-variance and provided-PSF settings are specific to that older adapter; the inline converter above currently supports estimated calibration. The new workflow does not require adding the legacy node.
