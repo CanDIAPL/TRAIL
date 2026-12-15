@@ -12,6 +12,12 @@ Orchard is the generic sky-cutout tool. Its `cube` output describes the cutout; 
 
 The converter runs per slice. It uses the completed cutout to produce the science, variance, mask, and Gaussian PSF FITS references for that slice. The noise and PSF choices are explicit assumptions, not proof that the source provides measured variance or a measured PSF.
 
+## Run the same revision from SILKEN
+
+In an active SILKEN workspace, open **Jobs** and choose **Saved pipelines** from the **All jobs** menu. Under **My pipelines**, select the revision you saved in TRAIL. Confirm the target, image source, and models, then choose **Run pipeline**. The run appears in SILKEN Jobs and in TRAIL Runs. Saved models remain separate from the cutout calibration settings.
+
+For a small M51 check, use the [cataloged DSS2 Red survey](https://alasky.cds.unistra.fr/MocServer/query?ID=CDS%2FP%2FDSS2%2Fred&fmt=html&get=record) at `https://alasky.cds.unistra.fr/DSS/DSS2Merged`. A survey’s display name is not necessarily its service URL. Confirm the returned FITS covers your target before interpreting a fit.
+
 ## When you already have calibrated data
 
 Use [nested wiring](nested-output-wiring.md) to connect a source field that actually supplies a compatible array of calibrated cutouts. Expand the source output one level at a time to find the field. No converter is needed on a compatible connection. Orchard’s raw manifest alone is not a calibrated array.
