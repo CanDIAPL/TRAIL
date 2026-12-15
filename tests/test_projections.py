@@ -270,6 +270,32 @@ class InstalledSchemaCompatibilityTests(unittest.TestCase):
             with patch("trail.workflows.catalog", return_value=entries), self.assertRaises(ValidationError):
                 validate_job({**changed, "slices": [{"id": "changed-contract"}]})
 
+    def test_orchard_exposes_real_typed_paths_without_changing_legacy_cube(self):
+        from trail.integrations.silken import register
+        from trail.integrations.silken.schemas import CUTOUT_SCHEMA
+
+        entries = {entry.id: entry for entry in register().adapters}
+        adapter = entries["candiapl.cutout.v1"]
+        output = variable(adapter.outputs[0], "cube")
+        for field, expected in [(["target", "ra"], ("number", "deg")),
+                                (["files", 0, "width_arcsec"], ("number", "arcsec")),
+                                (["files", 0, "path"], ("file", None))]:
+            _, selected = projection_contract(output, {"task": "orchard", "output": "cube", "path": field})
+            self.assertEqual((selected["type"], selected.get("units")), expected)
+        _, fits_path = projection_contract(output, {"task": "orchard", "output": "cube", "path": ["files", 0, "path"]})
+        self.assertEqual((fits_path["semanticType"], fits_path["mediaType"]), ("image", "application/fits"))
+        _, raw_files = projection_contract(output, {"task": "orchard", "output": "cube", "path": ["files"]})
+        self.assertEqual(raw_files["type"], "array")
+        self.assertNotIn("variance", raw_files["nestedSchema"]["items"]["properties"])
+
+        request = json.loads((Path(__file__).parent / "fixtures/legacy-astrophot-pipeline.json").read_text())
+        pipeline = request.get("pipeline", request)
+        self.assertNotIn("nestedSchema", pipeline["tasks"][0]["outputs"][0])
+        enriched = enrich_registered_output_schemas(pipeline, entries)
+        self.assertEqual(enriched["tasks"][0]["outputs"][0]["nestedSchema"], CUTOUT_SCHEMA)
+        validate_registered_contracts(compile_graph({"schemaVersion": 1, "pipeline": pipeline}, set(entries))["manifest"], entries)
+        self.assertNotIn("nestedSchema", pipeline["tasks"][0]["outputs"][0])
+
     def test_actual_fit_file_annotations_and_physical_values_agree(self):
         from trail.integrations.silken.schemas import FIT_SCHEMA
         from trail.type_catalog import compatibility_errors

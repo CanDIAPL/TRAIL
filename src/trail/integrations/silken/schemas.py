@@ -46,6 +46,42 @@ def _artifact_schema(semantic, media):
     }
 
 
+# Orchard publishes a manifest of raw cutout artifacts, not a calibrated
+# AstroPhot bundle. Physical values and paths come from the owned runtime.
+CUTOUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "step_id": {"type": "string"}, "stepId": {"type": "string"},
+        "target": copy.deepcopy(TARGET_SCHEMA),
+        "files": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"}, "image_id": {"type": "string"},
+                "name": {"type": "string"}, "filename": {"type": "string"},
+                "kind": {"type": "string"}, "mime_type": {"type": "string"},
+                "path": {"type": "string", "x-trail": {
+                    "type": "file", "semanticType": "image", "mediaType": "application/fits",
+                }, "description": "Owner-accessible raw cutout FITS path."},
+                "url": {"type": "string", "description": "Owner-scoped artifact route."},
+                "ra": {"type": "number", "units": "deg"},
+                "dec": {"type": "number", "units": "deg"},
+                "width_arcsec": {"type": "number", "units": "arcsec"},
+                "height_arcsec": {"type": "number", "units": "arcsec"},
+                "provenance": {"type": "object", "properties": {
+                    "engine": {"type": "string"}, "source": {"type": "string"},
+                    "source_image_id": {"type": "string"}, "plane": {"type": ["integer", "null"]},
+                    "unit": {"type": ["string", "null"]},
+                    "pixel_semantics": {"type": "string"}, "service": {"type": "string"},
+                }},
+            },
+        }},
+    },
+    # Pre-existing saved graphs may omit this additive schema. Some historical
+    # worker receipts omitted artifact details; declared selectors still fail
+    # closed when the selected value is absent in the actual run.
+}
+
+
 FIT_SCHEMA = {
     "type": "object",
     "properties": {
