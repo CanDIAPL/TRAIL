@@ -16,6 +16,7 @@ import re
 import sqlite3
 import time
 import uuid
+from urllib.parse import urlsplit
 from pathlib import Path
 
 from .metadata import ADAPTER_ID, ValidationError, identifier, json_data, task_manifest, variable
@@ -220,7 +221,8 @@ def _builtin_inputs(tasks):
                 "type": {"type": "string", "enum": ["fits", "hips"]},
                 "path": {"type": "string", "minLength": 1},
                 "hdu": {"type": ["integer", "string"], "units": "1"},
-                "hips_id": {"type": "string", "minLength": 1}},
+                "hips_id": {"type": "string", "minLength": 1},
+                "url": {"type": "string", "minLength": 1, "maxLength": 2048}},
                 "required": ["type"]}
             result.append(_config_descriptor("cutout", "Cutout images and size", task_id, ["cutout"], "object",
                 {"type": "object", "properties": {
@@ -818,8 +820,21 @@ def _validate_builtin_values(tasks, parameters):
                 raise PipelineLibraryError("pipeline_origin_mismatch")
             for image in images:
                 kind = image.get("type") if isinstance(image, dict) else None
-                field = "path" if kind == "fits" else "hips_id" if kind == "hips" else None
-                if field is None or not isinstance(image.get(field), str) or not image[field].strip():
+                if kind == "hips":
+                    # The TRAIL editor emits a public URL; SILKEN also accepts a
+                    # catalogue identifier. Keep the exact saved binding intact.
+                    reference = image.get("hips_id")
+                    if not reference:
+                        reference = image.get("url")
+                        try:
+                            parsed = urlsplit(reference) if isinstance(reference, str) and not any(ord(c) <= 32 for c in reference) else None
+                            if not parsed or parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+                                raise ValueError("Expected a public HTTPS HiPS URL")
+                        except ValueError:
+                            raise PipelineLibraryError("pipeline_origin_mismatch") from None
+                else:
+                    reference = image.get("path") if kind == "fits" else None
+                if not isinstance(reference, str) or not reference.strip():
                     raise PipelineLibraryError("pipeline_origin_mismatch")
         if task["adapter"] == "candiapl.astrophot.prepare.v1" and "calibration" in values:
             calibration = values["calibration"]

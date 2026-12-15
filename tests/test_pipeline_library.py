@@ -497,6 +497,25 @@ class PipelineLibraryOriginTests(unittest.TestCase):
             self.assertCode("pipeline_origin_mismatch", lambda: verify_library_origin(self.library, OTHER, changed, entries))
 
 
+    def test_saved_cutout_origin_accepts_the_public_hips_url_from_the_editor(self):
+        document = science_document()
+        entries = {task["adapter"]: Adapter(task["adapter"], lambda **kwargs: {}, "", tuple(task["inputs"]), tuple(task["outputs"]))
+                   for task in document["pipeline"]["tasks"]}
+        document["configuration"]["parameters"]["Cutout"]["cutout"]["images"] = [
+            {"id": "image_1", "type": "hips", "url": "https://alasky.cds.unistra.fr/DSS/DSS2-red"}]
+        record = self.library.create(OWNER, PROFILE, payload(document))
+        request = {"schemaVersion": 1, "pipeline": record["document"]["pipeline"],
+                   "pipelineLibrary": {key: record[key] for key in ("id", "revision", "contentHash", "collection")},
+                   "slices": [{"id": "m51", **copy.deepcopy(document["configuration"])}]}
+        verify_library_origin(self.library, OWNER, request, entries)
+        image = request["slices"][0]["parameters"]["Cutout"]["cutout"]["images"][0]
+        canonical = {"id": "image_1", "type": "hips", "hips_id": "CDS/P/DSS2/red"}
+        image.clear(); image.update(canonical)
+        verify_library_origin(self.library, OWNER, request, entries)
+        for bad in ("", "http://alasky.cds.unistra.fr/DSS/DSS2-red", "https://user@example.test/data", "https:///no-host"):
+            image.clear(); image.update(id="image_1", type="hips", url=bad)
+            self.assertCode("pipeline_origin_mismatch", lambda: verify_library_origin(self.library, OWNER, request, entries))
+
 
 class PipelineLibraryApiTests(unittest.TestCase):
     def setUp(self):
