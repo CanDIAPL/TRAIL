@@ -32,7 +32,7 @@ class ExactHeadlessEvidenceTests(unittest.TestCase):
                 src = _source(blob, line, command)
                 revision = _revision(pair)
                 expected_cache = {ASTROPHOT: "audited-astrophot-fits-and-label-v3",
-                                  THREEDACS: "audited-3dacs-header-and-name-evidence-v2",
+                                  THREEDACS: "audited-3dacs-header-name-and-mask-evidence-v3",
                                   KIDNAS: "audited-cli-and-name-evidence-v2"}
                 self.assertEqual(recipe_cache_revision(revision), expected_cache[pair])
                 for identity in ({}, {"headless": False}):
@@ -82,3 +82,21 @@ class AstroPhotCompactLabelTests(unittest.TestCase):
         identity = {}
         self.assertNotIn("shortName", verified_fits_metadata({"files": [readme]}, revision, identity, []))
         self.assertNotIn("shortName", identity)
+
+class ThreeDacsMaskFileTests(unittest.TestCase):
+    def test_flux_weighting_keeps_required_physical_input_and_unknown_storage(self):
+        from trail.autofill_fits_profiles import ACS_MASK, ACS_PARAMS, recipe_files, verified_fits_recipe
+        revision = _revision(THREEDACS)
+        source = {"files": [{"path": path, "content": "\n" * 400} for path in recipe_files(revision)]}
+        _, profile, _ = verified_fits_recipe(source, revision)
+        mask, = [item for item in profile["inputs"] if item["name"] == "mask"]
+        self.assertTrue(mask["required"])
+        self.assertEqual(mask["mediaType"], "application/fits")
+        self.assertNotIn("fileSchema", mask)  # must not imply a fixed storage dtype
+        for text in ("both modes", "noiseless FITS cube", "does not make the FITS file optional"):
+            self.assertIn(text, mask["description"])
+        citations = {(item["path"], item["lineStart"], item["lineEnd"])
+                     for item in profile["evidence"] if item["direction"] == "input" and item["name"] == "mask"}
+        self.assertIn((ACS_PARAMS, 84, 95), citations)
+        self.assertIn((ACS_MASK, 57, 68), citations)
+        self.assertIn((ACS_MASK, 120, 129), citations)

@@ -41,7 +41,7 @@ def recipe_cache_revision(revision):
     if (revision.repository, revision.commit) == ASTROPHOT:
         return "audited-astrophot-fits-and-label-v3"
     if (revision.repository, revision.commit) == THREEDACS:
-        return "audited-3dacs-header-and-name-evidence-v2"
+        return "audited-3dacs-header-name-and-mask-evidence-v3"
     return "audited-cli-and-name-evidence-v2"
 
 
@@ -118,11 +118,12 @@ def _astronomy():
 def _asymmetry():
     inputs = [
         _file("cube", "Science FITS cube, primary image, with two spatial axes and a spectral axis. Reader uses NAXIS1–3 and their CDELT, CRPIX, CRVAL and CTYPE values, plus BMAJ, BMIN, BPA, BUNIT, and EPOCH metadata. CUNIT falls back only when no unit cards are found, and RESTFRQ is read on the FREQ path. No fixed on-disk dtype."),
-        _file("mask", "FITS mask on the same voxel grid as cube, read by the same cube reader. The normal mask multiplies voxels: zero removes and one retains. A separate flux-derived mode uses a supplied fraction strictly between zero and one."),
+        _file("mask", "Required FITS mask file in both modes, on the same voxel grid as the science cube. Standard mode multiplies the science cube by the supplied mask values: zero removes and one retains. With mask mode 2, supply a noiseless FITS cube as the mask file and a flux fraction strictly between zero and one. The code derives binary weights from that file before multiplying; selecting this mode does not make the FITS file optional. No fixed on-disk dtype is required."),
     ]
     outputs = [_file("asymmetry_report", "Plain-text measurements for the selected Asymmetry3D entrypoint, not a written FITS cube.", image=False)]
     ev = [_cite("input", "cube", ACS_PARAMS, 35, 47), _cite("input", "cube", ACS_READ, 90, 165),
           _cite("input", "mask", ACS_PARAMS, 40, 56), _cite("input", "mask", ACS_PARAMS, 84, 95),
+          _cite("input", "mask", ACS_MASK, 57, 68), _cite("input", "mask", ACS_MASK, 120, 129),
           _cite("input", "mask", ACS_MASK, 144, 155), _cite("output", "asymmetry_report", ACS_OUT, 14, 44)]
     return inputs, outputs, ev, "documented-artifacts"
 
