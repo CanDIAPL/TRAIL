@@ -48,12 +48,26 @@ export function createSourceManager({document: doc = document, basePath, getStat
   let csrf = "", csrfOwner = null, epoch = 0, tabRender = 0, inspectionRequest = 0, chosenTask = null, mode = "run", activeTab = "files", selected = null, inspecting = false;
   const dialog = el("dialog", "source-dialog"), heading = el("div", "dialog-heading"), title = el("h2", "", "Choose data"), close = btn("", "close", "icon-button"); title.id = "source-dialog-heading"; dialog.setAttribute("aria-labelledby", title.id); close.setAttribute("aria-label", "Close data picker"); close.addEventListener("click", () => dialog.close()); heading.append(title, close);
   const modeRow = el("div", "source-modes"), tabs = el("div", "source-tabs"), content = el("div", "source-picker-content"), status = el("p", "inline-status"), result = el("div", "source-result"), actions = el("div", "form-actions"); status.setAttribute("role", "status");
+  const savedStatus = el("p", "inline-status");
+  savedStatus.setAttribute("data-saved-source-status", "");
+  savedStatus.setAttribute("role", "status");
+  function showSavedStatus(text = "") {savedStatus.textContent = text; savedStatus.hidden = !text;}
+  showSavedStatus();
   for (const [value, text, symbol] of [["run", "Pipeline input", "database"], ["sample", "Test sample", "flask"]]) {const control = btn(text, symbol); control.dataset.mode = value; control.addEventListener("click", () => {mode = value; renderMode();}); modeRow.append(control);}
   for (const [value, text, symbol] of [["upload", "Upload", "upload"], ["files", "ARC / Vault", "folder"], ["silken", "SILKEN", "eye"], ["url", "URL", "link"]]) {const control = btn(text, symbol); control.dataset.tab = value; control.addEventListener("click", () => {activeTab = value; renderTab();}); tabs.append(control);}
-  const observedLabel = el("label", "check-label"), observed = el("input"); observed.type = "checkbox"; observedLabel.append(observed, el("span", "", "Use observed type and file structure")); const use = btn("Use for runs", "check", "primary"); use.disabled = true; actions.append(observedLabel, use); dialog.append(heading, modeRow, tabs, content, status, result, actions); doc.body.append(dialog);
+  const observedLabel = el("label", "check-label"), observed = el("input"); observed.type = "checkbox"; observedLabel.append(observed, el("span", "", "Use observed type and file structure")); const use = btn("Use for runs", "check", "primary"); use.disabled = true; actions.append(observedLabel, use); dialog.append(heading, modeRow, tabs, content, status, savedStatus, result, actions); doc.body.append(dialog);
+  const bindingNeedsReview = () => mode === "run" && configuredPort() &&
+    ["unverified", "incompatible"].includes(selected?.compatibility?.status);
+  function refreshUse() {
+    use.disabled = inspecting || !selected || Boolean(bindingNeedsReview() && !(observed.checked && selected?.suggestedPort));
+  }
+  function inspectionStatus(fallback) {
+    status.textContent = bindingNeedsReview() ? "This data does not yet match the declared input. Review the issues below." : fallback;
+  }
+  observed.addEventListener("change", refreshUse);
   const operationEpoch = () => `${epoch}:${getState().ownerEpoch}`;
   const current = value => value === operationEpoch();
-  function renderMode() {for (const control of modeRow.children) control.setAttribute("aria-pressed", String(control.dataset.mode === mode)); use.querySelector("span").textContent = mode === "run" ? "Use for runs" : "Keep test sample";}
+  function renderMode() {for (const control of modeRow.children) control.setAttribute("aria-pressed", String(control.dataset.mode === mode)); use.querySelector("span").textContent = mode === "run" ? "Use for runs" : "Keep test sample"; refreshUse();}
   function assertCurrent(started) {
     if (!current(started)) throw new DOMException("The account changed.", "AbortError");
   }
@@ -102,6 +116,11 @@ export function createSourceManager({document: doc = document, basePath, getStat
       const {start, stop, step} = source.sourceSelection;
       result.append(el("p", "muted", `Spectral planes [${start}, ${stop}) · stride ${step}`));
     }
+    if (source.sourceSelection?.kind === "sky-region") {
+      const {ra, dec, fov} = source.sourceSelection;
+      if ([ra, dec, fov].every(Number.isFinite) && ra >= 0 && ra < 360 && dec >= -90 && dec <= 90 && fov > 0 && fov <= 360)
+        result.append(el("p", "muted", `Sky region: RA ${ra}°, Dec ${dec}° · field of view ${fov}°`));
+    }
     const count = inspection.hdus?.length ?? inspection.datasets?.length;
     result.append(el("p", "muted", `${inspection.format || source.format || "Data"}${count == null ? "" : ` · ${count} ${inspection.hdus ? "HDUs" : "datasets"}`}`));
     const issues = data.compatibility?.issues || []; if (issues.length) {const list = el("ul", "source-issues"); for (const issue of issues) list.append(el("li", issue.severity === "error" ? "error" : "", sourceIssueMessage(issue, configuredPort()))); result.append(list);}
@@ -131,11 +150,12 @@ export function createSourceManager({document: doc = document, basePath, getStat
       const update = () => {apply.disabled = !acknowledge.checked || ![...entries.values()].some(item => canonicalUnit(item.units));};
       for (const field of missing) {const label = el("label", "", field.label); label.append(unitInput({doc, label: `${field.label} declared units`, onChange: units => {entries.set(JSON.stringify(field.path), {path: field.path, units}); update();}})); rows.append(label);}
       acknowledge.addEventListener("change", update);
-      apply.addEventListener("click", async () => {const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; use.disabled = true; apply.disabled = true; status.textContent = "Saving your unit declarations…"; try {const created = await api(`/api/trail/sources/${source.id}/units`, {method: "POST", body: {acknowledged: true, units: [...entries.values()].filter(item => canonicalUnit(item.units))}}); const next = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = next; showInspection(next); status.textContent = "Units recorded on a private, byte-identical source snapshot."; use.disabled = false;} catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") {status.textContent = error.message; use.disabled = false; update();}} finally {if (current(started) && requestId === inspectionRequest) inspecting = false;}});
+      apply.addEventListener("click", async () => {const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; use.disabled = true; apply.disabled = true; status.textContent = "Saving your unit declarations…"; try {const created = await api(`/api/trail/sources/${source.id}/units`, {method: "POST", body: {acknowledged: true, units: [...entries.values()].filter(item => canonicalUnit(item.units))}}); const next = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = next; showInspection(next); inspectionStatus(mode === "run" ? "Units confirmed. Select Use for runs to bind the new private snapshot. The original data is unchanged." : "Units confirmed. Select Keep test sample to use this new private snapshot. The original data is unchanged.");} catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") {status.textContent = error.message; update();}} finally {if (current(started) && requestId === inspectionRequest) {inspecting = false; refreshUse();}}});
       details.append(rows, confirmLabel, apply); result.append(details);
     }
   }
   function clearUnboundInspection() {
+    showSavedStatus();
     selected = null; result.replaceChildren(); observedLabel.hidden = true; use.disabled = true;
   }
   async function create(body, upload) {
@@ -143,8 +163,8 @@ export function createSourceManager({document: doc = document, basePath, getStat
     try {
       const created = await api(upload ? "/api/trail/sources/upload" : "/api/trail/sources", {method: "POST", body, upload});
       if (!sourceId(created.source?.id)) throw new Error("The source service returned an invalid data binding.");
-      const data = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = !configuredPort(); use.disabled = false; status.textContent = "Ready. Review the structure and units.";
-    } catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;} finally {if (current(started) && requestId === inspectionRequest) inspecting = false;}
+      const data = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = !configuredPort(); inspectionStatus("Ready. Review the structure and units.");
+    } catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;} finally {if (current(started) && requestId === inspectionRequest) {inspecting = false; refreshUse();}}
   }
   function input(label, type = "text", placeholder = "") {const field = el("label", "", label), control = el("input"); control.type = type; control.placeholder = placeholder; field.append(control); return {field, control};}
   const catalogue = workspaceId => api(`/api/trail/sources/catalog${workspaceId ? `?workspaceSessionId=${encodeURIComponent(workspaceId)}` : ""}`);
@@ -239,7 +259,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
           const response = await catalogue(workspaceId);
           if (renderId !== tabRender || requestId !== catalogRequest || activeTab !== "silken") return;
           inventory = response; workspace.replaceChildren(); const currentWorkspace = el("option", "", "Current saved workspace"); currentWorkspace.value = ""; workspace.append(currentWorkspace);
-          for (const item of catalogue.workspaces || []) {if (!item.id) continue; const option = el("option", "", item.label || item.id); option.value = item.id; workspace.append(option);}
+          for (const item of response.workspaces || []) {if (!item.id) continue; const option = el("option", "", item.label || item.id); option.value = item.id; workspace.append(option);}
           workspace.value = workspaceId; workspaceLabel.hidden = workspace.children.length < 2; status.textContent = ""; render();
         } catch (error) {if (renderId === tabRender && requestId === catalogRequest && error.name !== "AbortError") status.textContent = error.message;}
       }
@@ -269,12 +289,12 @@ export function createSourceManager({document: doc = document, basePath, getStat
     } catch (error) {if (current(started) && error.name !== "AbortError") onStatus(error.message, true);}
   }
   function open(task, nextMode = "run") {
-    epoch++; inspecting = false; chosenTask = clone(task); mode = nextMode; selected = null; use.disabled = true; result.replaceChildren(); observedLabel.hidden = true; title.textContent = nextMode === "sample" ? "Choose test sample" : "Choose pipeline data"; renderMode(); if (!dialog.open) dialog.showModal(); renderTab();
+    showSavedStatus(); epoch++; inspecting = false; chosenTask = clone(task); mode = nextMode; selected = null; use.disabled = true; result.replaceChildren(); observedLabel.hidden = true; title.textContent = nextMode === "sample" ? "Choose test sample" : "Choose pipeline data"; renderMode(); if (!dialog.open) dialog.showModal(); renderTab();
     const binding = mode === "sample" ? getState().samples[task.id]?.sourceId : getState().configuration.parameters[task.id]?.sourceId;
-    if (sourceId(binding)) {const started = operationEpoch(), requestId = ++inspectionRequest; inspect(binding, configuredPort()).then(data => {if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = false; use.disabled = false;}).catch(error => {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") status.textContent = error.message;});}
+    if (sourceId(binding)) {const started = operationEpoch(), requestId = ++inspectionRequest; showSavedStatus("Checking saved source."); inspect(binding, configuredPort()).then(data => {if (!current(started) || requestId !== inspectionRequest) return; showSavedStatus(); selected = data; showInspection(data); observedLabel.hidden = !data.suggestedPort; observed.checked = false; inspectionStatus(""); refreshUse();}).catch(error => {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") showSavedStatus(error.message);});}
   }
   function openCatalogueItem(task, item, workspaceId) {
-    epoch++; tabRender++; inspecting = false; chosenTask = clone(task); selected = null; mode = "run"; activeTab = "silken";
+    showSavedStatus(); epoch++; tabRender++; inspecting = false; chosenTask = clone(task); selected = null; mode = "run"; activeTab = "silken";
     use.disabled = true; content.replaceChildren(); result.replaceChildren(); observedLabel.hidden = true;
     status.textContent = ""; title.textContent = "Configure pipeline source"; renderMode();
     modeRow.hidden = true; tabs.hidden = true;

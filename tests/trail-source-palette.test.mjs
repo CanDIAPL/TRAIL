@@ -292,3 +292,68 @@ test("source search accepts unordered terms across label, scope and format witho
   assert.deepEqual(query("workspace fits"),["Northern nebula mosaic","Southern nebula cube"]);
   assert.equal(loads,1);
 });
+
+test("SILKEN picker lists returned saved workspaces and binds only their scoped row", async () => {
+  const requests=[], sid="source-1234567890ab1234567890ab", ws="euclid-disposable";
+  const runtime=fixtureRuntime(html,async (url,options)=>{
+    requests.push({url,options});
+    if(url.includes("/session/identity"))return response({csrf_token:"fixture"});
+    if(url.endsWith("/sources/catalog"))return response({items:[],workspaces:[{id:ws,label:"Euclid disposable"}]});
+    if(url.endsWith("/sources/catalog?workspaceSessionId="+ws))return response({items:[{catalogKey:"workspace-table:mer",kind:"catalog-table",label:"Euclid public MER row",availability:"table"}],workspaces:[{id:ws,label:"Euclid disposable"}]});
+    if(url.endsWith("/sources"))return response({source:{id:sid}});
+    if(url.endsWith("/inspect"))return response({source:{id:sid,label:"Euclid MER selected"},inspection:{format:"table"},compatibility:{status:"compatible"}});
+    throw new Error("Unexpected request "+url);
+  });
+  try {
+    const state={ownerEpoch:0,samples:{},configuration:{parameters:{}}};
+    const manager=createSourceManager({document:runtime.doc,basePath:"/workspace",getState:()=>state,onBind:()=>{throw new Error("Unexpected bind");}});
+    manager.open({id:"rows",outputs:[port("value","table")]});
+    const dialog=runtime.doc.querySelector(".source-dialog");
+    const tick=()=>new Promise(resolve=>setImmediate(resolve));
+    [...dialog.querySelectorAll(".source-tabs button")].find(b=>b.dataset.tab==="silken").click();
+    await tick();
+    const select=dialog.querySelector("select");
+    assert.deepEqual([...select.children].map(option=>option.value),["",ws]);
+    assert.equal(select.parentElement.hidden,false);
+    assert.equal(select.value,"");
+    assert.doesNotMatch(dialog.textContent,/Euclid public MER row/);
+    assert.equal(requests.filter(r=>r.options?.method==="POST" && r.url.includes("/api/trail/sources")).length,0);
+    select.value=ws; select.dispatch("change"); await tick();
+    assert.equal(dialog.querySelector("select").value,ws);
+    assert.equal(requests.filter(r=>r.options?.method==="POST" && r.url.includes("/api/trail/sources")).length,0);
+    dialog.querySelector(".source-catalogue-item button").click(); await tick();
+    assert.deepEqual(JSON.parse(requests.find(r=>r.url.endsWith("/sources")).options.body),{kind:"catalog",catalogKey:"workspace-table:mer",workspaceSessionId:ws});
+    assert.match(dialog.textContent,/Euclid MER selected/);
+  } finally {runtime.restore();}
+});
+
+
+test("fixed schema run binding waits for a compatible inspection or explicit schema choice", async ()=>{
+  const sid="source-1234567890ab1234567890ab"; let binds=0, compatibility="unverified";
+  const rt=fixtureRuntime(html,async url=>{
+    if(url.includes("/session/identity"))return response({csrf_token:"csrf"});
+    if(url.endsWith("/sources")) return response({source:{id:sid}});
+    if(url.endsWith("/inspect"))return response({source:{id:sid,label:"MER row"},inspection:{format:"table"},compatibility:{status:compatibility,issues:compatibility==="compatible"?[]:[{message:"Coordinate units not verified"}]},suggestedPort:port("value","table")});
+    throw new Error("Unexpected route "+url);
+  });
+  try{
+    const manager=createSourceManager({document:rt.doc,basePath:"/workspace",getState:()=>({ownerEpoch:0}),onBind:()=>binds++});
+    const tool={id:"rows",outputs:[{...port("value","table"),units:"deg"}]};
+    manager.openCatalogueItem(tool,{catalogKey:"mer",label:"MER",availability:"table",kind:"catalog-table"},"fresh");
+    const d=rt.doc.querySelector(".source-dialog"), tick=()=>new Promise(r=>setImmediate(r));
+    await tick();
+    const use=d.querySelector(".form-actions button"), observed=d.querySelector(".form-actions input");
+    assert.match(d.textContent,/does not yet match/);assert.equal(use.disabled,true);
+    use.click();assert.equal(binds,0);
+    observed.checked=true;observed.dispatch("change");assert.equal(use.disabled,false);
+    observed.checked=false;observed.dispatch("change");assert.equal(use.disabled,true);
+    compatibility="incompatible";
+    manager.openCatalogueItem(tool,{catalogKey:"mer",label:"MER",availability:"table",kind:"catalog-table"},"fresh");
+    await tick(); assert.equal(use.disabled,true);
+    [...d.querySelectorAll(".source-modes button")].find(button=>button.dataset.mode==="sample").click();
+    assert.equal(use.disabled,false); assert.match(use.textContent,/Keep test sample/);
+    compatibility="compatible";
+    manager.openCatalogueItem(tool,{catalogKey:"mer",label:"MER",availability:"table",kind:"catalog-table"},"fresh");
+    await tick(); assert.equal(use.disabled,false);
+  }finally{rt.restore();}
+});

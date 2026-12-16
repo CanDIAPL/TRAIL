@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import contextlib
 import json
+import math
 import os
 import re
 import secrets
@@ -64,6 +65,47 @@ def _candidate(raw, port, task_id, output_name):
     if isinstance(semantic, str) and len(semantic) <= 64:
         result["semanticType"] = semantic
     return result
+
+
+_IMMOBILITY_WARNING = "success by immobility. Convergence not guaranteed"
+
+
+def completed_fit_summaries(request: dict, directory: Path, steps: dict) -> list[dict]:
+    """Return bounded scientific fields only from the matching completed tool output."""
+    from .integrations.silken.astro_calibration_edge import ASTROPHOT
+
+    summaries = []
+    for task in request["pipeline"]["tasks"]:
+        adapter = task.get("adapter", "")
+        if not ASTROPHOT.fullmatch(adapter):
+            continue
+        task_id = identifier(task["id"], "Task ID")
+        stage = steps.get(task_id, {})
+        if stage.get("status") != "completed" or stage.get("adapter") != adapter:
+            continue
+        if not any(port["name"] == "results" and port.get("type") == "object" for port in task["outputs"]):
+            continue
+        try:
+            values = _read_record(directory, task_id + ".outputs.json")
+        except (ValidationError, ValueError, OSError):
+            continue
+        report = values.get("results") if isinstance(values, dict) else None
+        if not isinstance(report, dict):
+            continue
+        summary = {"taskId": task_id}
+        if type(report.get("fit_converged")) is bool:
+            summary["converged"] = report["fit_converged"]
+        if report.get("message") == _IMMOBILITY_WARNING:
+            summary["warning"] = "convergence_not_guaranteed"
+        chi = report.get("chi2_ndf")
+        if type(chi) in (int, float) and 0 <= chi <= 1e15 and math.isfinite(chi):
+            summary["chi2Ndf"] = chi
+        iterations = report.get("iterations")
+        if type(iterations) is int and 0 <= iterations <= 1_000_000_000:
+            summary["iterations"] = iterations
+        if len(summary) > 1:
+            summaries.append(summary)
+    return summaries
 
 
 def completed_output_candidates(request: dict, directory: Path, steps: dict) -> tuple[list[dict], list[dict]]:

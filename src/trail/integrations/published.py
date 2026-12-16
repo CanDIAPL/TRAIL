@@ -238,6 +238,7 @@ def _start_step(url, token, headers, body, *, ambiguous=False):
 
 def _run_tool(entry: dict, parameters: dict, inputs: dict) -> dict:
     from ..cleanup import cancel_remote_step
+    from .silken.adapters import _silken_owner_not_ready, _SILKEN_OWNER_WAIT_SECONDS
 
     directory = Path(os.environ["TRAIL_SLICE_DIR"]).resolve()
     task_id = identifier(parameters.get("taskId"), "Task ID")
@@ -295,15 +296,31 @@ def _run_tool(entry: dict, parameters: dict, inputs: dict) -> dict:
     endpoint = "/api/trail/service/steps/" + step_id
     deadline = time.monotonic() + min(86400, max(60, int(os.environ.get("TRAIL_STEP_TIMEOUT_SECONDS", "21600"))))
     failures = 0
+    owner_wait_until = None
+    owner_wait_message = "The owner's SILKEN workspace did not become ready in time. Open SILKEN, sign in if needed, and wait for the CANFAR workspace to be ready before retrying."
     try:
         while time.monotonic() < deadline:
             if cancelled():
                 cancel_remote_step(state_path, identity, status="cancelled")
                 raise StepCancelled("Slice cancelled while its headless tool was running")
+            if owner_wait_until is not None and time.monotonic() >= owner_wait_until:
+                raise ValidationError(owner_wait_message)
             try:
                 result = upstream_json(url, endpoint, token=token, owner_headers=headers)
                 failures = 0
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                owner_wait_until = None
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                if _silken_owner_not_ready(exc):
+                    # Poll the same remote work; do not resubmit on owner reconnect.
+                    now = time.monotonic()
+                    if owner_wait_until is None:
+                        owner_wait_until = min(deadline, now + _SILKEN_OWNER_WAIT_SECONDS)
+                    remaining = owner_wait_until - now
+                    if remaining <= 0:
+                        raise ValidationError(owner_wait_message) from None
+                    failures = 0
+                    time.sleep(min(30, remaining))
+                    continue
                 failures += 1
                 if failures > 6:
                     raise
@@ -333,7 +350,12 @@ def _run_tool(entry: dict, parameters: dict, inputs: dict) -> dict:
             if status == "failed":
                 raise ValidationError("The headless tool failed. Inspect its job log and declared inputs.")
             time.sleep(min(5.0, max(0.1, float(os.environ.get("TRAIL_POLL_SECONDS", "2")))))
+        if owner_wait_until is not None:
+            raise ValidationError(owner_wait_message)
         raise TimeoutError("The headless tool exceeded its configured time limit")
+    except StepCancelled:
+        # The cancellation path above already requested exact cleanup, or the remote worker is terminal.
+        raise
     except Exception:
         # Keep the durable remote ID and cleanup route after publication changes.
         current = json.loads(state_path.read_text(encoding="utf-8"))

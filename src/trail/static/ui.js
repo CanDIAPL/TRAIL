@@ -70,6 +70,8 @@ export function pipelineSizeLabel(graph) {
 }
 
 const errors = {
+  pipeline_revision_conflict: "This pipeline changed. Reload its latest revision before saving. Your draft is still open.",
+  pipeline_origin_mismatch: "This run does not match its saved revision. Open it again from Pipelines and review the revision and inputs.",
   pipeline_fork_attempt_conflict: "This save attempt already belongs to a different copy. Check My pipelines before retrying.",
   authentication_required: "Sign in through CanDIAPL to continue.",
   stable_identity_required: "Sign in again to continue.",
@@ -93,9 +95,16 @@ export async function requestJson(url, {method = "GET", body, signal, idempotenc
     const code = data?.error || data?.detail;
     const error = new Error(response.status === 401 ? errors.authentication_required : errors[code] || (typeof code === "string" && !code.includes("_") ? code.slice(0, 240) : response.status === 503 ? errors.pipeline_service_unavailable : "Unable to complete this request. Try again."));
     error.status = response.status;
+    if ((response.status === 400 && code === "pipeline_origin_mismatch") ||
+        (response.status === 409 && code === "pipeline_revision_conflict")) error.code = code;
     throw error;
   }
   return data;
+}
+
+export function runSubmissionError(error) {
+  return error.code === "pipeline_origin_mismatch" ? error.message + " Your selections are still here." :
+      error.message + " Retry keeps the same submission key.";
 }
 
 export function download(filename, content, type) {

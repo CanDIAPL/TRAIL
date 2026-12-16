@@ -47,8 +47,16 @@ def run_slice(store: JobStore, row: dict, index: int) -> None:
             **slice_request["parameters"].get(task_id, {}),
             "jobId": job_id, "sliceId": slice_id, "taskId": task_id, "identity": identity,
         }
-    execution = ExecutionRequest(attempt, directory, request["pipeline"], parameters, slice_request["inputs"], set(entries))
     try:
+        from .integrations.silken.sources import orchard_sky_source_columns
+        sky_columns = orchard_sky_source_columns(request["pipeline"], parameters)
+        for task in request["pipeline"]["tasks"]:
+            if task["adapter"] == "candiapl.source.v1":
+                # Never interpret a caller-authored internal marker.
+                parameters[task["id"]].pop("_orchardSkyColumns", None)
+                if task["id"] in sky_columns:
+                    parameters[task["id"]]["_orchardSkyColumns"] = sky_columns[task["id"]]
+        execution = ExecutionRequest(attempt, directory, request["pipeline"], parameters, slice_request["inputs"], set(entries))
         with (attempt / "worker.log").open("xb") as log:
             os.chmod(attempt / "worker.log", 0o600)
             result = get_executor(os.environ.get("TRAIL_EXECUTOR", "pipetask")).execute(execution, log)

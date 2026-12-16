@@ -99,3 +99,16 @@ test("keyboard focus remains in the graph operation editor after row rebuild and
   field(panel,"Remove stage 1").click();
   assert.equal(doc.activeElement,lookup(panel,"Add stage"));
 });
+
+test("reopening an unknown operation refuses Apply until its stage is corrected", () => {
+  const doc=fixtureDocument("<html><body></body></html>");
+  let saves=0;
+  const edge={conversion:{kind:"operations",version:1,execution:"per-slice",stages:[[{op:"trim",path:["label"]}],[{op:"unknown"}]]}};
+  const {panel}=createOperationsEditor({document:doc,edge,labels:{source:"Fit.results.metrics",target:"Target.stats"},onSave(){saves++;},onRemove(){},onClose(){}});
+  lookup(panel,"Apply").click();
+  assert.equal(saves,0);
+  assert.match(panel.querySelector('[role="alert"]').textContent,/supported operation in stage 2/);
+  const kind=field(panel,"Stage 2, operation 1 type");
+  kind.value="trim";kind.dispatch("change");lookup(panel,"Apply").click();
+  assert.equal(saves,1);
+});

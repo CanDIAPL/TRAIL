@@ -34,6 +34,20 @@ export function createRunMonitor({document: doc = document, root, status, refres
     }
     section.append(stages);
     if (slice.error) section.append(el("p", "error-message", slice.error));
+    const fitSummaries = Array.isArray(slice.fitSummaries) ? slice.fitSummaries : [];
+    for (const fit of fitSummaries) {
+      const info = el("div", "job-meta fit-summary");
+      info.append(el("strong", "", fit.taskId + " fit"));
+      if (fit.converged === true) info.append(el("p", "", "Fit converged (reported by tool)."));
+      if (fit.converged === false) info.append(el("p", "", "Fit did not converge (reported by tool)."));
+      if (fit.warning === "convergence_not_guaranteed") info.append(el("p", "", "Fit stopped by immobility. Convergence is not guaranteed."));
+      if (typeof fit.converged !== "boolean" && !fit.warning) info.append(el("p", "", "Fit convergence was not reported."));
+      const metrics = [];
+      if (Number.isFinite(fit.chi2Ndf)) metrics.push("Chi-squared / degrees of freedom: " + Number(fit.chi2Ndf.toPrecision(7)));
+      if (Number.isInteger(fit.iterations)) metrics.push("Iterations: " + fit.iterations);
+      if (metrics.length) info.append(el("p", "", metrics.join(" · ")));
+      section.append(info);
+    }
     const options = Array.isArray(slice.outputOptions) ? slice.outputOptions : [];
     if (options.length) {
       const outputs = el("div", "output-list");
@@ -134,10 +148,20 @@ export function createRunMonitor({document: doc = document, root, status, refres
 
   function updateJob(record, job) {
     record.job = job;
-    const key = JSON.stringify([job.name, job.createdAt, job.counts, job.status]);
+    const origin = job.pipelineLibrary;
+    const revision = origin && ["private", "candiapl", "community"].includes(origin.collection)
+        && /^[a-f0-9]{64}$/.test(origin.contentHash || "") && Number.isSafeInteger(origin.revision) && origin.revision > 0
+        ? origin.revision : null;
+    const key = JSON.stringify([job.name, job.createdAt, job.counts, job.status, revision]);
     if (record.summaryKey !== key) {
       const info = el("div");
-      info.append(el("div", "job-title", job.name || "Pipeline run"), el("div", "job-meta", date(job.createdAt)));
+      const meta = el("div", "job-meta", date(job.createdAt));
+      info.append(el("div", "job-title", job.name || "Pipeline run"), meta);
+      if (revision !== null) {
+        const provenance = el("span", "run-revision");
+        provenance.append(icon("workflow", doc), el("span", "", "Revision " + revision));
+        meta.append(provenance);
+      }
       const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
       record.summary.replaceChildren(info, el("span", "summary-count job-meta", (job.counts?.completed || 0) + "/" + total + " items complete"), badge(job.status));
       record.summaryKey = key;

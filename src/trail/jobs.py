@@ -123,8 +123,11 @@ class JobStore:
             if unresolved:
                 state["cleanupUnconfirmed"] = True
                 state["error"] = "Remote worker cleanup could not be confirmed. Retry remote cleanup before submitting a replacement."
-            from .handoffs import completed_output_candidates
+            from .handoffs import completed_fit_summaries, completed_output_candidates
             _, state["outputOptions"] = completed_output_candidates(request, location, state["steps"])
+            summaries = completed_fit_summaries(request, location, state["steps"])
+            if summaries:
+                state["fitSummaries"] = summaries
             encoded_size = len(json.dumps(state).encode())
             if limit is not None and slices and page_bytes + encoded_size > 1_500_000:
                 next_offset = index

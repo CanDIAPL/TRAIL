@@ -24,6 +24,8 @@ export function operationPlan(stages, execution) {
   if (!["inline","per-slice"].includes(execution)) throw Error("Choose where the operations run.");
   if (!stages.length || stages.some(s => !s.length)) throw Error("Add at least one operation to each stage.");
   if (stages.length > 128 || stages.reduce((n,s)=>n+s.length,0)>256) throw Error("Use at most 128 stages and 256 operations.");
+  const unsupported = stages.findIndex(stage => stage.some(item => !kinds.some(([kind]) => item.op === kind)));
+  if (unsupported !== -1) throw Error("Choose a supported operation in stage " + (unsupported + 1) + ".");
   return {kind:"operations",version:1,execution,stages:clone(stages)};
 }
 export function keepOperationsInViewport(panel, browser, anchor){

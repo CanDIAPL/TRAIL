@@ -1,6 +1,9 @@
 """Trust and lifecycle tests for published headless tool discovery."""
 import copy
 import io
+from contextlib import contextmanager
+from types import SimpleNamespace
+from trail.security import public_error
 import json
 import os
 import tempfile
@@ -21,6 +24,84 @@ FIXTURE = Path(__file__).parent / "fixtures" / "headless-registry-entry.json"
 
 
 class PublishedToolTests(unittest.TestCase):
+    @contextmanager
+    def _published_owner_fixture(self, code, message, *, recover=None, timeout=1000, cancel_at=None):
+        clock, polls, posts, cleanups = [0], [], [], []
+        worker_id = "tool-0123456789ab"
+
+        def call(url, path, **kwargs):
+            self.assertEqual(kwargs["owner_headers"]["x-candiapl-subject"], "owner")
+            if kwargs.get("method") == "POST":
+                self.assertEqual(path, "/api/trail/service/steps")
+                posts.append(kwargs["body"])
+                return {"id": worker_id}
+            self.assertEqual(path, "/api/trail/service/steps/" + worker_id)
+            polls.append(clock[0])
+            if recover is not None and len(polls) > recover:
+                return {"status": "completed", "outputs": self.outputs}
+            raw = io.BytesIO(json.dumps({"error": "pipeline_unavailable", "message": message}).encode("utf-8"))
+            raise urllib.error.HTTPError(url + path, code, "fixture", None, raw)
+
+        def sleep(delta):
+            clock[0] += delta
+            if cancel_at is not None and clock[0] >= cancel_at:
+                (self.directory / "cancel").touch()
+
+        def cleanup(path, identity, *, status):
+            self.assertEqual(identity, self.parameters["identity"])
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["id"], worker_id)
+            cleanups.append(status)
+            return False
+
+        with patch.dict(os.environ, {"TRAIL_STEP_TIMEOUT_SECONDS": str(timeout)}), patch.object(published, "upstream_json", call), patch.object(published, "time", SimpleNamespace(time=lambda:clock[0], monotonic=lambda:clock[0], sleep=sleep)), patch("trail.cleanup.cancel_remote_step", side_effect=cleanup):
+            yield {"invoke": lambda:published._run_tool(self.record, self.parameters, self.inputs),
+                   "polls": polls, "posts": posts, "cleanups": cleanups, "clock": clock}
+
+    def test_owner_readiness_keeps_existing_published_worker(self):
+        with self._published_owner_fixture(503, "The owner's CANFAR workspace is still starting.", recover=9) as run:
+            self.assertEqual(run["invoke"](), self.outputs)
+            self.assertEqual(run["invoke"](), self.outputs)
+            self.assertEqual(run["polls"], list(range(0, 271, 30)))
+            self.assertEqual(len(run["posts"]), 1)
+            self.assertEqual(run["cleanups"], [])
+
+    def test_owner_sign_in_recovers_just_before_deadline(self):
+        with self._published_owner_fixture(409, "The job owner needs an active SILKEN sign-in to continue this pipeline", recover=2, timeout=61) as run:
+            self.assertEqual(run["invoke"](), self.outputs)
+            self.assertEqual(run["polls"], [0, 30, 60])
+            self.assertEqual(len(run["posts"]), 1)
+            self.assertEqual(run["cleanups"], [])
+
+    def test_owner_wait_timeout_diagnostic_and_exact_cleanup(self):
+        with self._published_owner_fixture(503, "The owner's CANFAR workspace is still starting.", timeout=61) as run:
+            with self.assertRaises(ValidationError) as caught:
+                run["invoke"]()
+            self.assertRegex(public_error(caught.exception), "Open SILKEN, sign in if needed")
+            self.assertEqual(run["polls"], [0, 30, 60])
+            self.assertEqual(run["clock"], [61])
+            self.assertEqual(len(run["posts"]), 1)
+            self.assertEqual(run["cleanups"], ["failed"])
+
+    def test_generic_conflict_and_service_unavailable_retry_unchanged(self):
+        for code in (409, 503):
+            with self.subTest(code=code):
+                with self._published_owner_fixture(code, "Other worker failure") as run:
+                    with self.assertRaises(urllib.error.HTTPError):
+                        run["invoke"]()
+                    self.assertEqual(run["polls"], [0, 2, 6, 14, 30, 60, 90])
+                    self.assertEqual(len(run["posts"]), 1)
+                    self.assertEqual(run["cleanups"], ["failed"])
+                (self.directory / "analysis.state.json").unlink()
+
+    def test_cancellation_during_owner_wait_cleans_once(self):
+        with self._published_owner_fixture(503, "The owner's CANFAR workspace is still starting.", cancel_at=30) as run:
+            with self.assertRaises(published.StepCancelled):
+                run["invoke"]()
+            self.assertEqual(run["polls"], [0])
+            self.assertEqual(len(run["posts"]), 1)
+            self.assertEqual(run["cleanups"], ["cancelled"])
+
+
     def setUp(self):
         self.raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
         self.record = published._registry_entry(self.raw)

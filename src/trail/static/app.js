@@ -2,7 +2,7 @@ import {clone, draftConfiguration, draftSamples, connect, edgeKey, inputLabel, o
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
-import {button, download, element, fixedPath, icon, pipelineSizeLabel, requestJson} from "./ui.js";
+import {button, download, element, fixedPath, icon, pipelineSizeLabel, requestJson, runSubmissionError} from "./ui.js";
 import {createMotion} from "./motion.js";
 import {arrayItemsError} from "./value-schema.js";
 import {conversionExecution, conversionFields} from "./conversion-contract.js";
@@ -28,7 +28,7 @@ export function createTrailApp(doc = document, browser = window) {
   };
   const history = [], future = [], drafts = new Map(), scienceRunEditors = new Map();
   const validationRequest = latestRequest(), compilationRequest = latestRequest(), catalogueRequest = latestRequest();
-  let sessionProbe = null;
+  let sessionProbe = null, draftImportRequest = 0;
   let validationTimer, sessionBusy = false, moveSnapshot = null, statusOwner = null, conversionPrompt = null;
   const status = (message = "", error = false, owner = null) => {statusOwner = owner; $("app-status").textContent = message; $("app-status").className = "app-status" + (error ? " error" : "");};
   const inline = (id, message = "", error = false) => {$(id).textContent = message; $(id).className = "inline-status" + (error ? " error" : "");};
@@ -812,7 +812,7 @@ export function createTrailApp(doc = document, browser = window) {
       if (typeof result.id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(result.id)) throw new Error("The run was not acknowledged. Retry uses the same submission key.");
       state.runAttempt = null;
       $("run-dialog").close(); switchView("runs"); status(library.active() && !body.pipelineLibrary ? "Custom build submitted. Save it to record a library revision on future runs." : "Run submitted."); monitor.update();
-    } catch (error) {if (owner === state.ownerEpoch && error.name !== "AbortError") inline("run-status", error.message + " Retry keeps the same submission key.", true);}
+    } catch (error) {if (owner === state.ownerEpoch && error.name !== "AbortError") inline("run-status", runSubmissionError(error), true);}
     finally {if (owner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = false; updateControls();}}
   }
   async function viewOutput(binding) {
@@ -924,10 +924,12 @@ export function createTrailApp(doc = document, browser = window) {
   $("import-draft").addEventListener("click", () => $("draft-file").click());
   $("new-draft").addEventListener("click", () => {drafts.clear(); library.newDocument(); commit(emptyGraph(), {positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}, samples: {}}); status("New pipeline. Undo restores the previous draft.");});
   $("draft-file").addEventListener("change", async () => {
-    const file = $("draft-file").files?.[0], owner = state.ownerEpoch; if (!file) return;
-    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const value = JSON.parse(await file.text()); if (owner !== state.ownerEpoch) return; openDocument(value); library.newDocument(); status("Pipeline draft opened.");}
-    catch (error) {if (owner === state.ownerEpoch) status(error instanceof SyntaxError ? "Choose a valid pipeline JSON file." : error.message, true);}
-    finally {$("draft-file").value = "";}
+    const picker = $("draft-file"), file = picker.files?.[0]; if (!file) return;
+    const owner = state.ownerEpoch, revision = state.revision, request = ++draftImportRequest;
+    const current = () => owner === state.ownerEpoch && revision === state.revision && request === draftImportRequest;
+    picker.value = "";
+    try {if (file.size > 1_048_576) throw new Error("Choose a pipeline file smaller than 1 MiB."); const value = JSON.parse(await file.text()); if (!current()) return; openDocument(value); library.newDocument(); status("Pipeline draft opened.");}
+    catch (error) {if (current()) status(error instanceof SyntaxError ? "Choose a valid pipeline JSON file." : error.message, true);}
   });
   $("export-draft").addEventListener("click", () => {try {download((state.graph.id || "pipeline") + ".json", JSON.stringify(documentValue(), null, 2) + "\n", "application/json");} catch (error) {status(error.message, true);}});
   $("add-source").addEventListener("click", () => addSource());

@@ -170,7 +170,7 @@
 /* Desktop workbench: let the canvas fill the space remaining below real header
    and toolbar sizes, without letting a busy palette enlarge the page. */
 @media (min-width:921px) and (min-height:720px){
-  .app:has(.canvas-view:not([hidden])){height:100dvh}
+  .app:has(.canvas-view:not([hidden])){height:100dvh;overflow:clip}
   .canvas-toolbar{flex-shrink:0}
   .canvas-layout{min-height:0;grid-template-rows:minmax(0,1fr)}
   .graph-viewport,.inspector{min-height:0;max-height:none}
@@ -181,3 +181,5 @@
 }
 
 .source-open-workspace{display:flex;align-items:center;gap:5px;width:max-content;margin-top:6px;padding:4px 7px;border:1px solid #385b58;border-radius:6px;color:#d5f6ee}.source-open-workspace:hover{background:#244a44;text-decoration:none}.source-open-workspace .icon{width:13px;height:13px}
+
+.run-revision{display:inline-flex;align-items:center;gap:4px;margin-inline-start:8px;white-space:nowrap}.run-revision svg{width:12px;height:12px}

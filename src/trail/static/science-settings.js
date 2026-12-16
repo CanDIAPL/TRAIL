@@ -71,6 +71,19 @@ const file = (path, extension) => {
   return {path: value, hdu: hdu(extension)};
 };
 
+function validateCutoutImages(task, cutout) {
+  if (!cutout || !Array.isArray(cutout.images) || !cutout.images.length) throw new Error(task.id + " needs a sky target and science image.");
+  const pixels = finite(cutout.pixels, "Image pixels", 64, 1024); if (!Number.isInteger(pixels)) throw new Error("Image pixels must be an integer.");
+  if (cutout.images.length > 16) throw new Error("Choose at most 16 image sources.");
+  const ids = new Set();
+  for (const image of cutout.images) {
+    identifier(image.id, "Image name"); if (ids.has(image.id)) throw new Error("Image names must be unique."); ids.add(image.id);
+    if (image.type === "fits") file(image.path, image.hdu);
+    else if (image.type === "hips") {let url; try {url = new URL(image.url);} catch {throw new Error("Use a complete HTTPS HiPS URL.");} if (url.protocol !== "https:" || url.username || url.password) throw new Error("Use a public HTTPS HiPS URL without credentials.");}
+    else throw new Error("Choose FITS or HiPS in this editor.");
+  }
+}
+
 export function validateScienceSettings(task, value, connected) {
   validateJsonData(value);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(task.id + " needs its settings.");
@@ -80,15 +93,7 @@ export function validateScienceSettings(task, value, connected) {
     finite(target.ra, "Right ascension", 0, 359.99999999999994); finite(target.dec, "Declination", -90, 90);
     finite(target.width_arcsec, "Width", .1, 3600); finite(target.height_arcsec, "Height", .1, 3600);
     identifier(target.id || "", "Target name");
-    const pixels = finite(cutout.pixels, "Image pixels", 64, 1024); if (!Number.isInteger(pixels)) throw new Error("Image pixels must be an integer.");
-    if (cutout.images.length > 16) throw new Error("Choose at most 16 image sources.");
-    const ids = new Set();
-    for (const image of cutout.images) {
-      identifier(image.id, "Image name"); if (ids.has(image.id)) throw new Error("Image names must be unique."); ids.add(image.id);
-      if (image.type === "fits") file(image.path, image.hdu);
-      else if (image.type === "hips") {let url; try {url = new URL(image.url);} catch {throw new Error("Use a complete HTTPS HiPS URL.");} if (url.protocol !== "https:" || url.username || url.password) throw new Error("Use a public HTTPS HiPS URL without credentials.");}
-      else throw new Error("Choose FITS or HiPS in this editor.");
-    }
+    validateCutoutImages(task, cutout);
   } else if (task.adapter === CONNECTED_ORCHARD_ADAPTER) {
     const boundTable = connected?.has("targetTable") ?? Boolean(value.targetColumns);
     const boundImage = connected?.has("imageFile") ?? !Boolean(value.cutout?.images?.length);
@@ -113,7 +118,7 @@ export function validateScienceSettings(task, value, connected) {
       const plane = value.imageSelection?.plane;
       if (plane !== undefined && (!Number.isSafeInteger(plane) || plane < 0 || plane > 99999)) throw new Error("Choose a valid cube plane.");
     } else {
-      validateScienceSettings({...task, adapter: CUTOUT_ADAPTER}, value);
+      validateCutoutImages(task, value.cutout);
     }
   } else if (task.adapter === PREPARATION_ADAPTER) {
     const calibration = value.calibration;
@@ -138,6 +143,8 @@ export function validateScienceSettings(task, value, connected) {
 }
 
 /** Typed, visible settings for this installed integration; execution validates again. */
+let planeHintSerial = 0;
+
 export function createScienceSettings({document: doc, task, value, imageIds = ["image_1"], onSave, connected = new Set(), tableColumns = []}) {
   const el = (tag, className = "", text = "") => element(tag, className, text, doc);
   const root = el("section", "science-settings");
@@ -187,7 +194,13 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
         hips = field(grid, "HiPS URL", configured.url || (configured.hips_id?.includes("://") ? configured.hips_id : ""), {placeholder: "https://…"});
       }
       extension = field(grid, "FITS HDU", boundImage ? current.imageSelection?.hdu ?? 0 : configured.hdu ?? 0);
-      plane = field(grid, "Cube plane (optional, zero-based)", boundImage ? current.imageSelection?.plane : configured.plane, {type: "number", step: "1"});
+      plane = field(grid, boundImage ? "Plane in connected FITS (optional, 0-based)" : "Cube plane (optional, zero-based)", boundImage ? current.imageSelection?.plane : configured.plane, {type: "number", step: "1"});
+      if (boundImage) {
+        const hint = el("small", "muted", "For a selected range, the first retained plane is 0.");
+        hint.id = `${task.id}-connected-fits-plane-hint-${++planeHintSerial}`;
+        plane.setAttribute("aria-describedby", hint.id);
+        plane.parentElement.append(hint);
+      }
       if (sourceKind) {
         const update = () => {const isFits = sourceKind.value === "fits"; for (const control of [path, extension, plane]) control.parentElement.hidden = !isFits; hips.parentElement.hidden = isFits;};
         sourceKind.addEventListener("change", update); update();

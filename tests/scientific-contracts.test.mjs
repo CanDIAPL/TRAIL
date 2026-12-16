@@ -263,13 +263,13 @@ test('nullable scalar and vector table columns offer units while text vectors do
   }finally{runtime.restore();}
 });
 
-test('a bound source offers only requested metadata unit declarations, with blank values and explicit confirmation',async()=>{
+for(const verified of [true,false]) test('a bound source requires explicit units and compatible server readback ('+verified+')',async()=>{
   const calls=[],bindings=[],nextId='source-'+'c'.repeat(24),pipeline=graph();pipeline.tasks[0].outputs[0].fileSchema=fits();
   const state={ownerEpoch:1,revision:1,graph:pipeline,configuration:{parameters:{data:{sourceId}},inputs:{}},samples:{},baseTypes:[]};
   const runtime=fixtureRuntime('<html><body></body></html>',async(url,options)=>{
     calls.push({url,options});if(url.endsWith('/session/identity'))return response({csrf_token:'csrf-test'});
     if(url.endsWith('/units'))return response({source:{id:nextId,label:'Image'}});
-    if(url.endsWith('/inspect'))return response({source:{id:url.includes(nextId)?nextId:sourceId,label:'Image'},inspection:{format:'fits',hdus:[],unitDeclarationOptions:url.includes(nextId)?[]:[{path:['hdus',0,'header','CRVAL1'],label:'SCI.CRVAL1',expectedUnits:'deg'}]},compatibility:{status:'unverified',issues:[]}});
+    if(url.endsWith('/inspect'))return response({source:{id:url.includes(nextId)?nextId:sourceId,label:'Image'},inspection:{format:'fits',hdus:[],unitDeclarationOptions:url.includes(nextId)?[]:[{path:['hdus',0,'header','CRVAL1'],label:'SCI.CRVAL1',expectedUnits:'deg'}]},compatibility:{status:verified&&url.includes(nextId)?'compatible':'unverified',issues:[]}});
     return response({path:'/arc',children:[]});
   });
   try{
@@ -277,7 +277,7 @@ test('a bound source offers only requested metadata unit declarations, with blan
     const unit=labelled(runtime.doc,'SCI.CRVAL1 · needs deg declared units');assert(unit);assert.equal(unit.value,'');
     assert.deepEqual(JSON.parse(calls.find(call=>call.url.endsWith('/inspect')).options.body).expectedPort,pipeline.tasks[0].outputs[0]);assert.equal(calls.filter(call=>call.url.endsWith('/units')).length,0);
     unit.value='deg';unit.dispatch('input');const acknowledge=runtime.doc.querySelectorAll('label').find(node=>node.textContent==='I have checked these units').querySelector('input');acknowledge.checked=true;acknowledge.dispatch('change');runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Confirm units').click();for(let i=0;i<4;i++)await runtime.settle();
-    assert.deepEqual(JSON.parse(calls.find(call=>call.url.endsWith('/units')).options.body).units,[{path:['hdus',0,'header','CRVAL1'],units:'deg'}]);runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Use for runs').click();assert.equal(bindings[0][1].sourceId,nextId);
+    assert.deepEqual(JSON.parse(calls.find(call=>call.url.endsWith('/units')).options.body).units,[{path:['hdus',0,'header','CRVAL1'],units:'deg'}]);const use=runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Use for runs'); assert.equal(bindings.length,0); assert.equal(state.configuration.parameters.data.sourceId,sourceId); assert.equal(state.revision,1); if(verified){assert.match(runtime.doc.querySelector('.inline-status').textContent,/Select Use for runs to bind the new private snapshot/); use.click();assert.equal(bindings[0][1].sourceId,nextId);}else{assert(use.hidden||use.disabled);use.click();assert.equal(bindings.length,0);assert.equal(state.configuration.parameters.data.sourceId,sourceId);assert(!calls.some(call=>call.url.endsWith('/jobs')));}
   }finally{runtime.restore();}
 });
 
@@ -300,4 +300,48 @@ test('sample unit issues identify the selected FITS HDU and stay outside run con
     controller.open(pipeline.tasks[0],'sample');for(let i=0;i<4;i++)await runtime.settle();
     assert.match(runtime.doc.querySelector('.source-issues').textContent,/HDU 4 units:/);
   }finally{runtime.restore();}
+});
+
+test('owned sky snapshot displays exact selected degrees after picker reopen without binding',async()=>{
+  const pipeline=graph(), state={ownerEpoch:1,revision:1,graph:pipeline,configuration:{parameters:{data:{sourceId}},inputs:{}},samples:{},baseTypes:[]};
+  const bindings=[]; let selection={kind:'sky-region',ra:0,dec:-90,fov:.02,providerURL:'https://fixture.invalid/private'};
+  const runtime=fixtureRuntime('<html><body></body></html>',async(url)=>{
+    if(url.endsWith('/inspect'))return response({source:{id:sourceId,label:'Image',sourceSelection:selection},inspection:{format:'fits'},compatibility:{status:'compatible'}});
+    return response({csrf_token:"fixture"});
+  });
+  try{
+    const controller=createSourceManager({document:runtime.doc,basePath:'/workspace',getState:()=>state,onBind:(...args)=>bindings.push(args),onPreview(){}});
+    const reopen=async()=>{controller.open(state.graph.tasks[0]);for(let i=0;i<4;i++)await runtime.settle();return runtime.doc.querySelector('.source-result').textContent;};
+    const exact=await reopen();
+    assert.match(exact,/Sky region: RA 0°, Dec -90° · field of view 0.02°/);
+    assert.doesNotMatch(exact,/fixture.invalid/);
+    for(const next of [undefined,{kind:'sky-region',ra:'0',dec:-90,fov:.02},{kind:'sky-region',ra:360,dec:0,fov:.02}]){
+      selection=next; assert.doesNotMatch(await reopen(),/Sky region:/);
+    }
+    selection={kind:'fits-plane-range-v1',start:0,stop:7,step:2};
+    assert.match(await reopen(),/Spectral planes \[0, 7\).*stride 2/);
+    assert.deepEqual(bindings,[]); assert.equal(state.revision,1); assert.equal(state.configuration.parameters.data.sourceId,sourceId);
+  }finally{runtime.restore();}
+});
+
+test('opening a saved source announces readback then displays stale failure above the stable action',async()=>{
+  const pipeline=graph(), state={ownerEpoch:1,revision:1,graph:pipeline,configuration:{parameters:{data:{sourceId}},inputs:{}},samples:{},baseTypes:[]};
+  let release; const pending=new Promise(resolve=>release=resolve); const bindings=[];
+  const runtime=fixtureRuntime('<html><body></body></html>',async(url)=>{
+    if(url.endsWith('/inspect'))return pending;
+    return response({csrf_token:'fixture'});
+  });
+  try {
+    const controller=createSourceManager({document:runtime.doc,basePath:'/workspace',getState:()=>state,onBind:(...args)=>bindings.push(args),onPreview(){}});
+    controller.open(state.graph.tasks[0]);for(let i=0;i<4;i++)await runtime.settle();
+    const dialog=runtime.doc.querySelector('.source-dialog'), note=dialog.querySelector('[data-saved-source-status]');
+    const use=dialog.querySelectorAll('button').find(node=>node.textContent==='Use for runs');
+    assert.equal(note.textContent,'Checking saved source.');
+    assert(use.disabled);
+    release({ok:false,status:409,json:async()=>({message:'The selected source changed. Select it again before running.'})});
+    for(let i=0;i<4;i++)await runtime.settle();
+    assert.match(note.textContent,/source changed/);
+    assert(dialog.children.indexOf(note)<dialog.children.indexOf(use.parentElement));
+    assert(use.disabled); assert.equal(bindings.length,0); assert.equal(state.revision,1);
+  } finally {runtime.restore();}
 });

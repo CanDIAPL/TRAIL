@@ -64,6 +64,8 @@ def dispatch_conversion(parameters: dict, envelope: dict | None, binding: dict) 
                  "conversion": binding["conversion"], "updatedAt": time.time()}
         if error:
             state["error"] = error
+        else:
+            state.pop("error", None)
         private_json(state_path, state)
 
     mark("running")
@@ -122,6 +124,8 @@ def dispatch(adapter_id: str, parameters: dict, inputs: dict, *, _numeric_passth
         value = {**prior, "adapter": adapter_id, "status": status, "updatedAt": time.time()}
         if error:
             value["error"] = error
+        else:
+            value.pop("error", None)
         private_json(state_path, value)
     mark("running")
     try:
