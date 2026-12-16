@@ -31,7 +31,7 @@ class ExactHeadlessEvidenceTests(unittest.TestCase):
             with self.subTest(repository=pair[0]):
                 src = _source(blob, line, command)
                 revision = _revision(pair)
-                expected_cache = {ASTROPHOT: "audited-astrophot-fits-v2",
+                expected_cache = {ASTROPHOT: "audited-astrophot-fits-and-label-v3",
                                   THREEDACS: "audited-3dacs-header-and-name-evidence-v2",
                                   KIDNAS: "audited-cli-and-name-evidence-v2"}
                 self.assertEqual(recipe_cache_revision(revision), expected_cache[pair])
@@ -61,3 +61,24 @@ class ExactHeadlessEvidenceTests(unittest.TestCase):
                     self.assertNotIn("headless", identity)
                 self.assertIsNone(recipe_cache_revision(_revision((pair[0], "0"*40))))
                 self.assertIsNone(recipe_cache_revision(_revision(pair, "subdir")))
+
+class AstroPhotCompactLabelTests(unittest.TestCase):
+    def test_missing_short_label_requires_the_pinned_source_and_does_not_invent_long_name(self):
+        from trail.autofill_fits_profiles import ASTROPHOT, verified_fits_metadata
+        from trail.autofill_sources import SourceRevision
+
+        revision = SourceRevision(*ASTROPHOT)
+        readme = {"path": "README.md", "gitBlob": "2437831dbc4a0a5e06bde6053a55b2f2dcb9f4f3",
+                  "content": "# AstroPhot-tool\n\nJoint fitting of the same objects in several image cutouts, built on\n[AstroPhot](https://github.com/Autostronomy/AstroPhot)."}
+        identity, evidence = {"name": "AstroPhot"}, []
+        fields = verified_fits_metadata({"files": [readme]}, revision, identity, evidence)
+        self.assertIn("shortName", fields)
+        self.assertEqual(identity["shortName"], "AstroPhot")
+        self.assertNotIn("fullName", identity)
+        self.assertEqual([e["path"] for e in evidence if e.get("field") == "shortName"], ["README.md"])
+        identity = {"shortName": "Documented selection"}
+        self.assertNotIn("shortName", verified_fits_metadata({"files": [readme]}, revision, identity, []))
+        readme["gitBlob"] = "0" * 40
+        identity = {}
+        self.assertNotIn("shortName", verified_fits_metadata({"files": [readme]}, revision, identity, []))
+        self.assertNotIn("shortName", identity)

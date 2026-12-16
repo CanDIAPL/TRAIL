@@ -39,7 +39,7 @@ def recipe_cache_revision(revision):
     if not recipe_files(revision):
         return None
     if (revision.repository, revision.commit) == ASTROPHOT:
-        return "audited-astrophot-fits-v2"
+        return "audited-astrophot-fits-and-label-v3"
     if (revision.repository, revision.commit) == THREEDACS:
         return "audited-3dacs-header-and-name-evidence-v2"
     return "audited-cli-and-name-evidence-v2"
@@ -242,6 +242,7 @@ _KID_OVERVIEW = "a41ea116fa474dc8a9803cc294918414fd478735"
 
 _AUDITED_METADATA = {
     ASTROPHOT: (
+        ("shortName", "AstroPhot", (("README.md", _ASTRO_README, 3, 4, "[astrophot]"),)),
         ("headless", True, (("README.md", _ASTRO_README, 88, 100, "python container_entrypoint.py --config"),)),
         ("summary", "Jointly fit the same astronomical sources across multiple image cutouts.",
          (("README.md", _ASTRO_README, 3, 4, "joint fitting of the same objects"),)),
@@ -279,7 +280,7 @@ def verified_fits_metadata(source, revision, identity, evidence):
     for field, value, anchors in _AUDITED_METADATA.get((revision.repository, revision.commit), ()):
         # These two labels have exact immutable source evidence. Do not let
         # nonempty model output hide the authors' own title or acronym.
-        audited_name = field in {"shortName", "fullName"}
+        audited_name = field in {"shortName", "fullName"} and (revision.repository, revision.commit) != ASTROPHOT
         if identity.get(field) and not audited_name:
             continue
         proof = []
