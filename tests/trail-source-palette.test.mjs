@@ -264,3 +264,31 @@ test("a failed or invalid catalog reinspection clears stale preview without rebi
   } finally {runtime.restore();}
 });
 
+
+test("source search accepts unordered terms across label, scope and format without refetching", async () => {
+  const doc=fixtureDocument('<html><body><section id="mount"></section></body></html>');
+  const data=[
+    {catalogKey:"a",label:"Northern nebula mosaic",kind:"image-layer",scope:"Current saved workspace",formatHint:"FITs"},
+    {catalogKey:"b",label:"Northern nebula catalogue",kind:"catalog-table",scope:"SILKEN catalogues",formatHint:"JSON"},
+    {catalogKey:"c",label:"Southern nebula cube",kind:"image-layer",scope:"Current saved workspace",formatHint:"FITS"},
+  ];
+  const mount=doc.getElementById("mount");let loads=0;
+  createSourcePalette({document:doc,root:mount,load:async()=>{loads++;return {items:data};},onAdd(){}});
+  const details=mount.querySelector("details");
+  details.open=true;details.dispatch("toggle");await Promise.resolve();
+  const field=mount.querySelector("input");
+  const query=text=>{field.value=text;field.dispatch("input");return mount.querySelectorAll(".palette-source").map(button=>button.textContent)};
+  assert.deepEqual(query("  FITS   north  workspace  "),["Northern nebula mosaic"]);
+  assert.deepEqual(query("north workspace fits"),["Northern nebula mosaic"]);
+  assert.deepEqual(query("north fits json"),[]);
+  assert.deepEqual(query("north"),["Northern nebula catalogue","Northern nebula mosaic"]);
+  const scope=mount.querySelectorAll(".source-filter-controls select")[0];
+  assert.equal(scope.getAttribute("aria-label"),"Source scope");
+  assert.equal(scope.children[0].textContent,"All scopes");
+  const classes=mount.querySelectorAll(".source-kind");
+  classes[1].click();
+  assert.deepEqual(query("workspace fits"),[]);
+  classes[2].click();
+  assert.deepEqual(query("workspace fits"),["Northern nebula mosaic","Southern nebula cube"]);
+  assert.equal(loads,1);
+});

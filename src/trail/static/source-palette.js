@@ -61,11 +61,11 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
     return [value, control];
   });
   const filters = el("div", "source-filter-controls");
-  const provider = el("select"); provider.setAttribute("aria-label", "Data provider");
+  const scopeFilter = el("select"); scopeFilter.setAttribute("aria-label", "Source scope");
   const order = el("select"); order.setAttribute("aria-label", "Sort data sources");
   const option = (value, label) => {const entry = el("option", "", label); entry.value = value; return entry;};
   order.append(option("az", "A–Z"), option("za", "Z–A")); order.value = "az";
-  filters.append(provider, order);
+  filters.append(scopeFilter, order);
   details.insertBefore(categories, status); details.insertBefore(filters, status);
   const scopeOf = item => item.scope || "Other sources";
   const hiddenGroups = new Set();
@@ -74,12 +74,12 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
 
   function render() {
     list.replaceChildren();
-    const term = find.value.trim().toLowerCase();
+    const terms = find.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
     for (const [value, control] of categoryControls) control.setAttribute("aria-pressed", String(kind === value));
     const scopes = [...new Set([...items.values()].filter(item => !kind || sourceKind(item) === kind).map(scopeOf))].sort((a, b) => a.localeCompare(b));
-    const prior = provider.value;
-    provider.replaceChildren(option("", "All providers"), ...scopes.map(scope => option(scope, scope)));
-    provider.value = scopes.includes(prior) ? prior : ""; provider.hidden = scopes.length < 2;
+    const prior = scopeFilter.value;
+    scopeFilter.replaceChildren(option("", "All scopes"), ...scopes.map(scope => option(scope, scope)));
+    scopeFilter.value = scopes.includes(prior) ? prior : ""; scopeFilter.hidden = scopes.length < 2;
     const inventory = [...items.values()];
     const names = new Map();
     for (const item of inventory) {
@@ -88,14 +88,17 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
     }
     for (const group of ["Catalog tables", "Images & cubes"]) {
       if (kind && kind !== group) continue;
-      const matches = inventory.filter(item => sourceKind(item) === group && (!provider.value || scopeOf(item) === provider.value)
-        && `${item.label} ${scopeOf(item)} ${item.formatHint || ""}`.toLowerCase().includes(term))
+      const matches = inventory.filter(item => {
+        if (sourceKind(item) !== group || (scopeFilter.value && scopeOf(item) !== scopeFilter.value)) return false;
+        const searchable = `${item.label} ${scopeOf(item)} ${item.formatHint || ""}`.toLowerCase();
+        return terms.every(term => searchable.includes(term));
+      })
         .sort((a, b) => (order.value === "za" ? -1 : 1) * String(a.label || "").localeCompare(String(b.label || ""), undefined, {numeric: true})
           || scopeOf(a).localeCompare(scopeOf(b)) || a.catalogKey.localeCompare(b.catalogKey));
       if (!matches.length) continue;
       const section = el("details", "source-palette-group");
-      section.open = !!term || !hiddenGroups.has(group);
-      section.addEventListener("toggle", () => {if (!term && list.contains(section)) section.open ? hiddenGroups.delete(group) : hiddenGroups.add(group);});
+      section.open = !!terms.length || !hiddenGroups.has(group);
+      section.addEventListener("toggle", () => {if (!terms.length && list.contains(section)) section.open ? hiddenGroups.delete(group) : hiddenGroups.add(group);});
       const captionHeading = el("summary", "source-group-heading", group);
       captionHeading.append(el("span", "muted", String(matches.length))); section.append(captionHeading);
       for (const item of matches) {
@@ -116,7 +119,7 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
       }
       list.append(section);
     }
-    if (!list.children.length && loaded) status.textContent = term || kind || provider.value ? "No matching data sources." : "No saved SILKEN tables or layers.";
+    if (!list.children.length && loaded) status.textContent = terms.length || kind || scopeFilter.value ? "No matching data sources." : "No saved SILKEN tables or layers.";
     else if (loaded) status.textContent = "";
   }
 
@@ -164,11 +167,11 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
   session.addEventListener("change", () => reload(session.value));
   const rerender = () => {list.scrollTop = 0; render();};
   find.addEventListener("input", rerender);
-  provider.addEventListener("change", rerender);
+  scopeFilter.addEventListener("change", rerender);
   order.addEventListener("change", rerender);
   refresh.addEventListener("click", () => reload());
   return {add, reset() {
     request++; items.clear(); current = ""; loaded = false; details.open = false; session.replaceChildren(); session.hidden = true;
-    session.disabled = false; refresh.disabled = false; status.textContent = ""; find.value = ""; kind = ""; provider.value = ""; order.value = "az"; hiddenGroups.clear(); render();
+    session.disabled = false; refresh.disabled = false; status.textContent = ""; find.value = ""; kind = ""; scopeFilter.value = ""; order.value = "az"; hiddenGroups.clear(); render();
   }};
 }
