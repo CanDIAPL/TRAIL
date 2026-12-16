@@ -135,8 +135,11 @@ export function createSourceManager({document: doc = document, basePath, getStat
       details.append(rows, confirmLabel, apply); result.append(details);
     }
   }
+  function clearUnboundInspection() {
+    selected = null; result.replaceChildren(); observedLabel.hidden = true; use.disabled = true;
+  }
   async function create(body, upload) {
-    if (inspecting) return; const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; use.disabled = true; status.textContent = "Inspecting data…";
+    if (inspecting) return; const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; clearUnboundInspection(); status.textContent = "Inspecting data…";
     try {
       const created = await api(upload ? "/api/trail/sources/upload" : "/api/trail/sources", {method: "POST", body, upload});
       if (!sourceId(created.source?.id)) throw new Error("The source service returned an invalid data binding.");
@@ -153,8 +156,9 @@ export function createSourceManager({document: doc = document, basePath, getStat
     const submit = (label, fields, read, target = container) => {
       const action = btn(label, "search");
       const run = () => {
+        if (inspecting) return;
         try {create({...binding, selection: read()});}
-        catch (error) {status.textContent = error.message;}
+        catch (error) {clearUnboundInspection(); status.textContent = error.message;}
       };
       for (const field of fields) {
         target.append(field.field);

@@ -212,3 +212,40 @@ test("identity failure cannot submit or replay data requests or use a stale acco
     assert.equal(calls.filter(call => call.options.method === "POST").length, 1);
   } finally {runtime.restore();}
 });
+
+
+test("a failed or invalid catalog reinspection clears stale preview without rebinding saved data", async () => {
+  const sourceId = "source-1234567890ab1234567890ab";
+  let selectionRequests = 0, binds = 0;
+  const runtime = fixtureRuntime(html, async url => {
+    if (url.includes("/session/identity")) return response({csrf_token: "fixture"});
+    if (url.endsWith("/sources")) {
+      selectionRequests++;
+      if (selectionRequests === 2) return {ok:false,status:503,json:async()=>({message:"The connected workspace could not read this source."})};
+      return response({source:{id:sourceId}});
+    }
+    if (url.endsWith("/inspect")) return response({source:{id:sourceId,label:"Observed sample"},inspection:{format:"table"},suggestedPort:port("value","object")});
+    throw new Error("Unexpected request " + url);
+  });
+  try {
+    const manager = createSourceManager({document:runtime.doc,basePath:"/workspace",getState:()=>({ownerEpoch:0}),onBind:()=>{binds++;}});
+    manager.openCatalogueItem({id:"gaia",outputs:[port("value","file")]},catalogue.items[0],"saved-id");
+    const dialog = runtime.doc.querySelector(".source-dialog");
+    const cols=dialog.querySelector(".source-picker-content label input");
+    const inspect=dialog.querySelector(".source-picker-content button");
+    const use=dialog.querySelector(".form-actions button");
+    assert.ok(cols && inspect && use);
+    cols.value="ra, dec";
+    inspect.click(); await new Promise(resolve=>setImmediate(resolve));
+    assert.match(dialog.textContent,/Observed sample/); assert.equal(use.disabled,false);
+    inspect.click(); await new Promise(resolve=>setImmediate(resolve));
+    assert.match(dialog.textContent,/workspace could not read/); assert.doesNotMatch(dialog.textContent,/Observed sample/); assert.equal(use.disabled,true);
+    inspect.click(); await new Promise(resolve=>setImmediate(resolve));
+    assert.match(dialog.textContent,/Observed sample/); assert.equal(use.disabled,false);
+    cols.value="";
+    inspect.click(); await new Promise(resolve=>setImmediate(resolve));
+    assert.doesNotMatch(dialog.textContent,/Observed sample/); assert.equal(use.disabled,true);
+    assert.equal(selectionRequests,3); assert.equal(binds,0);
+  } finally {runtime.restore();}
+});
+
