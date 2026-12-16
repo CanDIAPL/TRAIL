@@ -66,26 +66,27 @@ export function createOperationsEditor({document:doc, edge, labels, onSave, onRe
   const list=el("div","operations-stages"), err=el("p","connection-error");err.setAttribute("role","alert");err.hidden=true;
   let stages=(edge.conversion?.kind==="operations"?edge.conversion.stages:[]).map(group=>group.map(op=>({...op, pathText:printOperationPath(op.path)})));
   const showError=e=>{err.textContent=e.message;err.hidden=false;};
-  const reorder=(group,from,to)=>{[group[from],group[to]]=[group[to],group[from]];render();};
-  function render(){
+  const rowFocus=(stage,operation=0)=>"Stage "+(stage+1)+", operation "+(operation+1)+" type";
+  const reorder=(from,to)=>{[stages[from],stages[to]]=[stages[to],stages[from]];render(rowFocus(to));};
+  function render(focusLabel){
     list.replaceChildren();
     if (!stages.length) list.append(el("p","conversion-mode-help","Add a stage. Stages run in order; operations in one stage run together on separate fields."));
     stages.forEach((stage,i)=>{
       const card=el("section","operations-stage"), bar=el("div","operations-bar"), n=el("strong","", "Stage "+(i+1));
-      bar.append(n,small("chevron-up","Move stage "+(i+1)+" up",()=>reorder(stages,i,i-1),i===0),
-        small("chevron-down","Move stage "+(i+1)+" down",()=>reorder(stages,i,i+1),i===stages.length-1),
-        small("trash","Remove stage "+(i+1),()=>{stages.splice(i,1);render();}));
+      bar.append(n,small("chevron-up","Move stage "+(i+1)+" up",()=>reorder(i,i-1),i===0),
+        small("chevron-down","Move stage "+(i+1)+" down",()=>reorder(i,i+1),i===stages.length-1),
+        small("trash","Remove stage "+(i+1),()=>{stages.splice(i,1);render(stages.length?rowFocus(Math.min(i,stages.length-1)):"add-stage");}));
       card.append(bar);
       stage.forEach((item,j)=>{
         const row=el("div","operations-row"), id="Stage "+(i+1)+", operation "+(j+1);
         const kind=choose(kinds,item.op,id+" type");
-        kind.addEventListener("change",()=>{const keep=item.pathText; Object.keys(item).forEach(k=>delete item[k]);Object.assign(item,{op:kind.value,pathText:keep,...(kind.value==="cast"?{to:"number"}:kind.value==="scale"||kind.value==="offset"?{valueText:kind.value==="scale"?"1":"0"}:{})});render();});
+        kind.addEventListener("change",()=>{const keep=item.pathText; Object.keys(item).forEach(k=>delete item[k]);Object.assign(item,{op:kind.value,pathText:keep,...(kind.value==="cast"?{to:"number"}:kind.value==="scale"||kind.value==="offset"?{valueText:kind.value==="scale"?"1":"0"}:{})});render(id+" type");});
         const path=el("input");path.placeholder="Whole value";path.setAttribute("aria-label",id+" field path");path.value=item.pathText||"";path.addEventListener("input",()=>{item.pathText=path.value;});
-        const remove=small("trash","Remove "+id.toLowerCase(),()=>{stage.splice(j,1);if(!stage.length)stages.splice(i,1);render();});
+        const remove=small("trash","Remove "+id.toLowerCase(),()=>{stage.splice(j,1);if(!stage.length)stages.splice(i,1);render(stage.length?rowFocus(i,Math.min(j,stage.length-1)):stages.length?rowFocus(Math.min(i,stages.length-1)):"add-stage");});
         row.append(kind);
         if(item.op==="cast"){
           const t=choose(types,item.dtype||item.to||"number",id+" target type");
-          t.addEventListener("change",()=>{delete item.dtype;delete item.rounding;item.to=t.value;if(t.value.startsWith("float")){item.dtype=t.value;item.to="number";}render();});row.append(t);
+          t.addEventListener("change",()=>{delete item.dtype;delete item.rounding;item.to=t.value;if(t.value.startsWith("float")){item.dtype=t.value;item.to="number";}render(id+" target type");});row.append(t);
           if(item.to==="integer"){const label=el("label","operations-rounding"), c=el("input");c.type="checkbox";c.checked=item.rounding==="truncate";c.setAttribute("aria-label",id+" truncate decimals");c.addEventListener("change",()=>{if(c.checked)item.rounding="truncate";else delete item.rounding;});label.append(c,"Truncate decimals");row.append(label);}
         } else if (item.op==="scale"||item.op==="offset") {
           const v=el("input");v.type="number";v.step="any";v.value=item.valueText??String(item.value??(item.op==="scale"?1:0));v.setAttribute("aria-label",id+" amount");v.addEventListener("input",()=>{item.valueText=v.value;});row.append(v);
@@ -95,10 +96,12 @@ export function createOperationsEditor({document:doc, edge, labels, onSave, onRe
         } else row.append(path,remove);
         card.append(row);
       });
-      const parallel=btn("Parallel operation","plus","ghost");parallel.addEventListener("click",()=>{stage.push(blank());render();});card.append(parallel);list.append(card);
+      const parallel=btn("Parallel operation","plus","ghost");parallel.addEventListener("click",()=>{stage.push(blank());render(rowFocus(i,stage.length-1));});card.append(parallel);list.append(card);
     });
+    if(focusLabel==="add-stage") addStage.focus();
+    else if(focusLabel)[...list.querySelectorAll("[aria-label]")].find(control=>control.getAttribute("aria-label")===focusLabel)?.focus();
   }
-  const addStage=btn("Add stage","plus","ghost");addStage.addEventListener("click",()=>{stages.push([blank()]);render();});
+  const addStage=btn("Add stage","plus","ghost");addStage.addEventListener("click",()=>{stages.push([blank()]);render(rowFocus(stages.length-1));});
   const action=el("div","conversion-prompt-actions"), save=btn("Apply","check","primary");
   save.addEventListener("click",()=>{
     try{

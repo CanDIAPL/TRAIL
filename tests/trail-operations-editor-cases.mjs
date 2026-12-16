@@ -69,3 +69,33 @@ test("growing and resizing an edge operation panel keeps it on screen and cleans
   assert.deepEqual(panel.style,{width:"396px",maxHeight:"336px",left:"12px",top:"12px"});
   dispose();assert.equal(disconnected,true);assert.equal(listen,null);
 });
+
+test("keyboard focus remains in the graph operation editor after row rebuild and insertion",()=>{
+  const doc=fixtureDocument("<html><body></body></html>");
+  const {panel}=createOperationsEditor({document:doc,edge:{},labels:{source:"Source",target:"Target"},onSave(){},onRemove(){},onClose(){}});
+  doc.body.append(panel);
+  lookup(panel,"Add stage").click();
+  let kind=field(panel,"Stage 1, operation 1 type");
+  assert.equal(doc.activeElement,kind);
+  kind.value="trim";kind.dispatch("change");
+  const next=field(panel,"Stage 1, operation 1 type");
+  assert.notEqual(kind,next);
+  assert.equal(doc.activeElement,next);
+  next.value="cast";next.dispatch("change");
+  const numeric=field(panel,"Stage 1, operation 1 target type");
+  numeric.value="integer";numeric.dispatch("change");
+  assert.notEqual(numeric,field(panel,"Stage 1, operation 1 target type"));
+  assert.equal(doc.activeElement,field(panel,"Stage 1, operation 1 target type"));
+  lookup(panel,"Parallel operation").click();
+  assert.equal(doc.activeElement,field(panel,"Stage 1, operation 2 type"));
+  lookup(panel,"Add stage").click();
+  assert.equal(doc.activeElement,field(panel,"Stage 2, operation 1 type"));
+  field(panel,"Move stage 2 up").click();
+  assert.equal(doc.activeElement,field(panel,"Stage 1, operation 1 type"));
+  field(panel,"Remove stage 1").click();
+  assert.equal(doc.activeElement,field(panel,"Stage 1, operation 1 type"));
+  field(panel,"Remove stage 1, operation 2").click();
+  assert.equal(doc.activeElement,field(panel,"Stage 1, operation 1 type"));
+  field(panel,"Remove stage 1").click();
+  assert.equal(doc.activeElement,lookup(panel,"Add stage"));
+});
