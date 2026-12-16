@@ -434,8 +434,9 @@ class AutofillService:
         if added:
             observation["auditedMetadataFields"] = added
             missing = [field for field in missing if field not in added]
-            warnings.append("Missing identity or description fields were filled from the source audit for this exact revision. Review the citations.")
-        refine_full_name(identity, evidence, source["files"])
+            warnings.append("Publication metadata was reconciled with the source audit for this exact revision. Review the citations.")
+        if "fullName" not in added:
+            refine_full_name(identity, evidence, source["files"])
         for field in ("fullName", "shortName"):
             if field not in identity:
                 missing.append(field)

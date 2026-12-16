@@ -41,8 +41,8 @@ def recipe_cache_revision(revision):
     if (revision.repository, revision.commit) == ASTROPHOT:
         return "audited-astrophot-fits-v2"
     if (revision.repository, revision.commit) == THREEDACS:
-        return "audited-3dacs-header-evidence-v1"
-    return "audited-cli-evidence-v1"
+        return "audited-3dacs-header-and-name-evidence-v2"
+    return "audited-cli-and-name-evidence-v2"
 
 
 def _port(name, kind, description, **extra):
@@ -277,7 +277,10 @@ def verified_fits_metadata(source, revision, identity, evidence):
     inspected = {row["path"]: row for row in source["files"]}
     added = []
     for field, value, anchors in _AUDITED_METADATA.get((revision.repository, revision.commit), ()):
-        if identity.get(field):
+        # These two labels have exact immutable source evidence. Do not let
+        # nonempty model output hide the authors' own title or acronym.
+        audited_name = field in {"shortName", "fullName"}
+        if identity.get(field) and not audited_name:
             continue
         proof = []
         for path, blob, start, end, phrase in anchors:
@@ -291,6 +294,8 @@ def verified_fits_metadata(source, revision, identity, evidence):
                           **({"source": doc["sourceUrl"]} if doc.get("sourceUrl") else {})})
         else:
             identity[field] = value
+            if audited_name:
+                evidence[:] = [row for row in evidence if row.get("field") != field]
             evidence.extend(proof)
             added.append(field)
     return added

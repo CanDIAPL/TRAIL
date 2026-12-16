@@ -282,3 +282,79 @@ def test_verified_fits_metadata_retries_known_failures_without_replaying_or_rein
 
     asyncio.run(exercise("json"))
     asyncio.run(exercise("citation"))
+
+
+def test_exact_audited_title_and_short_name_replace_model_values_and_citations():
+    from trail.autofill_fits_profiles import KIDNAS, verified_fits_metadata
+    from trail.autofill_sources import SourceRevision
+
+    revision = SourceRevision(*KIDNAS)
+    docs = {"files": [
+        {"path": "README.md", "gitBlob": "b88083a9569fffd0a7a858acddf41d03719569c1",
+         "content": "# 3KIDNAS\nThe full pipeline for the WALLABY Kinematics analysis"},
+        {"path": "docs/source/overview.rst", "gitBlob": "a41ea116fa474dc8a9803cc294918414fd478735",
+         "content": "Overview\n\nThe 3D-KInematic Data aNalysis Algorithm for Surveys (3KIDNAS), is a pipeline."},
+    ]}
+    model = {"shortName": "KID", "fullName": "3KIDNAS", "summary": "Keep sourced model summary"}
+    citations = [{"field": "shortName", "path": "old.md"}, {"field": "fullName", "path": "old.md"},
+                 {"field": "summary", "path": "summary.md"}]
+    assert verified_fits_metadata(docs, revision, model, citations) == ["shortName", "fullName"]
+    assert model == {"shortName": "3KIDNAS", "fullName": "3D-KInematic Data aNalysis Algorithm for Surveys",
+                     "summary": "Keep sourced model summary"}
+    assert [(e["field"], e["path"]) for e in citations] == [
+        ("summary", "summary.md"), ("shortName", "README.md"), ("fullName", "docs/source/overview.rst")]
+
+    docs["files"][1]["gitBlob"] = "c" * 40
+    model = {"shortName": "3KIDNAS", "fullName": "Unverified Title", "summary": "Keep summary"}
+    citations = [{"field": "fullName", "path": "model.md"}]
+    assert verified_fits_metadata(docs, revision, model, citations) == ["shortName"]
+    assert model["fullName"] == "Unverified Title"
+    assert citations[0]["path"] == "model.md"
+
+
+class ExactAuditedNameOrchestrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_exact_title_and_citation_win_while_unverified_blob_uses_fallback(self):
+        import tempfile
+        from trail.autofill import AutofillService
+        from trail.autofill_fits_profiles import THREEDACS, recipe_files
+        from test_autofill import ProviderFixture, SourceFixture
+        from test_autofill_publication import catalogue
+
+        class Docs(SourceFixture):
+            verified = True
+
+            def read(self, revision, authorization=None, *, publication=False):
+                data = super().read(revision, authorization)
+                data["files"] = [
+                    {"path": path, "content": "audited line\n" * 350, "gitBlob": "b" * 40}
+                    for path in recipe_files(revision) if path != "README.md"
+                ] + [
+                    {"path": "README.md", "content": "3D Asymmetries in Data Cubes\naka 3DACS\n"
+                     if self.verified else "Use 3DACS.\n",
+                     "gitBlob": "dcb49963792c0b671cca9a90a676bc0d2beb0557" if self.verified else "b" * 40},
+                    {"path": "docs/about.md", "content": "3D Archival Calibration Survey (3DACS)"},
+                ]
+                return data
+
+        class Offline(ProviderFixture):
+            def status(self):
+                return {"available": False}
+
+        source = Docs()
+        with tempfile.TemporaryDirectory() as tmp:
+            service = AutofillService(Path(tmp), Offline(), source_reader=source)
+            try:
+                repo, commit = THREEDACS
+                req = {"schemaVersion": 1, "mode": "publication", "repository": repo,
+                       "commit": commit, "catalogue": catalogue()}
+                proven = await service.analyze("verified-owner", req, repo)
+                self.assertEqual(proven["suggestion"]["fullName"], "3D Asymmetries in Data Cubes")
+                self.assertEqual([e["path"] for e in proven["evidence"] if e.get("field") == "fullName"],
+                                 ["README.md"])
+                source.verified = False
+                fallback = await service.analyze("fallback-owner", req, repo)
+                self.assertEqual(fallback["suggestion"]["fullName"], "3D Archival Calibration Survey")
+                self.assertEqual([e["path"] for e in fallback["evidence"] if e.get("field") == "fullName"],
+                                 ["docs/about.md"])
+            finally:
+                await service.close()
