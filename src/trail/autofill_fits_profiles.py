@@ -39,7 +39,7 @@ def recipe_cache_revision(revision):
     if not recipe_files(revision):
         return None
     if (revision.repository, revision.commit) == ASTROPHOT:
-        return "audited-astrophot-fits-and-label-v3"
+        return "audited-astrophot-fits-label-and-metrics-v4"
     if (revision.repository, revision.commit) == THREEDACS:
         return "audited-3dacs-header-name-and-mask-evidence-v3"
     return "audited-cli-and-name-evidence-v2"
@@ -184,6 +184,25 @@ _ASTRO_OUTPUT_PROOF = (
 )
 
 
+def _astro_result_metrics(outputs, evidence, files):
+    source = files.get(ASTRO_UTILS, {})
+    if source.get("gitBlob") != "20de55c0b06a5f8b67acfd1221b90bfe74bed633":
+        return
+    lines = source.get("content", "").splitlines()
+    fields = next(port for port in outputs if port["name"] == "results")["nestedSchema"]["properties"]
+    for key, doc_line, code_line, description, expression in (
+        ("chi2_ndf", 316, 330, "Chi squared per degree of freedom over all images.",
+         'float(fitter.chi2_ndf())'),
+        ("iterations", 317, 331, "Number of optimizer iterations.",
+         'len(fitter.loss_history) - 1'),
+    ):
+        if len(lines) < code_line or description.lower() not in lines[doc_line - 1].lower() or expression not in lines[code_line - 1]:
+            continue
+        fields[key]["description"] = description
+        evidence.extend((_cite("output", "results", ASTRO_UTILS, doc_line, doc_line),
+                         _cite("output", "results", ASTRO_UTILS, code_line, code_line)))
+
+
 def _astro_diagnostic_schemas(outputs, evidence, files):
     for path, blob, first, last, phrase in _ASTRO_OUTPUT_PROOF:
         doc = files.get(path, {})
@@ -227,7 +246,9 @@ def verified_fits_recipe(source, revision):
     if not all(item["lineEnd"] <= len(inspected[item["path"]]) for item in evidence):
         return None
     if (revision.repository, revision.commit) == ASTROPHOT:
-        _astro_diagnostic_schemas(outputs, evidence, {row["path"]: row for row in source["files"]})
+        files = {row["path"]: row for row in source["files"]}
+        _astro_diagnostic_schemas(outputs, evidence, files)
+        _astro_result_metrics(outputs, evidence, files)
     return name, {"inputs": inputs, "outputs": outputs, "invocation": {"mode": "unknown"},
                   "evidence": evidence,
                   "warnings": ["Scientific fields come from a source-checked contract for this exact revision. Review any remaining unknown storage types, units, and execution bindings."]}, {"kind": kind}

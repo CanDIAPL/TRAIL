@@ -31,7 +31,7 @@ class ExactHeadlessEvidenceTests(unittest.TestCase):
             with self.subTest(repository=pair[0]):
                 src = _source(blob, line, command)
                 revision = _revision(pair)
-                expected_cache = {ASTROPHOT: "audited-astrophot-fits-and-label-v3",
+                expected_cache = {ASTROPHOT: "audited-astrophot-fits-label-and-metrics-v4",
                                   THREEDACS: "audited-3dacs-header-name-and-mask-evidence-v3",
                                   KIDNAS: "audited-cli-and-name-evidence-v2"}
                 self.assertEqual(recipe_cache_revision(revision), expected_cache[pair])
@@ -100,3 +100,41 @@ class ThreeDacsMaskFileTests(unittest.TestCase):
         self.assertIn((ACS_PARAMS, 84, 95), citations)
         self.assertIn((ACS_MASK, 57, 68), citations)
         self.assertIn((ACS_MASK, 120, 129), citations)
+
+class AstroPhotResultMetricTests(unittest.TestCase):
+    def test_nested_metric_documentation_is_optional_and_requires_exact_source(self):
+        from trail.autofill_fits_profiles import (
+            ASTROPHOT, ASTRO_UTILS, recipe_files, verified_fits_recipe,
+        )
+        from trail.autofill_sources import SourceRevision
+        from trail.autofill import validate_suggestion
+        from trail.autofill_interface import publication_interface
+
+        revision = SourceRevision(*ASTROPHOT)
+        files = [{"path": path, "content": "line\n" * 500} for path in recipe_files(revision)]
+        lines = [""] * 331
+        lines[315] = "- chi2_ndf: chi squared per degree of freedom over all images."
+        lines[316] = "- iterations: number of optimizer iterations."
+        lines[329] = '"chi2_ndf": float(fitter.chi2_ndf()),'
+        lines[330] = '"iterations": len(fitter.loss_history) - 1,'
+        optional = {"path": ASTRO_UTILS, "gitBlob": "20de55c0b06a5f8b67acfd1221b90bfe74bed633"}
+        for blob, broken, expected in (
+            (None, False, set()),
+            ("bad-hash", False, set()),
+            (optional["gitBlob"], True, {"chi2_ndf"}),
+            (optional["gitBlob"], False, {"chi2_ndf", "iterations"}),
+        ):
+            with self.subTest(blob=blob, broken=broken):
+                source = {"files": list(files)}
+                if blob:
+                    content = list(lines)
+                    if broken:
+                        content[330] = '"iterations": 0,'
+                    source["files"].append({**optional, "gitBlob": blob, "content": "\n".join(content)})
+                _, raw, selection = verified_fits_recipe(source, revision)
+                profile = publication_interface(validate_suggestion(raw, source), selection)
+                fields = next(port for port in profile["outputs"] if port["name"] == "results")["nestedSchema"]["properties"]
+                self.assertEqual({k for k in ("chi2_ndf", "iterations") if "description" in fields[k]}, expected)
+                self.assertEqual((fields["chi2_ndf"]["units"], fields["iterations"]["units"]), ("1", "1"))
+                proof = [row["lineStart"] for row in profile["evidence"] if row["path"] == ASTRO_UTILS]
+                self.assertEqual(proof, [line for key, pair in [("chi2_ndf", (316, 330)), ("iterations", (317, 331))] if key in expected for line in pair])
