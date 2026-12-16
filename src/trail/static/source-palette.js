@@ -40,7 +40,7 @@ export function regionSelection(raText, decText, fovText) {
   return {kind: "sky-region", ra, dec, fov};
 }
 
-export function createSourcePalette({document: doc, root, load, onAdd}) {
+export function createSourcePalette({document: doc, root, load, onAdd, workspacePath = "", canLeave = () => false}) {
   const el = (tag, cls, text) => element(tag, cls, text, doc);
   const details = el("details", "source-palette");
   const heading = el("summary", "source-palette-heading");
@@ -136,7 +136,20 @@ export function createSourcePalette({document: doc, root, load, onAdd}) {
       session.value = current; session.hidden = session.children.length < 2;
       loaded = true; render();
     } catch (err) {
-      if (started === request && err?.name !== "AbortError") status.textContent = err?.message || "Data sources unavailable.";
+      if (started === request && err?.name !== "AbortError") {
+        status.textContent = err?.message || "Data sources unavailable.";
+        if (err?.code === "silken-sign-in-required" && workspacePath === "/workspace" && canLeave()) {
+          const link = el("a", "source-open-workspace");
+          link.setAttribute("href", workspacePath);
+          link.append(icon("eye", doc), el("span", "", "Open SILKEN"));
+          link.addEventListener("click", event => {
+            if (canLeave()) return;
+            event.preventDefault();
+            status.textContent = "Save your draft, then open SILKEN and sign in before retrying.";
+          });
+          status.replaceChildren(el("span", "", "Sign in to load saved SILKEN sources. Come back here and refresh."), link);
+        }
+      }
     } finally {
       if (started === request) {session.disabled = false; refresh.disabled = false;}
     }

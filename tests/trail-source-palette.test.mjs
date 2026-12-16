@@ -170,8 +170,23 @@ test("data source refresh shows actionable identity errors and only retries when
       identity = reply;
       if (!idx) {details.open = true; details.dispatch("toggle");} else refresh.click();
       await runtime.settle(); await runtime.settle();
-      assert.match(status.textContent, new RegExp(expected));
-      assert.match(status.textContent, /retry loading data sources/);
+      const link = status.querySelector(".source-open-workspace");
+      if (idx === 3) {
+        assert.match(status.textContent, /Sign in to load saved SILKEN sources/);
+        assert.equal(link.getAttribute("href"), "/workspace");
+        assert.equal(link.getAttribute("target"), null);
+        assert.equal(link.textContent, "Open SILKEN");
+        const pipelineName = runtime.doc.querySelector("#pipeline-id");
+        pipelineName.value = "unsaved_source_example";
+        pipelineName.dispatch("change");
+        const event = link.dispatch("click");
+        assert.equal(event.defaultPrevented, true);
+        assert.match(status.textContent, /Save your draft/);
+      } else {
+        assert.match(status.textContent, new RegExp(expected));
+        assert.match(status.textContent, /retry loading data sources/);
+        assert.equal(link, null);
+      }
       assert.doesNotMatch(status.textContent, /Unexpected end|untrusted|internal upstream/i);
       assert.equal(refresh.disabled, false);
       assert.equal(calls.filter(call => call.url.endsWith("/session/identity")).length, idx + 1);

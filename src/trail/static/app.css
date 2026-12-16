@@ -178,3 +178,5 @@
   .tool-list{min-height:80px;overflow:auto;scrollbar-width:none}
   .graph-viewport{scrollbar-width:none}
 }
+
+.source-open-workspace{display:flex;align-items:center;gap:5px;width:max-content;margin-top:6px;padding:4px 7px;border:1px solid #385b58;border-radius:6px;color:#d5f6ee}.source-open-workspace:hover{background:#244a44;text-decoration:none}.source-open-workspace .icon{width:13px;height:13px}

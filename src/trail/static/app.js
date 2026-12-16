@@ -74,6 +74,8 @@ export function createTrailApp(doc = document, browser = window) {
     }, onPreview: preview => {state.samplePreview = preview; canvas.preview(preview); renderInspector();},
   });
   const sourcePalette = createSourcePalette({document: doc, root: $("source-palette"), load: sources.catalogue,
+    workspacePath: outputPath === "/workspace" ? outputPath : "",
+    canLeave: () => state.graph.id === "my_pipeline" && !state.graph.tasks.length && !history.length && !future.length,
     onAdd: (item, workspaceId, position) => addSource(item, workspaceId, position)});
   function documentValue() {return {...graphRequest(state.graph), layout: {nodes: clone(state.positions), outputPaths: clone(state.outputPaths)}, configuration: clone(state.configuration), samples: clone(state.samples)};}
   function openDocument(value) {const imported = importDraft(value); drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths, configuration: imported.configuration || {parameters: {}, inputs: {}}, samples: imported.samples || {}}); switchView("canvas");}

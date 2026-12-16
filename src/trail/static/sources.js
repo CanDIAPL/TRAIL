@@ -72,7 +72,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
     }
     assertCurrent(started);
     if (response.status === 401 || response.status === 403) {
-      throw new Error("Open SILKEN and sign in, then retry loading data sources.");
+      throw Object.assign(new Error("Open SILKEN and sign in, then retry loading data sources."), {code: "silken-sign-in-required"});
     }
     if (!response.ok) throw new Error(unavailable);
     let data;
