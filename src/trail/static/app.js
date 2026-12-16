@@ -484,8 +484,9 @@ export function createTrailApp(doc = document, browser = window) {
     } else root.append(field("Field path", path));
     root.append(el("p", "path-help", 'Text selects an object key; numbers select array items, starting at 0. Example: ["items", 0, "flux"]. [] selects the whole output. The selected path must exist; Allow null accepts a present null value.'));
     const hint = el("p", "path-schema-hint");
+    const description = el("p", "muted path-field-description"); description.hidden = true;
     const declare = el("input"); declare.type = "checkbox"; declare.checked = !!reference.projection || !selected.known; declare.setAttribute("aria-label", "Declare projected type");
-    const check = el("label", "check-label"); check.append(declare, el("span", "", "Declare type for an unknown path")); root.append(hint, check);
+    const check = el("label", "check-label"); check.append(declare, el("span", "", "Declare type for an unknown path")); root.append(hint, description, check);
     const declaration = el("div", "path-declaration"), controls = {};
     const current = reference.projection || selected.port || {};
     let declarationType = Object.fromEntries(["type", "semanticType", "mediaType", "nestedSchema"].filter(key => current[key] !== undefined).map(key => [key, clone(current[key])]));
@@ -513,9 +514,14 @@ export function createTrailApp(doc = document, browser = window) {
           indexParent.textContent = outputLabel({...reference, path: isIndex ? parentPath : tokens});
         }
         if (pathChanged && !reference.projection) declare.checked = !result.known;
+        const note = result.known && typeof result.schema?.description === "string" ? result.schema.description.trim() : "";
+        description.textContent = note; description.hidden = !note;
         hint.textContent = result.known && result.port ? "Schema type: " + displayType(result.port) + (result.port.nullable ? " · nullable" : "") : result.errors[0]?.code === "projection_required" ? "This path needs an explicit type declaration." : result.errors[0]?.message || "This path needs an explicit type declaration.";
       }
-      catch {hint.textContent = "Use a JSON array of exact keys and indexes.";}
+      catch {
+        hint.textContent = "Use a JSON array of exact keys and indexes.";
+        description.textContent = ""; description.hidden = true;
+      }
       declaration.hidden = !declare.checked;
       const incomplete = declare.checked ? arrayItemsError({...declarationType, nestedSchema: schema.value || undefined}) : "";
       if (apply) apply.disabled = !!incomplete;

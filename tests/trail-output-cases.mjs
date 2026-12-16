@@ -519,3 +519,26 @@ test('canvas background drag and focused keyboard pan without capturing touch or
     assert.equal(viewport.scrollLeft, 94);
   } finally {runtime.restore();}
 });
+
+test('known output descriptions appear as plain text and clear on field change', async () => {
+  const runtime=await boot();
+  try {
+    addTools(runtime);
+    const saved=await exportDraft(runtime);
+    const description='Chi squared per degree of freedom across all images. <b>Plain text.</b>';
+    saved.pipeline.tasks[0].outputs[0].nestedSchema.properties.chi2_ndf.description=description;
+    await importFile(runtime,saved);openRoot(runtime);
+    labelled(runtime,'Inspect AstroPhot.fit.chi2_ndf').click();
+    const note=runtime.doc.querySelector('.path-field-description');
+    assert.equal(note.hidden,false);
+    assert.equal(note.textContent,description);
+    assert.equal(note.querySelector('b'),null);
+    const tokens=labelled(runtime,'Output path tokens');
+    tokens.value='["target"]'; tokens.dispatch('input');
+    assert.equal(note.hidden,true);
+    assert.equal(note.textContent,'');
+    tokens.value='[invalid]';tokens.dispatch('input');
+    assert.equal(note.hidden,true);
+    assert.equal(runtime.calls.some(call=>call.url.endsWith('/jobs')&&call.method==='POST'),false);
+  } finally {runtime.restore();}
+});
