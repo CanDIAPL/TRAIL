@@ -165,3 +165,16 @@
 }
 
 .source-palette *{min-width:0}.source-palette-items{overflow-x:hidden;overscroll-behavior:contain}.source-kind-filters{display:flex;gap:3px;margin:5px 0}.source-kind-filters .source-kind{flex:1;font-size:.68rem;padding:3px;min-height:26px;gap:3px;justify-content:center}.source-kind-filters .source-kind>.icon{width:12px;height:12px;flex:none}.source-kind-filters [aria-pressed=true]{background:#244a44;border-color:#77b6a4;color:#e1fff3}.source-filter-controls{display:flex;gap:4px}.source-filter-controls select{width:auto;max-width:100%;flex:1}.source-filter-controls select[aria-label="Sort data sources"]{flex:0 0 53px}.source-palette-group>summary{cursor:pointer;font-size:.73rem;color:#c1e4db;padding:3px 0}.source-group-heading>.muted{margin-left:5px;font-size:.64rem}.source-palette-group>.palette-source{margin-bottom:3px}.palette-source .source-provider{display:block;font-size:.65rem;color:#a6c9c4;line-height:1.35}
+
+/* Desktop workbench: let the canvas fill the space remaining below real header
+   and toolbar sizes, without letting a busy palette enlarge the page. */
+@media (min-width:921px) and (min-height:720px){
+  .app:has(.canvas-view:not([hidden])){height:100dvh}
+  .canvas-toolbar{flex-shrink:0}
+  .canvas-layout{min-height:0;grid-template-rows:minmax(0,1fr)}
+  .graph-viewport,.inspector{min-height:0;max-height:none}
+  .tool-palette{min-height:0;overflow:auto;scrollbar-width:none}
+  .source-palette-items{max-height:min(205px,24dvh)}
+  .tool-list{min-height:80px;overflow:auto;scrollbar-width:none}
+  .graph-viewport{scrollbar-width:none}
+}
