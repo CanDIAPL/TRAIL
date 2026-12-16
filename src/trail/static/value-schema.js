@@ -5,6 +5,10 @@ const object = value => value !== null && typeof value === "object" && !Array.is
 const jsonTypes = ["object", "array", "string", "integer", "number", "boolean", "null"];
 const annotations = ["title", "description", "$comment", "default", "examples", "$schema", "$id"];
 const supported = new Set(["type", "nullable", "items", "prefixItems", "properties", "required", "additionalProperties", "x-trail", "units", "semanticType", "mediaType", "fileSchema", "const", "enum", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minItems", "maxItems", "minLength", "maxLength", ...annotations]);
+const structural = new Set(["prefixItems", "properties", "required", "additionalProperties"]);
+/** Same primitive/array subset as the server's _CAST_SCHEMA_KEYS. */
+export const conversionSchemaSupported = schema => object(schema)
+  && Object.keys(schema).every(key => supported.has(key) && !structural.has(key));
 const trailFields = ["type", "nullable", "units", "semanticType", "mediaType", "dtype", "fileSchema"];
 const opaque = ["$ref", "$dynamicRef", "anyOf", "oneOf", "allOf", "not", "if", "then", "else"];
 const schemaMaps = ["properties", "patternProperties", "dependentSchemas", "$defs", "definitions"];

@@ -434,3 +434,16 @@ test('an existing unconverted edge opens its converter directly by pointer and k
     assert.ok(runtime.doc.querySelector('.conversion-prompt [data-conversion-action="remove"]'));
   } finally {runtime.restore();}
 });
+
+test('bounded nested Orchard names accept sequenced primitive operations like the server', () => {
+  const source = scalar('string', undefined, {nestedSchema: {type:'string', minLength:1}});
+  const target = scalar('string', undefined, {nestedSchema: {type:'string', minLength:1, description:'Required cutout label'}});
+  const conversion = {kind:'operations', version:1, execution:'per-slice', stages:[[{op:'trim'}],[{op:'cast',to:'string'}]]};
+  assert.equal(check(source,target,{conversion}).compatible,true);
+  assert.equal(check({...source, nestedSchema:{type:'string', minLength:1, pattern:'^a'}},target,{conversion}).compatible,false);
+  const limited = {name:'value', type:'object', required:true, cardinality:'one',
+    nestedSchema:{type:'object', properties:{name:{type:'string', minLength:1}, note:{type:'string', maxLength:8}}, required:['name','note']}};
+  const separate = {kind:'operations', version:1, stages:[[{op:'trim',path:['name']},{op:'trim',path:['note']}]]};
+  assert.equal(check(limited,limited,{conversion:separate}).compatible,true);
+  assert.equal(check(limited,limited,{conversion:{...separate,stages:[[{op:'trim',path:['name']},{op:'trim',path:['name']}]]}}).compatible,false);
+});

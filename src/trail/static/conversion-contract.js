@@ -1,6 +1,6 @@
 import {ASTRO_CALIBRATION, checkAstroCalibration} from "./astro-calibration-edge.js";
 /* Conversion offers follow developer-declared types; defaults and examples do not change contracts. */
-import {portSchema, sameJson, schemaType, validPortSchema} from "./value-schema.js";
+import {conversionSchemaSupported, portSchema, sameJson, schemaType, validPortSchema} from "./value-schema.js";
 import {shapeLabel} from "./type-shape.js";
 
 const validHdu = value => Number.isInteger(value) && value >= 0 && value <= 2147483647 ||
@@ -11,7 +11,9 @@ const object = value => value !== null && typeof value === "object" && !Array.is
 const copy = value => JSON.parse(JSON.stringify(value));
 const numeric = type => ["integer", "number"].includes(type);
 const primitive = type => ["string", "integer", "number", "boolean"].includes(type);
-const allowed = new Set(["type", "nullable", "items", "x-trail", "units", "semanticType", "mediaType", "title", "description", "$comment", "default", "examples", "$schema", "$id"]);
+// Preserve the established strict visibility of the legacy one-click casts.
+const legacyCastKeys = new Set(["type", "nullable", "items", "x-trail", "units", "semanticType", "mediaType", "title", "description", "$comment", "default", "examples", "$schema", "$id"]);
+const legacyCastSchema = schema => object(schema) && Object.keys(schema).every(key => legacyCastKeys.has(key));
 const issue = (code, message) => ({code, message});
 const fileFormats = new Map([["application/fits", "fits"], ["image/fits", "fits"], ["application/x-hdf5", "hdf5"], ["application/hdf5", "hdf5"]]);
 const fileFormat = port => port?.type === "file" ? fileFormats.get(port.mediaType) || null : null;
@@ -87,7 +89,7 @@ function operationSchema(schema, op) {
   if (kind === "array" && object(schema.items) && !own(schema, "prefixItems")) {
     return {...schema, items: operationSchema(schema.items, op)};
   }
-  if (!primitive(kind) || schema["x-trail"]?.type && schema["x-trail"].type !== kind || Object.keys(schema).some(key => !allowed.has(key))) {
+  if (!primitive(kind) || schema["x-trail"]?.type && schema["x-trail"].type !== kind || !conversionSchemaSupported(schema)) {
     throw new Error("Operations require declared primitive values or homogeneous arrays of them.");
   }
   if (op.op === "trim") {
@@ -96,12 +98,12 @@ function operationSchema(schema, op) {
   }
   if (["scale", "offset"].includes(op.op)) {
     if (!numeric(kind)) throw new Error("Scale and offset require numeric values.");
-    return kind === "integer" && !Number.isInteger(op.value) ? castSchema(schema, {type: "number"}).schema : schema;
+    return kind === "integer" && !Number.isInteger(op.value) ? castSchema(schema, {type: "number"}, 0, conversionSchemaSupported).schema : schema;
   }
   if (kind === "number" && op.to === "integer" && op.rounding !== "truncate") {
     throw new Error("Converting a Number to Integer requires explicit truncation.");
   }
-  return castSchema(schema, {type: op.to, ...(op.dtype ? {"x-trail": {dtype: op.dtype}} : {})}).schema;
+  return castSchema(schema, {type: op.to, ...(op.dtype ? {"x-trail": {dtype: op.dtype}} : {})}, 0, conversionSchemaSupported).schema;
 }
 
 function operationCompatibility(output, input, operations, strictCheck) {
@@ -206,9 +208,9 @@ function fileFormatOffer(output, input, strictCheck, unavailable) {
   };
 }
 
-function castSchema(source, target, depth = 0) {
+function castSchema(source, target, depth = 0, supports = legacyCastSchema) {
   if (depth > 320 || !object(source) || !object(target)) return null;
-  if ([...Object.keys(source), ...Object.keys(target)].some(key => !allowed.has(key))) return null;
+  if (!supports(source) || !supports(target)) return null;
   const from = schemaType(source), to = schemaType(target);
   const sourceAnnotation = object(source["x-trail"]) ? source["x-trail"] : {};
   const targetAnnotation = object(target["x-trail"]) ? target["x-trail"] : {};
@@ -216,7 +218,7 @@ function castSchema(source, target, depth = 0) {
   if (sourceAnnotation.type && sourceAnnotation.type !== from.type || targetAnnotation.type && targetAnnotation.type !== to.type) return null;
   if (from.type === "array" || to.type === "array") {
     if (from.type !== "array" || to.type !== "array") return null;
-    const item = castSchema(source.items, target.items, depth + 1);
+    const item = castSchema(source.items, target.items, depth + 1, supports);
     if (!item) return null;
     const schema = {...copy(source), items: item.schema};
     if (targetAnnotation.type === "array") schema["x-trail"] = {...schema["x-trail"], type: "array"};
