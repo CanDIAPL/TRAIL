@@ -11,7 +11,7 @@ import {ASTRO_CALIBRATION} from "./astro-calibration-edge.js";
 import {createSourceManager} from "./sources.js";
 import {createSourcePalette, sourceKind} from "./source-palette.js";
 import {createPipelineLibrary} from "./pipeline-library.js";
-import {createOperationsEditor} from "./operations-editor.js";
+import {createOperationsEditor, keepOperationsInViewport} from "./operations-editor.js";
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -159,6 +159,7 @@ export function createTrailApp(doc = document, browser = window) {
   function closeConversionPrompt(restoreFocus = true) {
     if (!conversionPrompt) return;
     const previous = conversionPrompt; conversionPrompt = null;
+    previous.dispose?.();
     previous.element.remove();
     if (restoreFocus) previous.converter ? canvas.focusConnection(previous.key) : canvas.focusInput(previous.to);
   }
@@ -274,13 +275,9 @@ export function createTrailApp(doc = document, browser = window) {
       },
     });
     const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180};
-    const width = Math.max(0, Math.min(440, browser.innerWidth - 24));
-    panel.style.width = width + "px";
-    panel.style.maxHeight = Math.max(80, browser.innerHeight - 24) + "px";
-    panel.style.left = Math.max(12, Math.min(browser.innerWidth - width - 12, anchor.clientX + 12)) + "px";
-    conversionPrompt = {element: panel, key, to: edge.to, converter: true};
     doc.body.append(panel);
-    panel.style.top = Math.max(12, Math.min(browser.innerHeight - panel.getBoundingClientRect().height - 12, anchor.clientY + 12)) + "px";
+    const dispose = keepOperationsInViewport(panel, browser, anchor);
+    conversionPrompt = {element: panel, key, to: edge.to, converter: true, dispose};
     focus();
   }
   function openCalibrationPrompt(key, edge, point, available) {

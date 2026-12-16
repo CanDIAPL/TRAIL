@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createOperationsEditor, parseOperationPath, printOperationPath, operationPlan} from "../src/trail/static/operations-editor.js";
+import {createOperationsEditor, keepOperationsInViewport, parseOperationPath, printOperationPath, operationPlan} from "../src/trail/static/operations-editor.js";
 import {fixtureDocument} from "./trail-dom-fixture.mjs";
 const lookup=(node,text)=>node.querySelectorAll("button").find(b=>b.textContent===text);
 const field=(node,label)=>node.querySelectorAll("[aria-label]").find(e=>e.getAttribute("aria-label")===label);
@@ -53,4 +53,19 @@ test("FITS reference keeps the selected HDU explicit and refuses a second operat
   lookup(panel,"Apply").click();
   assert.equal(applied,undefined);
   assert.match(panel.querySelector('[role="alert"]').textContent,/by itself/);
+});
+
+test("growing and resizing an edge operation panel keeps it on screen and cleans up listeners",()=>{
+  let height=257, notify, listen, disconnected=false;
+  const panel={style:{},getBoundingClientRect(){return {height:Math.min(height,parseFloat(this.style.maxHeight))}}};
+  const browser={innerWidth:1346,innerHeight:919,ResizeObserver:class {
+    constructor(cb){notify=cb} observe(target){assert.equal(target,panel)} disconnect(){disconnected=true}
+  },addEventListener(type,cb){assert.equal(type,"resize");listen=cb},removeEventListener(type,cb){assert.equal(type,"resize");assert.equal(cb,listen);listen=null}};
+  const dispose=keepOperationsInViewport(panel,browser,{clientX:540,clientY:538});
+  assert.equal(panel.style.top,"550px");
+  height=472;notify();
+  assert.equal(panel.style.top,"435px");
+  browser.innerWidth=420;browser.innerHeight=360;listen();
+  assert.deepEqual(panel.style,{width:"396px",maxHeight:"336px",left:"12px",top:"12px"});
+  dispose();assert.equal(disconnected,true);assert.equal(listen,null);
 });

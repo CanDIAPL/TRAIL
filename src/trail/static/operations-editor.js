@@ -26,6 +26,22 @@ export function operationPlan(stages, execution) {
   if (stages.length > 128 || stages.reduce((n,s)=>n+s.length,0)>256) throw Error("Use at most 128 stages and 256 operations.");
   return {kind:"operations",version:1,execution,stages:clone(stages)};
 }
+export function keepOperationsInViewport(panel, browser, anchor){
+  const place = () => {
+    const {innerWidth, innerHeight} = browser, margin = 12;
+    const width = Math.max(0, Math.min(440, innerWidth - 2 * margin));
+    panel.style.width = width + "px";
+    panel.style.maxHeight = Math.max(0, innerHeight - 2 * margin) + "px";
+    panel.style.left = Math.max(margin, Math.min(innerWidth - width - margin, anchor.clientX + margin)) + "px";
+    const height = panel.getBoundingClientRect().height;
+    panel.style.top = Math.max(margin, Math.min(innerHeight - height - margin, anchor.clientY + margin)) + "px";
+  };
+  place();
+  const observer = typeof browser.ResizeObserver === "function" ? new browser.ResizeObserver(place) : null;
+  observer?.observe(panel);
+  browser.addEventListener("resize", place);
+  return () => {observer?.disconnect();browser.removeEventListener("resize", place);};
+}
 export function createOperationsEditor({document:doc, edge, labels, onSave, onRemove, onClose}) {
   const el=(tag,cls,text)=>element(tag,cls,text,doc);
   const btn=(text,symbol,cls)=>button(text,symbol,cls,doc);
