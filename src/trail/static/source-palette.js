@@ -65,8 +65,13 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
   const order = el("select"); order.setAttribute("aria-label", "Sort data sources");
   const option = (value, label) => {const entry = el("option", "", label); entry.value = value; return entry;};
   order.append(option("az", "A–Z"), option("za", "Z–A")); order.value = "az";
-  filters.append(scopeFilter, order);
+  const grouping = el("select"); grouping.setAttribute("aria-label", "Group data sources");
+  grouping.append(option("kind", "By kind"), option("scope", "By scope")); grouping.value = "kind";
+  const groupControl = el("label", "source-group-control");
+  groupControl.append(icon("layout", doc), grouping);
+  filters.append(groupControl, order);
   details.insertBefore(categories, status); details.insertBefore(filters, status);
+  details.insertBefore(scopeFilter, status);
   const scopeOf = item => item.scope || "Other sources";
   const hiddenGroups = new Set();
   let kind = "";
@@ -86,24 +91,29 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
       const name = String(item.label || "").toLowerCase();
       names.set(name, (names.get(name) || 0) + 1);
     }
-    for (const group of ["Catalog tables", "Images & cubes"]) {
-      if (kind && kind !== group) continue;
-      const matches = inventory.filter(item => {
-        if (sourceKind(item) !== group || (scopeFilter.value && scopeOf(item) !== scopeFilter.value)) return false;
-        const searchable = `${item.label} ${scopeOf(item)} ${item.formatHint || ""}`.toLowerCase();
-        return terms.every(term => searchable.includes(term));
-      })
-        .sort((a, b) => (order.value === "za" ? -1 : 1) * String(a.label || "").localeCompare(String(b.label || ""), undefined, {numeric: true})
-          || scopeOf(a).localeCompare(scopeOf(b)) || a.catalogKey.localeCompare(b.catalogKey));
-      if (!matches.length) continue;
-      const section = el("details", "source-palette-group");
-      section.open = !!terms.length || !hiddenGroups.has(group);
-      section.addEventListener("toggle", () => {if (!terms.length && list.contains(section)) section.open ? hiddenGroups.delete(group) : hiddenGroups.add(group);});
+    const groupByScope = grouping.value === "scope", buckets = new Map();
+    for (const item of inventory) {
+      const itemKind = sourceKind(item), scope = scopeOf(item);
+      if ((kind && kind !== itemKind) || (scopeFilter.value && scope !== scopeFilter.value)) continue;
+      const searchable = `${item.label} ${scope} ${item.formatHint || ""}`.toLowerCase();
+      if (!terms.every(term => searchable.includes(term))) continue;
+      const group = groupByScope ? scope : itemKind;
+      if (!buckets.has(group)) buckets.set(group, []);
+      buckets.get(group).push(item);
+    }
+    for (const group of groupByScope ? scopes : ["Catalog tables", "Images & cubes"]) {
+      const matches = buckets.get(group);
+      if (!matches?.length) continue;
+      matches.sort((a, b) => (order.value === "za" ? -1 : 1) * String(a.label || "").localeCompare(String(b.label || ""), undefined, {numeric: true})
+        || scopeOf(a).localeCompare(scopeOf(b)) || a.catalogKey.localeCompare(b.catalogKey));
+      const collapseKey = JSON.stringify([grouping.value, group]), section = el("details", "source-palette-group");
+      section.open = !!terms.length || !hiddenGroups.has(collapseKey);
+      section.addEventListener("toggle", () => {if (!terms.length && list.contains(section)) section.open ? hiddenGroups.delete(collapseKey) : hiddenGroups.add(collapseKey);});
       const captionHeading = el("summary", "source-group-heading", group);
       captionHeading.append(el("span", "muted", String(matches.length))); section.append(captionHeading);
       for (const item of matches) {
         const caption = item.label || "Unnamed data", scope = scopeOf(item);
-        const row = button(caption, group === "Catalog tables" ? "database" : "eye", "palette-source", doc);
+        const row = button(caption, sourceKind(item) === "Catalog tables" ? "database" : "eye", "palette-source", doc);
         const duplicate = names.get(String(item.label || "").toLowerCase()) > 1;
         if (duplicate) row.querySelector("span").append(el("small", "source-provider", scope));
         row.title = `${caption} · ${scope}`;
@@ -169,9 +179,10 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
   find.addEventListener("input", rerender);
   scopeFilter.addEventListener("change", rerender);
   order.addEventListener("change", rerender);
+  grouping.addEventListener("change", rerender);
   refresh.addEventListener("click", () => reload());
   return {add, reset() {
     request++; items.clear(); current = ""; loaded = false; details.open = false; session.replaceChildren(); session.hidden = true;
-    session.disabled = false; refresh.disabled = false; status.textContent = ""; find.value = ""; kind = ""; scopeFilter.value = ""; order.value = "az"; hiddenGroups.clear(); render();
+    session.disabled = false; refresh.disabled = false; status.textContent = ""; find.value = ""; kind = ""; scopeFilter.value = ""; order.value = "az"; grouping.value = "kind"; hiddenGroups.clear(); render();
   }};
 }

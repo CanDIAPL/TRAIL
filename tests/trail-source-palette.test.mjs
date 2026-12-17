@@ -125,7 +125,7 @@ test("the data library separates identical Gaia labels by provider and retains e
   assert.match(gaiaA.textContent + gaiaB.textContent, /registered SILKEN catalogues/);
   mount.querySelectorAll(".source-kind")[1].click();
   assert.equal(mount.querySelectorAll(".palette-source").length, 3);
-  const provider = mount.querySelectorAll(".source-filter-controls select")[0];
+  const provider = mount.querySelectorAll("select").find(node => node.getAttribute("aria-label") === "Source scope");
   provider.value = "registered SILKEN catalogues"; provider.dispatch("change");
   cards = mount.querySelectorAll(".palette-source");
   assert.equal(cards.length, 1);
@@ -134,7 +134,7 @@ test("the data library separates identical Gaia labels by provider and retains e
   assert.deepEqual(drag, [SOURCE_MIME, "registered:gaia"]);
   cards[0].click(); assert.deepEqual(added, ["registered:gaia"]);
   provider.value = ""; provider.dispatch("change");
-  const sort = mount.querySelectorAll(".source-filter-controls select")[1];
+  const sort = mount.querySelectorAll("select").find(node => node.getAttribute("aria-label") === "Sort data sources");
   sort.value = "za"; sort.dispatch("change");
   assert.match(mount.querySelector(".palette-source").textContent, /Gaia/);
   mount.querySelectorAll(".source-kind")[2].click();
@@ -282,7 +282,7 @@ test("source search accepts unordered terms across label, scope and format witho
   assert.deepEqual(query("north workspace fits"),["Northern nebula mosaic"]);
   assert.deepEqual(query("north fits json"),[]);
   assert.deepEqual(query("north"),["Northern nebula catalogue","Northern nebula mosaic"]);
-  const scope=mount.querySelectorAll(".source-filter-controls select")[0];
+  const scope=mount.querySelectorAll("select").find(node => node.getAttribute("aria-label") === "Source scope");
   assert.equal(scope.getAttribute("aria-label"),"Source scope");
   assert.equal(scope.children[0].textContent,"All scopes");
   const classes=mount.querySelectorAll(".source-kind");
@@ -356,4 +356,49 @@ test("fixed schema run binding waits for a compatible inspection or explicit sch
     manager.openCatalogueItem(tool,{catalogKey:"mer",label:"MER",availability:"table",kind:"catalog-table"},"fresh");
     await tick(); assert.equal(use.disabled,false);
   }finally{rt.restore();}
+});
+
+test("source groups switch between kind and scope without losing sort, search or drag identity", async () => {
+  const doc = fixtureDocument('<html><body><div id="mount"></div></body></html>');
+  const root = doc.getElementById("mount");
+  let loads = 0;
+  const items = [
+    {catalogKey: "a-table", label: "Field 10", scope: "Scope A", kind: "catalog", formatHint: "CSV"},
+    {catalogKey: "b-table", label: "Field 2", scope: "Scope B", kind: "catalog", formatHint: "FITS"},
+    {catalogKey: "a-image", label: "Image 2", scope: "Scope A", kind: "image-layer", formatHint: "FITS"},
+    {catalogKey: "b-image", label: "Image 10", scope: "Scope B", kind: "image-layer", formatHint: "FITS"},
+  ];
+  const palette = createSourcePalette({document: doc, root, load: async () => {loads++; return {items};}, onAdd() {}});
+  const details = root.querySelector(".source-palette");
+  const refresh = async () => {details.open = true; details.dispatch("toggle"); await Promise.resolve();};
+  await refresh();
+  const control = (tag, label) => root.querySelectorAll(tag).find(node => node.getAttribute("aria-label") === label);
+  const groups = () => root.querySelectorAll(".source-group-heading").map(node => node.textContent);
+  const cards = () => root.querySelectorAll(".palette-source");
+  const names = () => cards().map(node => node.textContent);
+  const select = (node, value) => {node.value = value; node.dispatch("change");};
+  const grouping = control("select", "Group data sources"), sort = control("select", "Sort data sources");
+  const search = control("input", "Find tables or layers");
+  assert.equal(grouping.value, "kind");
+  assert.deepEqual(groups(), ["Catalog tables2", "Images & cubes2"]);
+  assert.deepEqual(names(), ["Field 2", "Field 10", "Image 2", "Image 10"]);
+  select(grouping, "scope");
+  assert.deepEqual(groups(), ["Scope A2", "Scope B2"]);
+  assert.deepEqual(names(), ["Field 10", "Image 2", "Field 2", "Image 10"]);
+  select(sort, "za");
+  assert.deepEqual(names(), ["Image 2", "Field 10", "Image 10", "Field 2"]);
+  search.value = "fits scope b"; search.dispatch("input");
+  assert.deepEqual(groups(), ["Scope B2"]);
+  assert.deepEqual(names(), ["Image 10", "Field 2"]);
+  const drag = new Map();
+  cards()[0].dispatch("dragstart", {dataTransfer: {setData: (key, value) => drag.set(key, value)}});
+  assert.equal(drag.get(SOURCE_MIME), "b-image");
+  assert.equal(loads, 1);
+  search.value = ""; search.dispatch("input");
+  select(control("select", "Source scope"), "Scope A");
+  assert.deepEqual(groups(), ["Scope A2"]);
+  palette.reset();
+  assert.equal(grouping.value, "kind");
+  await refresh();
+  assert.deepEqual(groups(), ["Catalog tables2", "Images & cubes2"]);
 });
