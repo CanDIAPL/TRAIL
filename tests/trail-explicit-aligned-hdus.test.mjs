@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {fixtureDocument} from "./trail-dom-fixture.mjs";
+import {createScienceSettings,validateScienceSettings} from "../src/trail/static/science-settings.js";
+const task={id:"Orchard",adapter:"candiapl.cutout.v2"};
+const base={target:{id:"target",ra:56,dec:-20,width_arcsec:12,height_arcsec:12},cutout:{pixels:256}};
+const fields=doc=>Object.fromEntries(doc.querySelectorAll("input").map(i=>[i.getAttribute("aria-label"),i]));
+test("connected Orchard reopens typed companion choices and clearing removes the optional object",()=>{
+ const doc=fixtureDocument("<html><body></body></html>");
+ const state={...base,imageSelection:{hdu:"SCI",alignedHdus:{variance:"VAR",mask:0}}};
+ const editor=createScienceSettings({document:doc,task,value:state,connected:new Set(["imageFile"])});
+ doc.body.append(editor.element);const form=fields(doc);
+ const variance=form["Orchard Aligned variance HDU (optional)"],mask=form["Orchard Aligned mask HDU (optional)"];
+ assert.ok(variance&&mask);assert.deepEqual(editor.read().imageSelection,state.imageSelection);
+ variance.value="";assert.deepEqual(editor.read().imageSelection,{hdu:"SCI",alignedHdus:{mask:0}});
+ mask.value="";assert.deepEqual(editor.read().imageSelection,{hdu:"SCI"});
+ variance.value="SCI";assert.throws(()=>editor.read(),/distinct/);
+ variance.value="/arc/anything.fits";assert.throws(()=>editor.read(),/valid HDU/);
+ variance.value="VAR"; form["Orchard Plane in connected FITS (optional, 0-based)"].value="0";
+ assert.throws(()=>editor.read(),/require a 2D/);
+});
+test("manual owner FITS retains aligned role choices across readback and PSF is not a companion field",()=>{
+ const doc=fixtureDocument("<html><body></body></html>");
+ const image={id:"bundle",type:"fits",path:"/arc/synthetic-fixture/science.fits",hdu:"SCI",alignedHdus:{variance:2,mask:"DQ"}};
+ const state={...base,targetColumns:{ra:"ra",dec:"dec"},cutout:{pixels:256,images:[image]}};
+ const editor=createScienceSettings({document:doc,task,value:state,connected:new Set(["targetTable"])});
+ doc.body.append(editor.element);
+ assert.deepEqual(editor.read().cutout.images,[image]);
+ assert.equal(Object.keys(fields(doc)).some(label=>label.includes("PSF")),false);
+ assert.throws(()=>validateScienceSettings(task,{...editor.read(),cutout:{...state.cutout,images:[{...image,alignedHdus:{psf:"PSF"}}]}},new Set(["targetTable"])),/variance or mask/);
+});

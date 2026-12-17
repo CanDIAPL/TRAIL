@@ -87,9 +87,18 @@ def enrich_registered_output_schemas(pipeline: Any, entries: dict) -> Any:
         compatible = getattr(adapter, "allow_omitted_output_schema", frozenset())
         installed = {item["name"]: item for item in adapter.outputs}
         for raw in task.get("outputs", []):
-            if not isinstance(raw, dict) or "nestedSchema" in raw or type(raw.get("name")) is not str or raw["name"] not in compatible:
+            if not isinstance(raw, dict) or type(raw.get("name")) is not str or raw["name"] not in compatible:
                 continue
             name = raw["name"]
+            if "nestedSchema" in raw:
+                # Upgrade only the exact, previously shipped Orchard v2 Cube
+                # contract. Do not accept user-modified schemas or touch v1.
+                if task.get("adapter") != "candiapl.cutout.v2" or name != "cube":
+                    continue
+                from .integrations.silken.schemas import CONNECTED_CUTOUT_SCHEMA, CUTOUT_SCHEMA
+                if (not json_equal(raw["nestedSchema"], CUTOUT_SCHEMA)
+                        or not json_equal(installed[name].get("nestedSchema"), CONNECTED_CUTOUT_SCHEMA)):
+                    continue
             declared, current = variable(raw, "Declared output"), variable(installed[name], "Installed output")
             fields = ("type", "cardinality", "required", "units", "semanticType", "mediaType")
             if (all(declared.get(key) == current.get(key) for key in fields)

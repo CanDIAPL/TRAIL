@@ -55,6 +55,22 @@ const hdu = value => {
   if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(raw)) throw new Error("Use a valid HDU index or extension name.");
   return raw;
 };
+function alignmentChoice(selection) {
+  const value = selection.alignedHdus;
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value)
+      || !Object.keys(value).length || Object.keys(value).some(key => !["variance", "mask"].includes(key)))
+    throw new Error("Choose measured variance or mask extensions from this FITS file.");
+  if (selection.plane !== undefined) throw new Error("Aligned companions require a 2D science image.");
+  const science = hdu(selection.hdu);
+  const selected = Object.values(value).map(item => {
+    if ((typeof item !== "string" && typeof item !== "number") || !String(item).trim()) throw new Error("Use a valid HDU index or extension name.");
+    return hdu(item);
+  });
+  if (new Set([science, ...selected].map(item => String(item).toUpperCase())).size !== selected.length + 1)
+    throw new Error("Science, variance, and mask need distinct HDUs.");
+}
+
 const name = (value, label) => {
   const text = String(value).trim();
   if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(text)) throw new Error(label + " must start with a letter and contain letters, numbers, or underscores.");
@@ -78,7 +94,7 @@ function validateCutoutImages(task, cutout) {
   const ids = new Set();
   for (const image of cutout.images) {
     identifier(image.id, "Image name"); if (ids.has(image.id)) throw new Error("Image names must be unique."); ids.add(image.id);
-    if (image.type === "fits") file(image.path, image.hdu);
+    if (image.type === "fits") {file(image.path, image.hdu); alignmentChoice(image);}
     else if (image.type === "hips") {let url; try {url = new URL(image.url);} catch {throw new Error("Use a complete HTTPS HiPS URL.");} if (url.protocol !== "https:" || url.username || url.password) throw new Error("Use a public HTTPS HiPS URL without credentials.");}
     else throw new Error("Choose FITS or HiPS in this editor.");
   }
@@ -115,6 +131,7 @@ export function validateScienceSettings(task, value, connected) {
     if (boundImage) {
       if (value.cutout.images?.length) throw new Error("Save Orchard's settings for the connected image.");
       hdu(value.imageSelection?.hdu);
+      alignmentChoice(value.imageSelection || {});
       const plane = value.imageSelection?.plane;
       if (plane !== undefined && (!Number.isSafeInteger(plane) || plane < 0 || plane > 99999)) throw new Error("Choose a valid cube plane.");
     } else {
@@ -195,6 +212,9 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
       }
       extension = field(grid, "FITS HDU", boundImage ? current.imageSelection?.hdu ?? 0 : configured.hdu ?? 0);
       plane = field(grid, boundImage ? "Plane in connected FITS (optional, 0-based)" : "Cube plane (optional, zero-based)", boundImage ? current.imageSelection?.plane : configured.plane, {type: "number", step: "1"});
+      const savedAlignment = (boundImage ? current.imageSelection : configured)?.alignedHdus || {};
+      const variance = field(grid, "Aligned variance HDU (optional)", savedAlignment.variance, {placeholder: "VAR"});
+      const mask = field(grid, "Aligned mask HDU (optional)", savedAlignment.mask, {placeholder: "MASK"});
       if (boundImage) {
         const hint = el("small", "muted", "For a selected range, the first retained plane is 0.");
         hint.id = `${task.id}-connected-fits-plane-hint-${++planeHintSerial}`;
@@ -202,7 +222,7 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
         plane.parentElement.append(hint);
       }
       if (sourceKind) {
-        const update = () => {const isFits = sourceKind.value === "fits"; for (const control of [path, extension, plane]) control.parentElement.hidden = !isFits; hips.parentElement.hidden = isFits;};
+        const update = () => {const isFits = sourceKind.value === "fits"; for (const control of [path, extension, plane, variance, mask]) control.parentElement.hidden = !isFits; hips.parentElement.hidden = isFits;};
         sourceKind.addEventListener("change", update); update();
       }
       return () => {
@@ -218,7 +238,12 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
         const selection = {};
         if (boundImage || sourceKind.value === "fits") {
           selection.hdu = hdu(extension.value);
+          const companions = {};
+          if (variance.value.trim() !== "") companions.variance = hdu(variance.value);
+          if (mask.value.trim() !== "") companions.mask = hdu(mask.value);
+          if (Object.keys(companions).length) selection.alignedHdus = companions;
           if (plane.value !== "") {const index = finite(plane.value, "Cube plane", 0, 99999); if (!Number.isInteger(index)) throw new Error("Cube plane must be a whole number."); selection.plane = index;}
+          alignmentChoice(selection);
         }
         if (boundImage) result.imageSelection = selection;
         else if (sourceKind.value === "fits") result.cutout.images = [{id: configured.id || "image_1", type: "fits", ...file(path.value, selection.hdu), ...selection}];

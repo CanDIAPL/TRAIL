@@ -1,5 +1,6 @@
 """Use the selected scientific table row and image for one Orchard slice."""
 import math
+import re
 
 from ...metadata import ValidationError
 from ...registry import port
@@ -23,6 +24,21 @@ def _coordinate(raw, name, low, high):
         raise ValidationError(f"Orchard {name} must be a finite number in degrees") from None
     if not math.isfinite(value) or not low <= value <= high:
         raise ValidationError(f"Orchard {name} is outside its supported range")
+    return value
+
+
+def _connected_selection(value):
+    if not isinstance(value, dict) or set(value) - {"hdu", "plane", "alignedHdus"}:
+        raise ValidationError("Choose the FITS HDU, cube plane, or explicitly aligned companion HDUs")
+    selection = value.get("alignedHdus")
+    if "alignedHdus" in value:
+        if ("plane" in value or not isinstance(selection, dict) or not selection
+                or set(selection) - {"variance", "mask"}):
+            raise ValidationError("Aligned variance/mask companions require a 2D image")
+        for hdu in selection.values():
+            if not (type(hdu) is int and 0 <= hdu <= 1024
+                    or type(hdu) is str and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", hdu)):
+                raise ValidationError("Choose an exact HDU index or extension name for each companion")
     return value
 
 
@@ -60,9 +76,7 @@ def connected_inputs(parameters, targetTable=None, imageFile=None):
             raise ValidationError("Connect an owned FITS image or cube, not arbitrary image settings")
         if cutout.get("images"):
             raise ValidationError("Remove manual image selections when Orchard uses a connected image")
-        options = parameters.get("imageSelection", {})
-        if not isinstance(options, dict) or set(options) - {"hdu", "plane"}:
-            raise ValidationError("The connected image accepts only HDU and cube plane selections")
+        options = _connected_selection(parameters.get("imageSelection", {}))
         inputs = {"imageFile": imageFile, "imageSelection": options}
     return {**parameters, "target": target, "cutout": cutout}, inputs
 
@@ -103,7 +117,29 @@ def validate_connected_graph(graph, parameters):
                             raise ValidationError("Select RA and Dec columns in degrees or explicitly convert to degrees before Orchard")
         elif "ra" not in geometry or "dec" not in geometry:
             raise ValidationError("Connect a target table or supply both sky coordinates in degrees")
-        if "imageFile" in edges and images.get("images"):
-            raise ValidationError("Remove manual image selections when Orchard uses a connected image")
+        if "imageFile" in edges:
+            if images.get("images"):
+                raise ValidationError("Remove manual image selections when Orchard uses a connected image")
+            _connected_selection(settings.get("imageSelection", {}))
         if "imageFile" not in edges and not images.get("images"):
             raise ValidationError("Connect a FITS image or supply the science image settings")
+        aligned_outputs = [
+            path for edge in graph["connections"]
+            if edge["from"]["task"] == task_id and edge["from"]["output"] == "cube"
+            and len(path := edge["from"].get("path", [])) >= 3
+            and path[0] == "files" and type(path[1]) is int and path[2] in {"variance", "mask"}
+        ]
+        if aligned_outputs:
+            if "imageFile" in edges:
+                choices = [settings.get("imageSelection", {})]
+            else:
+                choices = images.get("images")
+                if (type(choices) is not list or any(type(item) is not dict
+                        or item.get("type") != "fits" or not item.get("alignedHdus") for item in choices)):
+                    raise ValidationError("Aligned outputs need explicit 2D FITS companions for each image")
+            for _, index, role, *_ in aligned_outputs:
+                if index >= len(choices) or role not in _connected_selection({
+                        key: val for key, val in choices[index].items()
+                        if key in {"hdu", "plane", "alignedHdus"}
+                }).get("alignedHdus", {}):
+                    raise ValidationError(f"Select the aligned {role} HDU on Orchard before using that output")

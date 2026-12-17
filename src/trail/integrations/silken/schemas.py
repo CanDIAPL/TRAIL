@@ -46,6 +46,14 @@ def _artifact_schema(semantic, media):
     }
 
 
+def _existing_aligned_ref(role):
+    """A same-file ref emitted only after the owned worker verified the plane."""
+    return {"type": "object", "x-trail": {"type": "file", "mediaType": "application/fits", "semanticType": role},
+            "properties": {"path": {"type": "string", "minLength": 1},
+                           "hdu": {"type": ["integer", "string"], "default": 0, "description": "Zero-based HDU index or extension name; omitted means primary HDU."}},
+            "required": ["path", "hdu"], "additionalProperties": False}
+
+
 # Orchard publishes a manifest of raw cutout artifacts, not a calibrated
 # AstroPhot bundle. Physical values and paths come from the owned runtime.
 CUTOUT_SCHEMA = {
@@ -81,6 +89,13 @@ CUTOUT_SCHEMA = {
     # worker receipts omitted artifact details; declared selectors still fail
     # closed when the selected value is absent in the actual run.
 }
+
+
+CONNECTED_CUTOUT_SCHEMA = copy.deepcopy(CUTOUT_SCHEMA)
+CONNECTED_CUTOUT_SCHEMA["properties"]["files"]["items"]["properties"].update({
+    "variance": _existing_aligned_ref("image"),
+    "mask": _existing_aligned_ref("mask"),
+})
 
 
 FIT_SCHEMA = {
