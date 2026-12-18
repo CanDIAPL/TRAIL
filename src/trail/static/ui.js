@@ -97,6 +97,8 @@ export async function requestJson(url, {method = "GET", body, signal, idempotenc
     error.status = response.status;
     if ((response.status === 400 && code === "pipeline_origin_mismatch") ||
         (response.status === 409 && code === "pipeline_revision_conflict")) error.code = code;
+    if (response.status === 409 && data?.error === "staging_run_held" &&
+        Object.keys(data).length === 1) error.code = "staging_run_held";
     throw error;
   }
   return data;

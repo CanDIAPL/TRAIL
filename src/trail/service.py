@@ -11,6 +11,7 @@ import os
 import re
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -43,7 +44,34 @@ def ui_path(setting: str) -> str:
     return value
 
 
-def create_app(*, root: Path | None = None, token: str | None = None, start_workers: bool = True, autofill=None) -> FastAPI:
+def _held_qa_owner(authority, root, start_workers):
+    if authority is None:
+        return None
+    # This opt-in instance only reports an owner-bound hold. Never connect
+    # ordinary worker startup or an implicit TRAIL_STATE_DIR to it.
+    if (start_workers or not isinstance(root, Path) or not root.is_absolute()
+            or not root.is_dir() or root.resolve() != root):
+        raise RuntimeError("Held source review requires an explicit private state root and no workers")
+    # Optional dependency, installed and checked only by the trusted operator
+    # factory. The ordinary TRAIL CLI never imports or configures it.
+    try:
+        from silken.trail.source_authority_closure import Policy, ReservedStageScope, StageClosure
+    except ImportError:
+        raise RuntimeError("Held source review requires the separately installed exact authority") from None
+    if type(authority) not in (ReservedStageScope, StageClosure) or type(authority.policy) is not Policy:
+        raise RuntimeError("Held source review requires the selected staged source authority")
+    native_root = authority.policy.state_root
+    if root.is_relative_to(native_root) or native_root.is_relative_to(root):
+        raise RuntimeError("Held source review requires state distinct from native source custody")
+    scope = authority.policy.scope
+    if scope.deployment != "staging" or not scope.namespace.startswith("qa-") or not re.fullmatch(r"[a-f0-9]{64}", scope.owner_key):
+        raise RuntimeError("Held source review requires the exact reserved staging owner")
+    return scope.owner_key
+
+
+def create_app(*, root: Path | None = None, token: str | None = None, start_workers: bool = True,
+               autofill=None, source_stage_authority=None) -> FastAPI:
+    held_owner = _held_qa_owner(source_stage_authority, root, start_workers)
     state_root = root or Path(os.environ.get("TRAIL_STATE_DIR", "/var/lib/trail"))
     api_token = token if token is not None else os.environ.get("TRAIL_API_TOKEN", "")
     store = JobStore(state_root)
@@ -55,15 +83,19 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
     api_path = ui_path("TRAIL_UI_API_PATH") or (jobs_path.removesuffix("/jobs") if jobs_path.endswith("/jobs") else "")
     tools_path = ui_path("TRAIL_UI_TOOLS_PATH")
     session_path = ui_path("TRAIL_UI_SESSION_PATH")
+    login_path = ui_path("TRAIL_UI_LOGIN_PATH")
+    if login_path and not session_path:
+        raise RuntimeError("TRAIL_UI_LOGIN_PATH requires TRAIL_UI_SESSION_PATH")
     output_path = ui_path("TRAIL_UI_OUTPUT_PATH")
 
     @contextlib.asynccontextmanager
     async def lifespan(app):
         if len(api_token) < 32:
             raise RuntimeError("TRAIL_API_TOKEN must contain at least 32 random characters")
-        get_executor(os.environ.get("TRAIL_EXECUTOR", "pipetask"))
-        catalog()
-        preset_catalog()
+        if held_owner is None:
+            get_executor(os.environ.get("TRAIL_EXECUTOR", "pipetask"))
+            catalog()
+            preset_catalog()
         if start_workers:
             manager.start()
         yield
@@ -97,10 +129,16 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'self'"})
         return response
 
-    def identity(request: Request):
+    def identity(request: Request, *, held_submit: bool = False):
         try:
+            if held_owner is not None and any(len(request.headers.getlist(name)) != 1
+                    for name in ("authorization", "x-candiapl-issuer", "x-candiapl-subject")):
+                raise PermissionError()
             issuer, subject = request.headers.get("x-candiapl-issuer"), request.headers.get("x-candiapl-subject")
             key = authenticated_owner(request.headers.get("authorization"), issuer, subject, api_token)
+            if held_owner is not None and (key != held_owner or request.query_params and held_submit
+                    or request.method not in {"GET", "HEAD"} and not held_submit):
+                raise HTTPException(404, "Run access status not available")
             return key, {"issuer": issuer, "subject": subject}
         except PermissionError:
             raise HTTPException(401, "Authentication required")
@@ -165,6 +203,11 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         direct = request.url.path.rstrip("/")
         prefix = forwarded if forwarded in launch_paths else direct if direct in launch_paths else base_path
         links = []
+        if login_path:
+            # Referral is deliberately disabled. Return only to this verified
+            # mount, never a user-supplied URL, private selection, or query.
+            target = html.escape(login_path + "?" + urlencode({"returnTo": prefix + "/"}), quote=True)
+            links.append(f'<a id="gateway-sign-in" class="secondary gateway-sign-in" href="{target}" hidden><span data-icon="lock"></span>Sign in</a>')
         if tools_path:
             links.append(f'<a class="secondary" href="{html.escape(tools_path, quote=True)}">All tools</a>')
         return (static_root / "index.html").read_text(encoding="utf-8").replace("__VERSION__", html.escape(__version__, quote=True)).replace("__BASE__", prefix).replace("__NAVIGATION__", "".join(links)).replace("__JOBS_PATH__", html.escape(jobs_path, quote=True)).replace("__API_PATH__", html.escape(api_path, quote=True)).replace("__SESSION_PATH__", html.escape(session_path, quote=True)).replace("__OUTPUT_PATH__", html.escape(output_path, quote=True))
@@ -283,6 +326,14 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
         payload = await body(request)
         return {"pipeline": library_call(lambda: pipelines.delete(owner, pipeline_id, payload))}
 
+    if held_owner is not None:
+        @app.get("/api/run-access")
+        async def staged_run_access(request: Request):
+            identity(request)
+            if request.query_params:
+                raise HTTPException(404, "Run access status not available")
+            return {"schemaVersion": 1, "access": "held", "reason": "stage_source_review"}
+
     @app.get("/api/jobs")
     async def jobs(request: Request, limit: int = 50):
         owner, _ = identity(request)
@@ -290,7 +341,11 @@ def create_app(*, root: Path | None = None, token: str | None = None, start_work
 
     @app.post("/api/jobs", status_code=202)
     async def submit(request: Request):
-        owner, who = identity(request)
+        owner, who = identity(request, held_submit=True)
+        # A readiness report cannot release paths, parse an attempted job,
+        # reserve an ID/idempotency row, or enqueue a provider effect.
+        if held_owner is not None:
+            return JSONResponse({"error": "staging_run_held"}, status_code=409)
         payload = await body(request)
         if isinstance(payload, dict) and "pipelineLibrary" in payload:
             verify_library_origin(pipelines, owner, payload, catalog(refresh_published=True))

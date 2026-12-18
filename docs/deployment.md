@@ -27,6 +27,18 @@ The maintained container listens on port **8000** and runs as UID/GID 65532. Pri
 
 TRAIL does not implement standalone browser sign-in. An authenticated gateway is needed to expose private APIs to a browser. Configure `TRAIL_UI_API_PATH`, `TRAIL_UI_JOBS_PATH`, `TRAIL_UI_SESSION_PATH`, `TRAIL_UI_OUTPUT_PATH`, and `TRAIL_UI_TOOLS_PATH` as deployment-only, fixed same-origin paths matching that gateway. External origins, query strings, and traversal are rejected. With no API or jobs path configured, the page explains the gateway requirement and makes no private API requests. Service credentials stay on the server and are never inserted into the page.
 
+The CanDIAPL staging gateway uses the read-only MMP endpoint
+/api/pipeline-builder/session (no directory membership, profile, or job call).
+Install that MMP route before configuring TRAIL to use it; the ordinary
+portal session route is unchanged. This tells the canvas whether it has a
+verified session, not whether CANFAR runs are allowed.
+
+Optional TRAIL_UI_LOGIN_PATH must be a fixed same-origin sign-in path and needs
+a session endpoint. Its icon and label appear only after a verified signed-out
+response that says sign-in is configured. The link explicitly returns to this
+mounted canvas, never to a supplied URL or private workflow draft. Without
+this option a standalone or existing gateway retains its previous behavior.
+
 The Python package is `trail`, installed from `candiapl-trail`; the command is `trail`. Service configuration uses `TRAIL_*` settings, and reviewed adapter extensions register through `candiapl.trail.adapters`. The external `pipetask` command is the installed execution backend. Optional providers are selected explicitly with `TRAIL_INTEGRATIONS`; their configuration and credentials belong to their own deployment instructions.
 
 Job listing returns compact summaries. Detail and events endpoints accept offset/limit (default 100, maximum 200) and return totalSlices, sliceOffset, sliceLimit, and nullable nextOffset. A page may contain fewer slices when its artifacts approach the response size bound; follow nextOffset rather than assuming a fixed page size.
@@ -50,3 +62,19 @@ Use the fixed, owner-authenticated callback service configured by `TRAIL_CALLBAC
 Each tool runs in an owned work directory. Input manifests, wrapper control files, and completion receipts remain outside that directory; declared output paths and globs are confined to it. The remote lifecycle retains its original owner, image, approved snapshot, idempotency key, and provider ID. A repeated submission resolves the same existing job, and cancellation remains available after the tool is withdrawn. An ambiguous submission is kept unresolved until an owner-scoped lookup or cancellation confirms its outcome; it is never replaced automatically under a new key.
 
 See [Publish a headless tool](published-tools.md) for the developer form and binding contract.
+
+## Staging gateway and owner hold activation
+
+Ship the independently reviewed MMP pipeline session and run-access gateway
+before switching the staging Compose UI to those endpoints. Keep the legacy
+session path until that gateway has an actual signed-out/owner readback. This
+is not a production override.
+
+The ordinary TRAIL command does not inject a QA authority. A separately
+approved operator factory may supply the existing isolated SILKEN source
+authority to `create_app(source_stage_authority=..., root=..., start_workers=False)`.
+It must establish the exact QA issuer/subject, independent mount custody, and
+operator evidence before issuing a real held readback. The optional service
+refuses background workers, limits itself to the reserved owner, refuses
+other mutations, and always reports held rather than approving a start. It
+has no production mount, environment flag, signing path, or provider wiring.

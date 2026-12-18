@@ -12,6 +12,7 @@ import {createSourceManager} from "./sources.js";
 import {createSourcePalette, sourceKind} from "./source-palette.js";
 import {createPipelineLibrary} from "./pipeline-library.js";
 import {createOperationsEditor, keepOperationsInViewport} from "./operations-editor.js";
+import {createStageRunHold} from "./stage-run-hold.js";
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -20,6 +21,8 @@ export function createTrailApp(doc = document, browser = window) {
   const jobsPath = fixedPath(doc.body.dataset.jobsPath);
   const apiPath = fixedPath(doc.body.dataset.apiPath) || (jobsPath.endsWith("/jobs") ? jobsPath.slice(0, -5) : "");
   const sessionPath = fixedPath(doc.body.dataset.sessionPath);
+  const stagingSession = sessionPath === "/api/pipeline-builder/session";
+  const gateSignIn = $("gateway-sign-in");
   const outputPath = fixedPath(doc.body.dataset.outputPath);
   const state = {
     graph: emptyGraph(), positions: {}, outputPaths: [], configuration: {parameters: {}, inputs: {}}, samples: {}, samplePreview: null, selected: null, tools: [], adapters: [], types: [], baseTypes: [], view: "canvas",
@@ -729,8 +732,42 @@ export function createTrailApp(doc = document, browser = window) {
     if (saved !== undefined) control.value = typeof saved === "string" ? saved : JSON.stringify(saved);
     label.append(control); return label;
   }
+  let runDialogTurn = 0;
+  let runAccessActions, checkRunAccess;
+  function mountRunAccessActions() {
+    if (runAccessActions) return;
+    runAccessActions = el("div", "stage-run-hold-actions");
+    checkRunAccess = btn("Check run access", "refresh", "secondary");
+    const reviewInputs = btn("Review inputs", "sliders", "secondary");
+    checkRunAccess.addEventListener("click", () => stageRunHold.check());
+    reviewInputs.addEventListener("click", () => {
+      if (stageRunHold.review()) {
+        $("run-submit").disabled = false;
+        $("run-name").focus();
+      }
+    });
+    runAccessActions.append(checkRunAccess, reviewInputs);
+    $("run-status").parentElement.insertBefore(runAccessActions, $("run-summary").parentElement);
+  }
+  const stageRunHold = createStageRunHold({
+    available: stagingSession && apiPath === "/api/pipeline-builder",
+    active: context => context.owner === state.ownerEpoch && context.turn === runDialogTurn
+      && state.authenticated && $("run-dialog").open,
+    request: () => request(apiPath + "/run-access", {method: "GET"}),
+    status: (text, error) => inline("run-status", text, error),
+    connect: visible => {
+      if (visible) mountRunAccessActions();
+      if (runAccessActions) {
+        runAccessActions.hidden = !visible;
+        checkRunAccess.disabled = false;
+      }
+    },
+    inProgress: busy => {checkRunAccess.disabled = busy;},
+  });
+  $("run-dialog").addEventListener("close", () => {runDialogTurn++; stageRunHold.clear();});
   function openRun() {
     if (!state.validation?.runnable || state.validating || state.submitting) return;
+    runDialogTurn++; stageRunHold.clear();
     $("run-name").value = state.graph.id; $("run-mode").value = "single"; $("run-item-id").value = "item-1"; $("run-bulk-json").value = ""; runMode();
     $("run-inputs").replaceChildren(); $("run-parameters").replaceChildren(); scienceRunEditors.clear();
     if (state.graph.externalInputs.length) {
@@ -779,7 +816,8 @@ export function createTrailApp(doc = document, browser = window) {
   }
   async function submitRun(event) {
     event.preventDefault();
-    if (state.submitting || !state.validation?.runnable || state.validating) return;
+    if (state.submitting || stageRunHold.isHeld() || !state.validation?.runnable || state.validating) return;
+    const turn = runDialogTurn;
     let body;
     try {
       const raw = $("run-mode").value === "bulk" ? JSON.parse($("run-bulk-json").value) : [singleSlice()];
@@ -800,7 +838,8 @@ export function createTrailApp(doc = document, browser = window) {
     } catch (error) {inline("run-status", error instanceof SyntaxError ? "Check the run items JSON." : error.message, true); return;}
     const startingOwner = state.ownerEpoch, submittedRevision = state.revision;
     state.submitting = true; $("run-submit").disabled = true; updateControls();
-    if (!await ensureSession() || state.revision !== submittedRevision) {if (startingOwner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = false; updateControls();} return;}
+    if (!await ensureSession() || state.revision !== submittedRevision ||
+        turn !== runDialogTurn || !$("run-dialog").open) {if (startingOwner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = stageRunHold.isHeld(); updateControls();} return;}
     const encoded = JSON.stringify(body);
     const attempt = state.runAttempt?.body === encoded ? state.runAttempt : {body: encoded, key: browser.crypto.randomUUID()};
     state.runAttempt = attempt;
@@ -812,8 +851,11 @@ export function createTrailApp(doc = document, browser = window) {
       if (typeof result.id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(result.id)) throw new Error("The run was not acknowledged. Retry uses the same submission key.");
       state.runAttempt = null;
       $("run-dialog").close(); switchView("runs"); status(library.active() && !body.pipelineLibrary ? "Custom build submitted. Save it to record a library revision on future runs." : "Run submitted."); monitor.update();
-    } catch (error) {if (owner === state.ownerEpoch && error.name !== "AbortError") inline("run-status", runSubmissionError(error), true);}
-    finally {if (owner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = false; updateControls();}}
+    } catch (error) {
+      if (owner === state.ownerEpoch && turn === runDialogTurn && $("run-dialog").open && error.name !== "AbortError"
+          && !stageRunHold.show(error, {owner, turn})) inline("run-status", runSubmissionError(error), true);
+    }
+    finally {if (owner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = stageRunHold.isHeld(); updateControls();}}
   }
   async function viewOutput(binding) {
     const owner = state.ownerEpoch;
@@ -834,6 +876,7 @@ export function createTrailApp(doc = document, browser = window) {
   }
 
   function resetAccount(account) {
+    stageRunHold.clear();
     state.ownerEpoch++; state.account = account; state.authenticated = !!account;
     validationRequest.invalidate(); compilationRequest.invalidate(); catalogueRequest.invalidate(); clearTimeout(validationTimer);
     history.length = 0; future.length = 0; drafts.clear(); state.graph = emptyGraph(); state.positions = {}; state.outputPaths = []; state.configuration = {parameters: {}, inputs: {}}; state.samples = {}; state.samplePreview = null; state.tools = []; state.adapters = []; state.selected = null;
@@ -852,21 +895,40 @@ export function createTrailApp(doc = document, browser = window) {
         // the same read until the account context is replaced.
         const session = await requestJson(sessionPath);
         if (!current()) return false;
-        const subject = session.user?.subject;
-        const account = session.authenticated && typeof subject === "string" && subject ? subject : "";
+        let account = "", signInAvailable = false;
+        if (stagingSession) {
+          if (session?.schemaVersion !== 1 || Object.keys(session).length !== 3)
+            throw Error("Could not confirm your CanDIAPL sign-in.");
+          if (session.authenticated === true && typeof session.sessionEpoch === "string"
+              && /^[a-f0-9]{64}$/.test(session.sessionEpoch)) account = session.sessionEpoch;
+          else if (session.authenticated === false && typeof session.signInAvailable === "boolean")
+            signInAvailable = session.signInAvailable;
+          else throw Error("Could not confirm your CanDIAPL sign-in.");
+        } else {
+          const subject = session.user?.subject;
+          account = session.authenticated && typeof subject === "string" && subject ? subject : "";
+          signInAvailable = session.authenticated === false && session.cadcConfigured === true;
+        }
+        if (gateSignIn) gateSignIn.hidden = !!account || !signInAvailable;
+        const signInStatus = stagingSession && !signInAvailable ? "CanDIAPL sign-in isn't available here."
+          : gateSignIn && signInAvailable ? "Sign in to open your tools and pipelines."
+          : "Sign in through CanDIAPL to use your tools and runs.";
         if (account !== state.account) {
           resetAccount(account);
           // The new epoch may start a fresh check immediately, even while
           // this check refreshes its catalogue. Never resume an old action.
           if (account) await loadTools();
-          else status("Sign in through CanDIAPL to use your tools and runs.", true, "session");
+          else status(signInStatus, !signInAvailable, "session");
           return false;
         }
-        if (!account) status("Sign in through CanDIAPL to use your tools and runs.", true, "session");
+        if (!account) status(signInStatus, !signInAvailable, "session");
         else if (statusOwner === "session") status("");
         return !!account;
       } catch (error) {
-        if (current() && error.name !== "AbortError") status(error.message, true, "session");
+        if (current() && error.name !== "AbortError") {
+          if (gateSignIn) gateSignIn.hidden = true;
+          status(stagingSession ? "Could not confirm your CanDIAPL sign-in. Try again in a moment." : error.message, true, "session");
+        }
         return false;
       } finally {
         if (sessionProbe === probe) sessionProbe = null;

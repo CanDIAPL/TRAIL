@@ -13,7 +13,8 @@ services:
       TRAIL_PUBLISHED_REGISTRY_URL: https://staging.portal.candiapl.ca/api/pipeline-builder/registry
       TRAIL_UI_JOBS_PATH: /api/pipeline-builder/jobs
       TRAIL_UI_API_PATH: /api/pipeline-builder
-      TRAIL_UI_SESSION_PATH: /api/session
+      TRAIL_UI_SESSION_PATH: /api/pipeline-builder/session
+      TRAIL_UI_LOGIN_PATH: /api/auth/cadc/login
       TRAIL_UI_OUTPUT_PATH: /workspace
       TRAIL_UI_TOOLS_PATH: /tools
       TRAIL_COPILOT_TOKEN_FILE: /run/secrets/trail-copilot-token
