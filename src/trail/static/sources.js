@@ -375,11 +375,22 @@ export function createSourceManager({document: doc = document, basePath, getStat
   }
   async function create(body, upload) {
     if (inspecting || (runFile && !runFile.current())) return; const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; clearUnboundInspection(); workspaceStatus.replaceChildren(); status.textContent = "Inspecting data…";
+    const stillCurrent = () => current(started) && requestId === inspectionRequest;
+    const catalogueKey = body?.kind === "catalog" && typeof body.catalogKey === "string" ? body.catalogKey : "";
+    const ownedPrefix = "owned-source:";
+    const expected = catalogueKey.startsWith(ownedPrefix) ? catalogueKey.slice(ownedPrefix.length) : null;
     try {
-      const created = await api(upload ? "/api/trail/sources/upload" : "/api/trail/sources", {method: "POST", body, upload});
-      if (!sourceId(created.source?.id)) throw new Error("The source service returned an invalid data binding.");
-      const data = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = data; showInspection(data); observe(data, !configuredPort()); inspectionStatus("Ready. Review the structure and units.");
-    } catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") showPickerFailure(error);} finally {if (current(started) && requestId === inspectionRequest) {inspecting = false; refreshUse();}}
+      if (expected !== null && !sourceId(expected)) throw new Error("Choose an exact previously selected source.");
+      const created = await api(upload ? "/api/trail/sources/upload" : "/api/trail/sources", {method: "POST", body, upload, guard: stillCurrent});
+      const id = created.source?.id;
+      if (!sourceId(id)) throw new Error("The source service returned an invalid data binding.");
+      // Reusing an owned catalogue entry must not silently bind a different
+      // handle returned by the create route, even if the file type matches.
+      if (expected !== null && id !== expected) throw new Error("The source service returned a different data binding.");
+      const data = await inspect(id, configuredPort(), expected !== null ? stillCurrent : undefined);
+      if (!stillCurrent()) return;
+      selected = data; showInspection(data); observe(data, !configuredPort()); inspectionStatus("Ready. Review the structure and units.");
+    } catch (error) {if (stillCurrent() && error.name !== "AbortError") showPickerFailure(error);} finally {if (stillCurrent()) {inspecting = false; refreshUse();}}
   }
   function input(label, type = "text", placeholder = "") {const field = el("label", "", label), control = el("input"); control.type = type; control.placeholder = placeholder; field.append(control); return {field, control};}
   const catalogue = workspaceId => api(`/api/trail/sources/catalog${workspaceId ? `?workspaceSessionId=${encodeURIComponent(workspaceId)}` : ""}`);

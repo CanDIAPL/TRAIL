@@ -33,9 +33,13 @@ async function fixture({hold=false,saved=record,installed=[adapter],validate=nul
       assert.equal(body.depth,0);
       return response({path:body.path,children:sourcePicker.files});
     }
+    if(sourcePicker?.catalogue&&url==="/workspace/api/trail/sources/catalog"&&method==="GET"){
+      return response({items:sourcePicker.catalogue,workspaces:[]});
+    }
     if(sourcePicker&&url==="/workspace/api/trail/sources"&&method==="POST"){
       const data=JSON.parse(init.body);
       assert.equal(init.headers["X-CSRF-Token"],"synthetic-csrf");
+      if (data.kind==="catalog" && sourcePicker.createCatalogue) return sourcePicker.createCatalogue(data);
       assert.equal(data.kind,"storage");
       const chosen=sourcePicker.files.find(file=>file.path===data.path);
       assert(chosen,"fixture only accepts the explicit normal picker action");
@@ -264,6 +268,47 @@ test("changed fixed bindings cannot run by repeating Submit; explicit custom cho
     assert.deepEqual(f.posts[0].body.slices[0].parameters.science,{fixed:22,limit:2});
     assert.match(f.node("app-status").textContent,/Custom build submitted/);
   }finally{f.rt.restore();}
+});
+
+
+test("a saved run reuses only the exact independently selected owned catalogue handle",async()=>{
+  const exact="source-"+"6".repeat(24);
+  const different="source-"+"e".repeat(24);
+  const selected={catalogKey:"owned-source:"+exact,label:"Previously selected science FITS",kind:"image-layer",
+    availability:"file",scope:"private selected data",formatHint:"fits"};
+  for(const failure of ["create","inspect",null]){
+    let creates=0;
+    const f=await fixture({...orchardDraft(),sourcePicker:{files:replacementFiles,catalogue:[selected],
+      createCatalogue(body){
+        assert.deepEqual(body,{kind:"catalog",catalogKey:selected.catalogKey});
+        creates++;
+        return response({source:{id:failure==="create"?different:exact}},201);
+      }},fileInspection({id}){
+        if(id===ownedScience)return response({error:"source_changed",message:"The saved source no longer matches."},409);
+        return response({source:{id:failure==="inspect"?different:id,label:selected.label},inspection:{format:"fits"},
+          compatibility:{status:"compatible",issues:[],fullValueCheck:false},scienceJobsCreated:0});
+      }});
+    try{
+      f.open();
+      const dialog=await openSavedFile(f,"Science");
+      dialog.querySelector('[data-tab="silken"]').click();await f.settle();
+      const use=await chooseFixtureFile(f,dialog,selected.label);
+      assert.equal(creates,1);
+      assert.deepEqual(f.inspections.map(x=>x.id),failure==="create"?[ownedScience]:[ownedScience,exact]);
+      assert.equal(use.disabled,Boolean(failure));
+      if (failure) {
+        assert.match(dialog.textContent,/different data binding/);
+        assert.doesNotMatch(dialog.textContent,/source-[a-f0-9]{24}|\/arc\//);
+        assert.equal(dialog.open,true);
+      } else {
+        use.click();await f.settle();
+        assert.equal(dialog.open,false);
+        assert.match(f.rt.doc.querySelector(".saved-run-file-inputs").textContent,/Selected for this run/);
+      }
+      assert.equal(f.posts.length,0);
+      assert.equal(f.libraryWrites.length,0);
+    }finally{f.rt.restore();}
+  }
 });
 
 test("a saved Orchard and AstroPhot run can replace Science, Variance, Mask, and PSF without editing its revision",async()=>{
