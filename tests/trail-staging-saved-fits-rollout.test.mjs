@@ -453,6 +453,29 @@ test("a saved Orchard and AstroPhot run can replace Science, Variance, Mask, and
   }finally{f.rt.restore();}
 });
 
+test("saved run FITS controls name the exact graph roles when adapter descriptions are identical",async()=>{
+  const roles=["Science","Variance","Mask","PSF"];
+  const duplicate="Inspect and load an owned data source against its declared scientific contract.";
+  for (const customPSF of [false,true]) {
+    const d=orchardDraft();
+    d.saved.inputs=d.saved.inputs.map(field=>field.binding.kind!=="source"?field:{...field,
+      label:field.key==="PSF"&&customPSF?"Measured PSF kernel":duplicate});
+    const f=await fixture({saved:d.saved,installed:d.installed,validate:d.validate});
+    try {
+      f.open();
+      const controls=f.node("run-inputs").querySelectorAll("button").filter(button=>button.dataset.runFile);
+      assert.deepEqual(controls.map(button=>button.dataset.runFile),roles);
+      assert.deepEqual(controls.map(button=>button.textContent.trim()),[
+        "Review Science","Review Variance","Review Mask",customPSF?"Review Measured PSF kernel":"Review PSF",
+      ]);
+      assert(controls.every(button=>button.querySelector("svg")),"retain the review icon on each role");
+      assert.equal(f.inspections.length,0);
+      assert.equal(f.posts.length,0);
+      assert.equal(f.libraryWrites.length,0);
+    } finally { f.rt.restore(); }
+  }
+});
+
 test("check four exact saved FITS files without a job; an identified stale slot is repaired only for this run",async()=>{
   const {configuration,...draft}=orchardDraft();
   const ids=["Science","Variance","Mask","PSF"].map(task=>configuration.parameters[task].sourceId);

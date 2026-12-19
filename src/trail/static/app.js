@@ -1020,6 +1020,17 @@ export function createTrailApp(doc = document, browser = window) {
       inputs.set(id, {task, originalId, savedId,
         label: typeof field.label === "string" && field.label.trim() ? field.label.trim().slice(0, 120) : id.replaceAll("_", " ")});
     }
+    // Several saved sources can share the same built-in adapter description.
+    // For ambiguous labels, name the exact visible graph node in each control.
+    const labelKey = label => label.replace(/\s+/g, " ").toLowerCase();
+    const counts = new Map();
+    for (const {label} of inputs.values()) {
+      const key = labelKey(label);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    for (const [id, input] of inputs) {
+      if (counts.get(labelKey(input.label)) > 1) input.label = id;
+    }
     return inputs.size ? {origin, inputs, changes: new Map(), marks: new Map(), controls: new Map(), displayedScience: new Map(),
       owner: state.ownerEpoch, revision: state.revision, dialog: runDialogVersion} : null;
   }
