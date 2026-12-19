@@ -1,0 +1,364 @@
+name: AstroPhot staged reference inputs
+
+# Held manual QA source. Ordinary verification and release workflows are unchanged.
+"on":
+  workflow_dispatch:
+    inputs:
+      generate_seed42:
+        description: Generate the exact public publisher's seed-42 input fixture once
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: trail-stage-astrophot-reference-inputs
+  cancel-in-progress: false
+
+jobs:
+  fixture:
+    if: >-
+      ${{ github.repository == 'CanDIAPL/TRAIL' &&
+      github.ref == 'refs/heads/staging' &&
+      github.workflow_ref == 'CanDIAPL/TRAIL/.github/workflows/trail-stage-astrophot-reference.yml@refs/heads/staging' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.run_number == 1 && github.run_attempt == 1 &&
+      inputs.generate_seed42 &&
+      vars.TRAIL_STAGE_ASTROPHOT_REFERENCE_SHA != '' &&
+      vars.TRAIL_STAGE_ASTROPHOT_REFERENCE_SHA == github.sha }}
+    runs-on:
+      group: candiapl-trail-arbutus
+      labels: [self-hosted, Linux, X64, arbutus, docker, trail-ci]
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPROVED_SOURCE_SHA: ${{ vars.TRAIL_STAGE_ASTROPHOT_REFERENCE_SHA }}
+      PUBLISHER_SOURCE: 59ea515e25eadcac808f1efc71a5eb7b90439d2e
+      OCI_MANIFEST: sha256:6c3454466adf77506a89b12f6ecc60a8ddc3cb67e576a585eb7065aebaab1e03
+      OCI_CONFIG: sha256:6a15ef14a95bc4479c1f8a9d1ac049be6163df2275234913296e07caa37c5e50
+      GENERATOR_SHA256: 72191c8b9c4d437c244edd2454ec37ce6a23126a3b50390942b4d0b3e7ed8499
+      PYRAGE_WHEEL_SHA256: 7f4eb0cbc2b4aee5deac9862c47b3895866df5554153951af822e9c581e68558
+      PYRAGE_INIT_SHA256: a4d5a80cfdee78d64600ae3542086eb6735b160bf261e18fc2a494c36c1eaa1a
+      PYRAGE_ELF_SHA256: 1e227422e9208daa26185e1f7c653fccd23dd1f6ee056461bd81a1f57199580c
+      AGE_RECIPIENT: age1ug3kplk99nnef9drhyvr80r23062k9g7pwq2j4wnsnglyrz0tg3s05pzpy
+      AGE_RECIPIENT_SHA256: 72139574a2f41b8eadd41dfba2f447abf26005a381ca9155315610dbd04eda4b
+    steps:
+      - name: Generate and seal the original seven files
+        id: generate
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REPOSITORY" == CanDIAPL/TRAIL && "$GITHUB_REF" == refs/heads/staging ]]
+          [[ "$GITHUB_WORKFLOW_REF" == CanDIAPL/TRAIL/.github/workflows/trail-stage-astrophot-reference.yml@refs/heads/staging ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_NUMBER" == 1 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$APPROVED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_SOURCE_SHA" == "$GITHUB_SHA" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$(uname -s)/$(uname -m)" == Linux/x86_64 ]]
+          [[ "$(printf %s "$AGE_RECIPIENT" | sha256sum | awk '{print $1}')" == "$AGE_RECIPIENT_SHA256" ]]
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" ]]
+          work="$(mktemp -d -- "$RUNNER_TEMP/trail-astro-input-review.XXXXXXXX")"
+          cleanup() {
+            local status=$? dir
+            for dir in "$work/age-lib/pyrage" "$work/age-lib"; do
+              if [[ -d "$dir" && ! -L "$dir" ]]; then
+                chmod u+w -- "$dir" || status=1
+              fi
+            done
+            rm -rf -- "$work" || status=1
+            exit "$status"
+          }
+          trap cleanup EXIT
+          [[ "$work" != *,* && "$work" != *$'\n'* && "$work" != *$'\r'* ]]
+          artifact="$RUNNER_TEMP/trail-astro-seed42-$GITHUB_RUN_ID-1.tar.age"
+          [[ ! -e "$artifact" && ! -L "$artifact" ]]
+
+          # No credential helpers, named Docker contexts, or SSH endpoint.
+          unset DOCKER_CONTEXT DOCKER_HOST DOCKER_API_VERSION DOCKER_CERT_PATH DOCKER_TLS_VERIFY
+          mkdir -m 700 "$work/docker"
+          docker=(docker --config "$work/docker" --host unix:///var/run/docker.sock)
+          arch="$("${docker[@]}" info --format '{{.OSType}}/{{.Architecture}}')"
+          [[ "$arch" == linux/x86_64 || "$arch" == linux/amd64 ]]
+          image="images.canfar.net/candiapl/astrophot-staging@$OCI_MANIFEST"
+          docker_root="$("${docker[@]}" info --format '{{.DockerRootDir}}')"
+          driver_status="$("${docker[@]}" info --format '{{json .DriverStatus}}')"
+          # Same normal CI floor. Cold prerequisite adds measured disk, content,
+          # and temp allowance; warm mode adds only local transfer headroom.
+          minimum=$((10 * 1024 * 1024 * 1024 + 64 * 1024 * 1024))
+          cold=false
+          if ! "${docker[@]}" image inspect "$image" >/dev/null 2>&1; then
+            cold=true
+            minimum=$((10 * 1024 * 1024 * 1024 + 2732469104))
+          fi
+          check_disk() {
+            local label="$1" path="$2" available inodes
+            [[ "$path" == /* && -d "$path" ]]
+            available="$(df -PB1 -- "$path" | awk 'END { print $4 }')"
+            inodes="$(df -Pi -- "$path" | awk 'END { print $4 }')"
+            [[ "$available" =~ ^[0-9]+$ && "$inodes" =~ ^[0-9]+$ ]]
+            if (( available < minimum || inodes < 50000 )); then
+              printf '::error::Insufficient isolated TRAIL runner headroom for %s\n' "$label" >&2
+              return 1
+            fi
+          }
+          check_disk root /
+          check_disk runner-workspace "$GITHUB_WORKSPACE"
+          check_disk runner-temp "$RUNNER_TEMP"
+          check_disk runner-tool-cache "${RUNNER_TOOL_CACHE:?Missing existing runner tool cache}"
+          check_disk docker "$docker_root"
+          if [[ "$driver_status" == *io.containerd.snapshotter.v1* ]]; then
+            check_disk containerd-image-store "${TRAIL_CONTAINERD_ROOT:?Missing existing containerd store path}"
+          fi
+
+          fetch_pinned() {
+            local url="$1" file="$2" limit="$3" digest="$4"
+            curl -q --fail --silent --show-error --proto '=https' --tlsv1.2 \
+              --connect-timeout 10 --max-time 40 --max-filesize "$limit" \
+              --output "$file" "$url"
+            printf '%s  %s\n' "$digest" "$file" | sha256sum --check --status
+            chmod 644 -- "$file"
+          }
+          fetch_pinned "https://raw.githubusercontent.com/CanDIAPL/AstroPhot-tool/$PUBLISHER_SOURCE/tests/fake_data.py" \
+            "$work/fake_data.py" 8387 "$GENERATOR_SHA256"
+          [[ "$(wc -c < "$work/fake_data.py")" -eq 8387 ]]
+          [[ "$(git hash-object --no-filters "$work/fake_data.py")" == 63678bf0f1d508bd53091affd98a7b8e69a2fe86 ]]
+          fetch_pinned 'https://files.pythonhosted.org/packages/d9/f0/41da7d88cfdad2eba492f3275ec50a65916ccd3a78140fb15875569ad1ff/pyrage-1.4.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl' \
+            "$work/age.whl" 1000000 "$PYRAGE_WHEEL_SHA256"
+
+          # Stage exactly two hash-checked public library files without importing
+          # them on the runner. The private parent stays 0700; children are
+          # read-only and only the library becomes a read-only executable bind.
+          /usr/bin/python3 -I -B - "$work/age.whl" "$work/age-lib" <<'PY_AGE_STAGE'
+          from pathlib import Path
+          import hashlib
+          import io
+          import os
+          import stat
+          import struct
+          import sys
+          import zipfile
+          
+          wheel, destination = (Path(sys.argv[1]), Path(sys.argv[2]))
+          raw = wheel.read_bytes()
+          if hashlib.sha256(raw).hexdigest() != os.environ["PYRAGE_WHEEL_SHA256"]:
+              raise SystemExit("Wrong pinned age wheel.")
+          pins = {
+              "__init__.py": (107, os.environ["PYRAGE_INIT_SHA256"]),
+              "pyrage.abi3.so": (1984936, os.environ["PYRAGE_ELF_SHA256"]),
+          }
+          destination.mkdir(mode=0o700)
+          package = destination / "pyrage"
+          package.mkdir(mode=0o700)
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              for name, (size, expected) in pins.items():
+                  matches = [m for m in z.infolist() if m.filename == "pyrage/" + name]
+                  if len(matches) != 1:
+                      raise SystemExit("Wrong age runtime member selection.")
+                  entry = matches[0]
+                  file_type = stat.S_IFMT(entry.external_attr >> 16)
+                  if entry.is_dir() or file_type not in {0, stat.S_IFREG} or entry.file_size != size:
+                      raise SystemExit("Wrong age runtime member type or size.")
+                  member = z.read(entry)
+                  if hashlib.sha256(member).hexdigest() != expected:
+                      raise SystemExit("Wrong age runtime member digest.")
+                  if name.endswith(".so") and (member[:7] != b"\x7fELF\x02\x01\x01"
+                                               or struct.unpack_from("<HH", member, 16) != (3, 62)):
+                      raise SystemExit("Expected the pinned Linux amd64 ELF shared object.")
+                  file = package / name
+                  with file.open("xb") as f:
+                      f.write(member)
+                      os.fchmod(f.fileno(), 0o444)
+          package.chmod(0o555)
+          destination.chmod(0o555)
+          PY_AGE_STAGE
+          age_mount_flags="$(findmnt -T "$work/age-lib" -n -o OPTIONS)"
+          if [[ -z "$age_mount_flags" || "$age_mount_flags" == *$'\n'* || ",$age_mount_flags," == *,noexec,* ]]; then
+            echo '::error::The isolated runner cannot supply the verified executable age bind.' >&2
+            exit 1
+          fi
+
+          if [[ "$cold" == true ]]; then
+            # No login or tag/image fallback. Do not prune the shared cache.
+            timeout -k 10s 300s "${docker[@]}" pull --platform linux/amd64 "$image" >/dev/null
+          fi
+          image_id="$("${docker[@]}" image inspect --format '{{.Id}}' "$image")"
+          [[ "$image_id" == "$OCI_MANIFEST" || "$image_id" == "$OCI_CONFIG" ]]
+          [[ "$("${docker[@]}" image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == linux/amd64 ]]
+          [[ "$("${docker[@]}" image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$PUBLISHER_SOURCE" ]]
+          [[ "$("${docker[@]}" image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" == https://github.com/CanDIAPL/AstroPhot-tool ]]
+          "${docker[@]}" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -Fx -- "$image" >/dev/null
+
+          # Only this fixed program is mounted. The original generator and raw
+          # outputs never touch a host checkout or persistent mount.
+          cat > "$work/fixture_driver.py" <<'PY'
+          import hashlib
+          import io
+          import json
+          import math
+          import os
+          from pathlib import Path
+          import stat
+          import struct
+          import subprocess
+          import sys
+          import tarfile
+          
+          # Fail before running the official generator unless Docker actually mounted the
+          # two pinned library files read-only and permits dlopen. No exec-enabled tmpfs.
+          library = Path("/reference_python")
+          mounts = [ln.split() for ln in Path("/proc/self/mountinfo").read_text().splitlines()]
+          mounts = [row for row in mounts if len(row) >= 10 and row[4] == str(library)]
+          if len(mounts) != 1:
+              raise SystemExit("Expected exactly one age library bind mount.")
+          entry = mounts[0]
+          flags = set(entry[5].split(","))
+          fs_flags = set(entry[entry.index("-") + 3].split(","))
+          if "ro" not in flags or "noexec" in flags | fs_flags:
+              raise SystemExit("Age library bind is not read-only and executable.")
+          
+          pins = {
+              "__init__.py": (107, os.environ["PYRAGE_INIT_SHA256"]),
+              "pyrage.abi3.so": (1984936, os.environ["PYRAGE_ELF_SHA256"]),
+          }
+          package = library / "pyrage"
+          if any(not stat.S_ISDIR(p.lstat().st_mode) or stat.S_IMODE(p.lstat().st_mode) != 0o555
+                 for p in (library, package)):
+              raise SystemExit("Wrong age runtime directory mode.")
+          if {p.name for p in library.iterdir()} != {"pyrage"} or {p.name for p in package.iterdir()} != set(pins):
+              raise SystemExit("Wrong age runtime directory closure.")
+          for name, (size, expected) in pins.items():
+              file = package / name
+              meta = file.lstat()
+              if (not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or
+                      stat.S_IMODE(meta.st_mode) != 0o444 or meta.st_size != size):
+                  raise SystemExit("Wrong age runtime member type, size or mode.")
+              raw = file.read_bytes()
+              if hashlib.sha256(raw).hexdigest() != expected:
+                  raise SystemExit("Wrong age runtime member digest.")
+              if name.endswith(".so") and (raw[:7] != b"\x7fELF\x02\x01\x01"
+                                           or struct.unpack_from("<HH", raw, 16) != (3, 62)):
+                  raise SystemExit("Wrong Linux amd64 ELF shared object.")
+          
+          sys.path.insert(0, str(library))
+          from pyrage import encrypt, x25519
+          
+          recipient = sys.argv[1]
+          if hashlib.sha256(recipient.encode("ascii")).hexdigest() != os.environ["AGE_RECIPIENT_SHA256"]:
+              raise SystemExit("Wrong sealed reference recipient.")
+          recipient = x25519.Recipient.from_str(recipient)
+          
+          work = Path("/work")
+          out = work / "input"
+          home = work / "home"
+          home.mkdir(mode=0o700)
+          os.environ.update(HOME=str(home), XDG_CACHE_HOME=str(home / "cache"),
+                            MPLCONFIGDIR=str(home / "matplotlib"), PYTHONDONTWRITEBYTECODE="1")
+          
+          # Preserve the publisher's invocation, seed, original inputs, and settings.
+          # Discard all generator output and report only a generic error if it fails.
+          subprocess.run([sys.executable, "/reference_fake_data.py", str(out)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         check=True, timeout=120)
+          
+          bands = [("HST_F814W", "HST_F814W"), ("ground_r", "ground_r"), ("GALEX-FUV", "GALEX_FUV")]
+          names = ["config.json"] + [stem + suffix for _, stem in bands for suffix in (".fits", "_psf.fits")]
+          if sorted(p.name for p in out.iterdir()) != sorted(names):
+              raise SystemExit("Wrong fixture file set.")
+          for name in names:
+              meta = (out / name).lstat()
+              if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or not 0 < meta.st_size <= 2_000_000:
+                  raise SystemExit("Wrong fixture file type or size.")
+          config = json.loads((out / "config.json").read_bytes())
+          expected_cutouts = [
+              dict(name=band, image=dict(path=stem + ".fits", hdu="SCI"),
+                   variance=dict(path=stem + ".fits", hdu="VAR"),
+                   mask=dict(path=stem + ".fits", hdu="MASK"),
+                   psf=dict(path=stem + "_psf.fits"))
+              for band, stem in bands
+          ]
+          if set(config) != {"cutouts", "models"} or config["cutouts"] != expected_cutouts:
+              raise SystemExit("Wrong reference FITS order or roles.")
+          models = [("galaxy", "sersic galaxy model", 0.4, -0.3), ("star", "point model", -3.5, 2.5)]
+          if len(config["models"]) != len(models):
+              raise SystemExit("Wrong model count.")
+          for model, (name, kind, east, north) in zip(config["models"], models):
+              if (set(model) != {"name", "type", "ra", "dec"} or model["name"] != name or model["type"] != kind
+                      or not math.isclose(model["ra"], 150.1234 + east / 3600 / math.cos(math.radians(2.2345)),
+                                          rel_tol=0, abs_tol=1e-12)
+                      or not math.isclose(model["dec"], 2.2345 + north / 3600, rel_tol=0, abs_tol=1e-12)):
+                  raise SystemExit("Wrong reference model or starting coordinates.")
+          
+          # Whole, unmodified input bytes, exactly seven members. No plaintext tar on disk.
+          stream = io.BytesIO()
+          with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+              for name in names:
+                  raw = (out / name).read_bytes()
+                  info = tarfile.TarInfo(name)
+                  info.size, info.mode = len(raw), 0o600
+                  tar.addfile(info, io.BytesIO(raw))
+          plain = stream.getvalue()
+          if len(plain) > 4_000_000:
+              raise SystemExit("Unexpected benchmark payload size.")
+          sys.stdout.buffer.write(encrypt(plain, [recipient]))
+          PY
+          chmod 644 "$work/fixture_driver.py"
+
+          # The publisher's non-root UID; all plaintext is confined to container
+          # tmpfs or memory. No Docker socket, writable host volume, secrets, or network.
+          # The age library uses only the verified read-only bind; tmpfs is noexec.
+          if ! timeout -k 10s 160s "${docker[@]}" run --rm --pull=never --platform linux/amd64 \
+            --network none --read-only --user 10001:10001 --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 --memory 3g --memory-swap 3g --cpus 2 \
+            --tmpfs /work:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=10001,gid=10001 \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777 \
+            --mount "type=bind,src=$work/fake_data.py,dst=/reference_fake_data.py,readonly" \
+            --mount "type=bind,src=$work/age-lib,dst=/reference_python,readonly" \
+            --mount "type=bind,src=$work/fixture_driver.py,dst=/reference_fixture_driver.py,readonly" \
+            --env PYRAGE_INIT_SHA256 --env PYRAGE_ELF_SHA256 --env AGE_RECIPIENT_SHA256 --entrypoint python \
+            "$image" -I -B /reference_fixture_driver.py "$AGE_RECIPIENT" > "$work/output.tar.age" 2>/dev/null; then
+            echo '::error::The exact no-network seed-42 generator or sealed transfer refused.' >&2
+            exit 1
+          fi
+          [[ "$(head -n 1 "$work/output.tar.age")" == 'age-encryption.org/v1' ]]
+          bytes="$(wc -c < "$work/output.tar.age")"
+          (( bytes > 10240 && bytes <= 4004096 ))
+          digest="$(sha256sum "$work/output.tar.age" | awk '{print $1}')"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          # Destination precondition and hard-link make publication no-overwrite.
+          ln -T -- "$work/output.tar.age" "$artifact"
+          printf 'file=%s\nsha256=%s\n' "$artifact" "$digest" >> "$GITHUB_OUTPUT"
+          printf 'OCI child %s; raw generator %s; recipient %s; encrypted payload sha256:%s (%s bytes)\n' \
+            "$OCI_MANIFEST" "$GENERATOR_SHA256" "$AGE_RECIPIENT_SHA256" "$digest" "$bytes"
+
+      - name: Upload ciphertext only for one day
+        id: seal
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trail-astro-seed42-${{ github.run_id }}-${{ github.run_attempt }}-age
+          path: ${{ steps.generate.outputs.file }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: false
+
+      - name: Record public custody identifiers
+        env:
+          ARTIFACT_ID: ${{ steps.seal.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.seal.outputs.artifact-digest }}
+          CIPHERTEXT_DIGEST: ${{ steps.generate.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          archive_digest="${ARTIFACT_DIGEST#sha256:}"
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$archive_digest" =~ ^[0-9a-f]{64}$ && "$CIPHERTEXT_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf 'Artifact %s archive sha256:%s; ciphertext sha256:%s\n' "$ARTIFACT_ID" "$archive_digest" "$CIPHERTEXT_DIGEST"
+
+      - name: Remove only this run's local ciphertext
+        if: ${{ always() && steps.generate.outputs.file != '' }}
+        env:
+          SEALED_FILE: ${{ steps.generate.outputs.file }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_NUMBER" == 1 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$SEALED_FILE" == "$RUNNER_TEMP/trail-astro-seed42-$GITHUB_RUN_ID-1.tar.age" && ! -L "$SEALED_FILE" ]]
+          rm -f -- "$SEALED_FILE"
