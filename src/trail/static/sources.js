@@ -492,13 +492,19 @@ export function createSourceManager({document: doc = document, basePath, getStat
       workspace.addEventListener("change", loadCatalogue); query.control.addEventListener("input", render); await loadCatalogue();
     }
   }
+  function runFileBasename(label) {
+    // The inspected, owner-visible label is eligible only as a complete FITS basename.
+    // Never derive one from an ARC path, URL, or the ordinary truncated display label.
+    return typeof label === "string" && label.length <= 120 && label === label.trim()
+      && /^[a-z0-9_][a-z0-9._ ()+-]*\.(?:fits?|fts)(?:\.(?:fz|gz))?$/i.test(label) ? label : "";
+  }
   use.addEventListener("click", () => {
     if (!selected || !chosenTask || use.disabled) return;
     const source = selected.source;
     const binding = {sourceId: source.id, label: String(source.label || "Data sample").slice(0, 120)};
     if (runFile) {
       if (!sourceId(binding.sourceId) || selected.compatibility?.status !== "compatible" ||
-          !runFile.current() || !runFile.confirm(binding)) {
+          !runFile.current() || !runFile.confirm(binding, runFileBasename(source.label))) {
         status.textContent = "The saved pipeline changed. Reopen its file picker."; return;
       }
       dialog.close(); return;

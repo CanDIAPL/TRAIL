@@ -1,4 +1,4 @@
-import {clone, draftConfiguration, draftSamples, connect, edgeKey, inputLabel, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
+import {clone, draftConfiguration, draftSamples, connect, edgeKey, inputLabel, outputKey, outputLabel, outputPath as validateOutputPath, outputReference, resolveOutput, resolveInput, emptyGraph, externalInput, graphArrayError, graphRequest, importDraft, inputValue, latestRequest, localValidation, removeTask, renameTask, taskFromTool, validateSlices} from "./graph-model.js";
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
@@ -104,7 +104,9 @@ export function createTrailApp(doc = document, browser = window) {
     onAdd: (item, workspaceId, position) => addSource(item, workspaceId, position)});
   function documentValue() {return {...graphRequest(state.graph), layout: {nodes: clone(state.positions), outputPaths: clone(state.outputPaths)}, configuration: clone(state.configuration), samples: clone(state.samples)};}
   function openDocument(value) {const imported = importDraft(value); drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths, configuration: imported.configuration || {parameters: {}, inputs: {}}, samples: imported.samples || {}}); switchView("canvas");}
-  const library = createPipelineLibrary({document: doc, apiPath, request, getDocument: documentValue, onOpen: openDocument, onStatus: status, isAuthenticated: () => state.authenticated});
+  const library = createPipelineLibrary({document: doc, apiPath, request, getDocument: documentValue, onOpen: openDocument,
+    onStatus: status, isAuthenticated: () => state.authenticated,
+    onActiveChange: () => {if (!currentFileReview(savedFileReview)) clearRunFileNames();}});
 
   function snapshot() {return {graph: clone(state.graph), positions: clone(state.positions), outputPaths: clone(state.outputPaths), configuration: clone(state.configuration), samples: clone(state.samples)};}
   function remember(value = snapshot()) {history.push(value); if (history.length > 40) history.shift(); future.length = 0;}
@@ -123,6 +125,7 @@ export function createTrailApp(doc = document, browser = window) {
     state.configuration = draftConfiguration(next, retained);
     state.samples = draftSamples(next, Object.fromEntries(Object.entries(samples || {}).filter(([id]) => next.tasks.some(task => task.id === id && task.adapter === "candiapl.source.v1")))); state.samplePreview = null; canvas.preview(null);
     state.graph = next; state.positions = positions; state.outputPaths = outputPaths.filter(from => next.tasks.some(task => task.id === from.task && task.outputs.some(port => port.name === from.output))); state.revision++;
+    clearRunFileNames();
     state.validation = null; state.compiling = false;
     validationRequest.invalidate(); compilationRequest.invalidate(); clearGenerated();
     state.runAttempt = null;
@@ -214,6 +217,31 @@ export function createTrailApp(doc = document, browser = window) {
     commit({...state.graph, connections: state.graph.connections.map(item => edgeKey(item) === key ? next : item)});
     canvas.focusInput(edge.to); status("Converter removed. Review the connection types.");
   }
+  function conversionEndpointLabels(edge, offer, fallback) {
+    const label = (endpoint, output, offered, otherwise) => {
+      if (!endpoint.path?.length) return {text: offered || otherwise};
+      const fullName = output ? outputLabel(endpoint) : inputLabel(endpoint), chars = [...fullName];
+      const name = chars.length > 76 ? chars.slice(0, 27).join("") + "…" + chars.slice(-44).join("") : fullName;
+      const task = state.graph.tasks.find(item => item.id === endpoint.task);
+      const selected = output
+        ? resolveOutput(task?.outputs.find(port => port.name === endpoint.output), endpoint)
+        : resolveInput(task?.inputs.find(port => port.name === endpoint.input), endpoint);
+      // An unresolved endpoint retains its path, never a parent or guessed unit.
+      const port = selected.known ? selected.port : null;
+      const type = port && (offered || displayType(port)), units = port?.units;
+      const suffix = type ? " · " + type + (units && !type.split(" · ").includes(units) ? " · " + units : "") : "";
+      return {text: name + suffix, full: fullName + suffix};
+    };
+    return {source: label(edge.from, true, offer?.sourceLabel, fallback.source),
+      target: label(edge.to, false, offer?.targetLabel, fallback.target)};
+  }
+  function describeConversionEndpoints(flow, {source, target}) {
+    if (!source.full && !target.full) return;
+    if (source.full) flow.children[0].title = source.full;
+    if (target.full) flow.children[2].title = target.full;
+    flow.setAttribute("role", "group");
+    flow.setAttribute("aria-label", (source.full || source.text) + " to " + (target.full || target.text));
+  }
   function openConversionPrompt(key, point) {
     closeConversionPrompt(false);
     const index = state.graph.connections.findIndex(edge => edgeKey(edge) === key), edge = state.graph.connections[index], result = edgeDiagnostics(index), offer = result?.offer;
@@ -231,7 +259,9 @@ export function createTrailApp(doc = document, browser = window) {
     const heading = el("div", "conversion-prompt-heading"), title = el("h2", "", editing ? "Conversion" : "Add converter?"); title.id = "conversion-prompt-title";
     const close = btn("", "close", "icon-button ghost"); close.setAttribute("aria-label", "Dismiss conversion choice"); close.addEventListener("click", () => closeConversionPrompt());
     heading.append(title, close);
-    const types = el("div", "conversion-types"); types.append(el("span", "", offer?.sourceLabel || "Output"), icon("arrow-right", doc), el("span", "", offer?.targetLabel || "Input"));
+    const labels = conversionEndpointLabels(edge, offer, {source: "Output", target: "Input"});
+    const types = el("div", "conversion-types"); types.append(el("span", "", labels.source.text), icon("arrow-right", doc), el("span", "", labels.target.text));
+    describeConversionEndpoints(types, labels);
     const modeLabel = el("label", "conversion-execution", "Run"), mode = el("select");
     mode.setAttribute("aria-label", "Conversion execution"); mode.dataset.conversionExecution = "";
     for (const [value, label] of [["inline", "In wrapper"], ["per-slice", "Separate step per slice"]]) {const option = el("option", "", label); option.value = value; mode.append(option);}
@@ -284,8 +314,9 @@ export function createTrailApp(doc = document, browser = window) {
     (editing ? mode.disabled ? close : mode : add).focus({preventScroll: true});
   }
   function openOperationsPrompt(key, edge, offer, point) {
+    const labels = conversionEndpointLabels(edge, offer, {source: outputLabel(edge.from), target: inputLabel(edge.to)});
     const {panel, focus} = createOperationsEditor({document: doc, edge,
-      labels: {source: offer?.sourceLabel || outputLabel(edge.from), target: offer?.targetLabel || inputLabel(edge.to)},
+      labels: {source: labels.source.text, target: labels.target.text},
       onClose: () => closeConversionPrompt(),
       onRemove: () => removeConversion(key),
       onSave: conversion => {
@@ -299,6 +330,7 @@ export function createTrailApp(doc = document, browser = window) {
         status("Operations saved. TRAIL checks the resulting type before running.");
       },
     });
+    describeConversionEndpoints(panel.querySelector(".conversion-types"), labels);
     const anchor = point || canvas.connectionAnchor(edge.to) || {clientX: 220, clientY: 180};
     doc.body.append(panel);
     const dispose = keepOperationsInViewport(panel, browser, anchor);
@@ -867,7 +899,7 @@ export function createTrailApp(doc = document, browser = window) {
     if ($("run-dialog").open) return;
     runDialogTurn++; stageRunHold.clear(); currentStageHold = null;
     runModelVersion++; clearCustomRunChoice();
-    if (!suspendedRunDialog) savedFileReview = null;
+    if (!suspendedRunDialog) {clearRunFileNames(); savedFileReview = null;}
   });
   function runSubmissionContext(record = library.active()) {
     return JSON.stringify([state.ownerEpoch, state.revision, runDialogVersion, runInputVersion, runModelVersion,
@@ -983,7 +1015,10 @@ export function createTrailApp(doc = document, browser = window) {
       const id = field.binding?.taskId, task = tasks.get(id);
       if (field.binding?.kind !== "source" || task?.adapter !== "candiapl.source.v1" || task.outputs[0]?.type !== "file") continue;
       if (inputs.has(id)) return null;
-      inputs.set(id, {task, label: typeof field.label === "string" && field.label.trim() ? field.label.trim().slice(0, 120) : id.replaceAll("_", " ")});
+      const originalId = state.configuration.parameters[id]?.sourceId;
+      const savedId = record.document?.configuration?.parameters?.[id]?.sourceId;
+      inputs.set(id, {task, originalId, savedId,
+        label: typeof field.label === "string" && field.label.trim() ? field.label.trim().slice(0, 120) : id.replaceAll("_", " ")});
     }
     return inputs.size ? {origin, inputs, changes: new Map(), marks: new Map(), controls: new Map(), displayedScience: new Map(),
       owner: state.ownerEpoch, revision: state.revision, dialog: runDialogVersion} : null;
@@ -1004,13 +1039,17 @@ export function createTrailApp(doc = document, browser = window) {
     ["denied", "File is not accessible in the current workspace."],
     ["incompatible", "FITS metadata does not match this input."],
   ]);
+  const runFileChoiceNote = "Selected for this run";
+  function clearRunFileNames() {
+    for (const {changed} of savedFileReview?.controls.values() || []) changed.textContent = runFileChoiceNote;
+  }
   const declaredFits = port => port?.type === "file" &&
     (port.fileSchema?.format === "fits" || port.nestedSchema?.fileSchema?.format === "fits" ||
       /^(?:application\/(?:x-)?fits|image\/fits)$/i.test(port.mediaType || ""));
   function updateSavedFitsMark(review, taskId) {
     const mark = review.marks.get(taskId), control = review.controls.get(taskId)?.check;
     if (!control) return;
-    const outcome = mark?.id === currentRunSourceId(taskId) ? mark.outcome : "";
+    const outcome = mark && mark.id === currentRunSourceId(taskId) ? mark.outcome : "";
     control.textContent = savedFitsProblem.get(outcome) ||
       (outcome === "observed" ? "FITS metadata checked." : outcome === "unknown" ? "Could not confirm metadata." : "");
     control.hidden = !control.textContent;
@@ -1032,6 +1071,8 @@ export function createTrailApp(doc = document, browser = window) {
         // very same selection. Only verified metadata or re-selection can.
         if (outcome !== "unknown" || previous?.id !== id || !savedFitsProblem.has(previous.outcome))
           review.marks.set(taskId, {id, outcome});
+        const slot = review.inputs.get(taskId);
+        if (slot?.originalId === id) slot.originalMark = review.marks.get(taskId);
         updateSavedFitsMark(review, taskId);
       }
       note.textContent = [...review.marks.values()].some(({outcome}) => savedFitsProblem.has(outcome))
@@ -1059,27 +1100,57 @@ export function createTrailApp(doc = document, browser = window) {
     const title = el("h3", "", "Saved file inputs");
     const choices = el("div", "run-input-grid");
     section.append(title, el("p", "muted", "Changes apply to this run only."), choices);
-    for (const {task, label} of review.inputs.values()) {
+    for (const input of review.inputs.values()) {
+      const {task, label, originalId, savedId} = input;
       const row = el("div", "saved-run-file-slot");
-      const bound = currentRunSourceId(task.id);
-      const selectFile = btn((bound ? "Review " : "Choose ") + label, "database", "compact");
+      const selectFile = btn((originalId ? "Review " : "Choose ") + label, "database", "compact");
       selectFile.dataset.runFile = task.id;
-      const changed = el("small", "muted", "Selected for this run"); changed.hidden = true;
+      const saved = Boolean(originalId && originalId === savedId);
+      const restore = btn(saved ? "Restore saved file" : "Undo run-only choice", "undo", "compact ghost");
+      restore.dataset.restoreRunFile = task.id;
+      restore.setAttribute("aria-label", saved ? "Restore saved " + label + " file" : "Undo run-only " + label + " choice");
+      restore.hidden = true;
+      const changed = el("small", "muted", runFileChoiceNote); changed.hidden = true;
+      changed.style.overflowWrap = "anywhere";
       const check = el("small", "muted"); check.hidden = true;
-      review.controls.set(task.id, {selectFile, check});
-      row.append(selectFile, changed, check); choices.append(row);
+      review.controls.set(task.id, {selectFile, check, changed});
+      row.append(selectFile, changed, check, restore); choices.append(row);
+      const current = () => currentFileReview(review) && $("run-dialog").open &&
+        $("run-mode").value === "single" && !state.submitting &&
+        state.configuration.parameters[task.id]?.sourceId === originalId;
+      const stale = () => inline("run-status", "The saved pipeline changed. Reopen Run to review its files.", true);
+      const updateSelection = (basename = "") => {
+        selectFile.querySelector("span").textContent = (currentRunSourceId(task.id) ? "Review " : "Choose ") + label;
+        restore.hidden = changed.hidden = !review.changes.has(task.id);
+        changed.textContent = !changed.hidden && basename && declaredFits(task.outputs[0])
+          ? runFileChoiceNote + ": " + basename : runFileChoiceNote;
+        updateSavedFitsMark(review, task.id);
+        if (review.checkNote && !review.checking) review.checkNote.textContent = [...review.marks].some(([id, mark]) =>
+          mark.id === currentRunSourceId(id) && savedFitsProblem.has(mark.outcome)) ? "Review the marked files before running." : "";
+      };
+      restore.addEventListener("click", () => {
+        if (!current()) return stale();
+        if (!review.changes.delete(task.id)) return;
+        // Undo is not a fresh inspection. Retain the verdict for the exact
+        // returned source, including a confirmed stale or inaccessible file.
+        if (input.originalMark && input.originalMark.id === originalId) review.marks.set(task.id, input.originalMark);
+        else review.marks.delete(task.id);
+        clearChangedRunChoice();
+        updateSelection();
+        selectFile.focus({preventScroll: true});
+      });
       selectFile.addEventListener("click", () => {
-        const current = () => currentFileReview(review) && $("run-dialog").open &&
-          $("run-mode").value === "single" && !state.submitting;
-        if (!current()) {inline("run-status", "The saved pipeline changed. Reopen Run to review its files.", true); return;}
-        sources.openRunFile(task, {label, previous: currentRunSourceId(task.id), current, confirm: binding => {
+        if (!current()) return stale();
+        sources.openRunFile(task, {label, previous: currentRunSourceId(task.id), current, confirm: (binding, basename) => {
           if (!current()) return false;
-          if (binding.sourceId === state.configuration.parameters[task.id]?.sourceId) review.changes.delete(task.id);
-          else review.changes.set(task.id, binding.sourceId);
+          if (binding.sourceId === originalId) {
+            review.changes.delete(task.id);
+            // Unlike Undo, the picker just validated this exact selection.
+            input.originalMark = undefined;
+          } else review.changes.set(task.id, binding.sourceId);
+          review.marks.delete(task.id);
           clearChangedRunChoice();
-          selectFile.querySelector("span").textContent = "Review " + label;
-          changed.hidden = !review.changes.has(task.id);
-          review.marks.delete(task.id); updateSavedFitsMark(review, task.id);
+          updateSelection(basename);
           return true;
         }});
       });
@@ -1087,7 +1158,7 @@ export function createTrailApp(doc = document, browser = window) {
     const fits = [...review.inputs.values()].filter(({task}) => declaredFits(task.outputs[0]));
     if (outputPath && fits.length && fits.length <= 8) {
       const toolbar = el("div", "run-access-actions");
-      const note = el("p", "inline-status");
+      const note = review.checkNote = el("p", "inline-status");
       const check = btn("Check saved FITS", "activity", "compact ghost");
       note.setAttribute("role", "status"); toolbar.append(check);
       check.addEventListener("click", () => {
@@ -1104,6 +1175,7 @@ export function createTrailApp(doc = document, browser = window) {
   function openRun() {
     if (resumeRunDialog()) return;
     if (!state.validation?.runnable || state.validating || state.submitting) return;
+    clearRunFileNames();
     runDialogTurn++; runDialogVersion++; stageRunHold.clear(); currentStageHold = null; clearCustomRunChoice();
     $("run-name").value = state.graph.id; $("run-mode").value = "single"; $("run-item-id").value = "item-1"; $("run-bulk-json").value = ""; runMode();
     $("run-inputs").replaceChildren(); $("run-parameters").replaceChildren(); scienceRunEditors.clear();
@@ -1338,6 +1410,7 @@ export function createTrailApp(doc = document, browser = window) {
 
   function resetAccount(account) {
     stageRunHold.clear(); currentStageHold = null;
+    clearRunFileNames();
     unconfirmedSavedRun = null; savedFileReview = null; clearSuspendedRun();
     if (runRecoveryActions) runRecoveryActions.hidden = true;
     state.ownerEpoch++; state.account = account; state.authenticated = !!account;

@@ -5,6 +5,13 @@ set -euo pipefail
 sha="${1:?full source SHA required}"
 archive="${2:?source archive required}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 2
+resident_image=''
+if [[ $# == 4 && "$3" == --resident-image && "$4" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  resident_image="$4"
+elif [[ $# != 2 ]]; then
+  echo 'Expected SHA ARCHIVE [--resident-image sha256:<exact local OCI index>].' >&2
+  exit 2
+fi
 root=/opt/trail-staging
 [[ "$(hostname -s)" = trail-staging ]] || { echo 'Wrong deployment host.' >&2; exit 2; }
 # A hung build can be stopped before Compose is touched; do not time out activation.
@@ -23,6 +30,65 @@ report_phase lock "$phase_started"
 phase_started=$SECONDS
 release="$root/releases/$sha"
 image="local/candiapl-trail:sha-$sha"
+docker_cli=(docker)
+
+verify_resident_image() {
+  local expected_ref="docker.io/$image" info metadata layers chain_ids chain parent ready snapshot
+  local root_dir driver os arch address namespace
+  local ctr_cli=(ctr --address /run/containerd/containerd.sock --namespace moby --timeout 10s --connect-timeout 2s)
+  # Verify native readiness in the same local engine used to perform Compose.
+  info="$(timeout --kill-after=2s 10s "${docker_cli[@]}" info --format '{{.DockerRootDir}}|{{.Driver}}|{{.OSType}}|{{.Architecture}}|{{.Containerd.Address}}|{{.Containerd.Namespaces.Containers}}')" || return 1
+  [[ "$info" != *$'\n'* ]] || return 1
+  IFS='|' read -r root_dir driver os arch address namespace <<<"$info"
+  [[ "$root_dir|$driver|$os|$namespace" == '/var/lib/docker|overlayfs|linux|moby' &&
+     ( "$arch" == x86_64 || "$arch" == amd64 ) ]] || return 1
+  if [[ "$address" == /var/run/containerd/containerd.sock ]]; then
+    address="$(readlink -f -- "$address")" || return 1
+  fi
+  [[ "$address" == /run/containerd/containerd.sock ]] || return 1
+  metadata="$(timeout --kill-after=2s 10s "${docker_cli[@]}" image inspect --format '{{.Id}}|{{.Os}}|{{.Architecture}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{index .Config.Labels "ca.candiapl.environment"}}|{{json .RootFS.Layers}}' "$image")" || return 1
+  [[ "${metadata%|*}" == "$resident_image|linux|amd64|$sha|staging" ]] || return 1
+  layers="${metadata##*|}"
+  chain_ids="$(python3 -I -B -c '
+import hashlib, json, re, sys
+diffs = json.loads(sys.argv[1])
+if not isinstance(diffs, list) or not diffs or any(not isinstance(d, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in diffs):
+    raise SystemExit(1)
+chain = parent = ""
+for diff in diffs:
+    parent, chain = chain, ("sha256:" + hashlib.sha256(f"{chain} {diff}".encode("ascii")).hexdigest() if chain else diff)
+print(chain, parent)
+' "$layers")" || return 1
+  read -r chain parent <<<"$chain_ids"
+
+  # A single native row must bind the full ref, exact index, complete content
+  # and unpack readiness. A successful command with no match is not proof.
+  ready="$("${ctr_cli[@]}" images check --snapshotter overlayfs "name==$expected_ref")" || return 1
+  LC_ALL=C awk -v ref="$expected_ref" -v digest="$resident_image" '
+    NR==1 { header=($1=="REF" && $2=="TYPE" && $3=="DIGEST" && $4=="STATUS" && $5=="SIZE" && $6=="UNPACKED" && NF==6) }
+    NR==2 { split($5, counts, /[()\/]/); ready=($1==ref && $2=="application/vnd.oci.image.index.v1+json" && $3==digest &&
+      $4=="complete" && $5 ~ /^\([1-9][0-9]*\/[1-9][0-9]*\)$/ && counts[2]==counts[3] && $NF=="true") }
+    END { exit !(NR==2 && header && ready) }
+  ' <<<"$ready" || return 1
+  snapshot="$("${ctr_cli[@]}" snapshots --snapshotter overlayfs info "$chain")" || return 1
+  python3 -I -B -c '
+import json, sys
+s = json.load(sys.stdin)
+if not isinstance(s, dict) or (s.get("Name"), s.get("Parent", "")) != tuple(sys.argv[1:]) or s.get("Kind") not in (3, "Committed"):
+    raise SystemExit(1)
+' "$chain" "$parent" <<<"$snapshot"
+}
+
+if [[ -n "$resident_image" ]]; then
+  # A caller's platform, context or environment cannot replace the selected
+  # image or override the existing rollback env file in this mode.
+  unset DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_API_VERSION DOCKER_DEFAULT_PLATFORM TRAIL_STAGING_IMAGE
+  docker_cli=(docker --host unix:///var/run/docker.sock)
+  if ! verify_resident_image; then
+    echo 'TRAIL staging resident image refused: exact revision and committed local OCI layers could not be verified. No build or activation attempted.' >&2
+    exit 3
+  fi
+fi
 install -d -m 0755 "$root/releases" "$release"
 install -d -m 0700 -o 65532 -g 65532 "$root/state"
 test -s "$root/secrets/trail.env"
@@ -39,7 +105,9 @@ if [ ! -f "$release/.source-complete" ]; then
 fi
 report_phase prepare "$phase_started"
 phase_started=$SECONDS
-if ! docker image inspect "$image" >/dev/null 2>&1; then
+if [[ -n "$resident_image" ]]; then
+  echo 'TRAIL staging: reusing the verified resident staging image; no build.'
+elif ! docker image inspect "$image" >/dev/null 2>&1; then
   echo 'TRAIL staging: building exact revision with the host BuildKit cache.'
   build_rc=0
   timeout --kill-after=5s 550s docker build --pull --progress=plain --build-arg "BUILD_COMMIT=$sha" \
@@ -59,19 +127,27 @@ else
 fi
 report_phase build "$phase_started"
 phase_started=$SECONDS
-id=$(docker image inspect --format '{{.Id}}' "$image")
-revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")
-environment=$(docker image inspect --format '{{index .Config.Labels "ca.candiapl.environment"}}' "$id")
-[[ "$revision" = "$sha" && "$environment" = staging && "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 3
+if [[ -n "$resident_image" ]]; then
+  # Refuse a post-check retag without selecting its replacement; Compose
+  # receives the exact immutable ID rather than the mutable staging tag.
+  current_image="$(timeout --kill-after=2s 10s "${docker_cli[@]}" image inspect --format '{{.Id}}' "$image")" || exit 3
+  [[ "$current_image" == "$resident_image" ]] || exit 3
+  id="$resident_image"
+else
+  id=$(docker image inspect --format '{{.Id}}' "$image")
+  revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$id")
+  environment=$(docker image inspect --format '{{index .Config.Labels "ca.candiapl.environment"}}' "$id")
+  [[ "$revision" = "$sha" && "$environment" = staging && "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 3
+fi
 printf 'TRAIL_STAGING_IMAGE=%s\n' "$id" > "$release/.deployment.env"
 chmod 0600 "$release/.deployment.env"
 previous=''
 if [ -L "$root/current" ]; then previous=$(readlink -f "$root/current"); fi
-compose=(docker compose --project-name candiapl-trail-staging --env-file "$release/.deployment.env" -f "$release/deploy/arbutus/compose.yaml")
+compose=("${docker_cli[@]}" compose --project-name candiapl-trail-staging --env-file "$release/.deployment.env" -f "$release/deploy/arbutus/compose.yaml")
 "${compose[@]}" config --quiet
 restore_previous() {
   if [ -n "$previous" ]; then
-    docker compose --project-name candiapl-trail-staging --env-file "$previous/.deployment.env" -f "$previous/deploy/arbutus/compose.yaml" up -d --no-build --pull never
+    "${docker_cli[@]}" compose --project-name candiapl-trail-staging --env-file "$previous/.deployment.env" -f "$previous/deploy/arbutus/compose.yaml" up -d --no-build --pull never
   else
     "${compose[@]}" down
   fi

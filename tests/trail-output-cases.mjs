@@ -542,3 +542,107 @@ test('known output descriptions appear as plain text and clear on field change',
     assert.equal(runtime.calls.some(call=>call.url.endsWith('/jobs')&&call.method==='POST'),false);
   } finally {runtime.restore();}
 });
+
+test('the reopened inline converter identifies exact nested endpoints and only schema-declared units', async () => {
+  const settings = port('settings', 'object', {nestedSchema: {type: 'object', properties: {
+    pointing: {type: 'object', properties: {ra: {type: 'number', units: 'deg'}}},
+    metrics: {type: 'object', properties: {chi2: {type: ['number', 'null']}}},
+  }}});
+  const adapters = [tools[0], {...tools[1], inputs: [settings]}];
+  const inputHandle = (runtime, path) => runtime.doc.querySelectorAll('.port-dot.input')
+    .find(node => node.dataset.port === 'settings' && node.dataset.path === JSON.stringify(path));
+  const connectNested = (runtime, sourcePath, targetPath) => {
+    const source = dot(runtime, sourcePath), target = inputHandle(runtime, targetPath);
+    assert.ok(source && target, 'both genuine nested handles are mounted');
+    source.dispatch('click', {detail: 0});
+    target.dispatch('click', {detail: 0});
+    runtime.paint();
+  };
+  const open = (runtime, index) => {
+    runtime.doc.querySelector('[data-connection-index="' + index + '"]').click();
+    const panel = runtime.doc.querySelector('.operations-prompt');
+    assert.ok(panel, 'the existing inline operations editor opens from the wire');
+    return panel;
+  };
+  const labels = panel => panel.querySelector('.conversion-types').querySelectorAll('span').map(node => node.textContent);
+  const expected = ['AstroPhot.fit.target.ra · Number · deg', 'Consumer.settings.pointing.ra · Number · deg'];
+  const findButton = (panel, name) => panel.querySelectorAll('button').find(node => node.textContent === name);
+
+  let saved;
+  const runtime = await boot(adapters);
+  try {
+    addTools(runtime);
+    expand(runtime, ['target']);
+    labelled(runtime, 'Explore fields of input Consumer.settings').click();
+    labelled(runtime, 'Inspect input Consumer.settings.pointing').click();
+    assert.match(dot(runtime, ['target', 'ra']).closest('.output-tree-row').textContent, /Number · deg/);
+    assert.match(inputHandle(runtime, ['pointing', 'ra']).closest('.output-tree-row').textContent, /Number · deg/);
+    connectNested(runtime, ['target', 'ra'], ['pointing', 'ra']);
+    labelled(runtime, 'Inspect input Consumer.settings.metrics').click();
+    connectNested(runtime, ['chi2_ndf'], ['metrics', 'chi2']);
+    await runtime.timers();
+
+    const panel = open(runtime, 0);
+    assert.deepEqual(labels(panel), expected);
+    findButton(panel, 'Add stage').click();
+    const kind = labelled(runtime, 'Stage 1, operation 1 type');
+    kind.value = 'offset'; kind.dispatch('change');
+    const amount = labelled(runtime, 'Stage 1, operation 1 amount');
+    amount.value = '0.5'; amount.dispatch('input');
+    findButton(panel, 'Apply').click();
+    saved = await exportDraft(runtime);
+    assert.deepEqual(saved.pipeline.connections, [
+      {from: from(['target', 'ra']), to: {task: 'Consumer', input: 'settings', path: ['pointing', 'ra']},
+        conversion: {kind: 'operations', version: 1, execution: 'inline', stages: [[{op: 'offset', path: [], value: 0.5}]]}},
+      {from: from(['chi2_ndf']), to: {task: 'Consumer', input: 'settings', path: ['metrics', 'chi2']}},
+    ]);
+    assert.deepEqual(saved.pipeline.tasks[0].outputs[0].nestedSchema, fitSchema);
+    assert.deepEqual(saved.pipeline.tasks[1].inputs[0].nestedSchema, settings.nestedSchema);
+  } finally {runtime.restore();}
+
+  const reopened = await boot(adapters);
+  try {
+    await importFile(reopened, saved);
+    await reopened.timers();
+    assert.deepEqual((await exportDraft(reopened)).pipeline.connections, saved.pipeline.connections,
+      reopened.doc.getElementById('app-status').textContent);
+    assert.ok(dot(reopened, ['target', 'ra']), 'a fresh builder restores the nested output handle');
+    assert.ok(inputHandle(reopened, ['pointing', 'ra']), 'a fresh builder restores the nested input handle');
+    const converted = open(reopened, 0);
+    assert.deepEqual(labels(converted), expected);
+    const flow = converted.querySelector('.conversion-types');
+    assert.equal(flow.getAttribute('role'), 'group');
+    assert.equal(flow.getAttribute('aria-label'), expected.join(' to '));
+    assert.equal(labelled(reopened, 'Stage 1, operation 1 amount').value, '0.5');
+    labelled(reopened, 'Close operations').click();
+    assert.deepEqual(labels(open(reopened, 1)), ['AstroPhot.fit.chi2_ndf · Number', 'Consumer.settings.metrics.chi2 · Number'],
+      'the legacy metric has its name, but no fabricated unit');
+    labelled(reopened, 'Close operations').click();
+    assert.deepEqual(await exportDraft(reopened), saved, 'inspection never rewrites the draft or its conversion');
+
+    const ambiguous = clone(saved);
+    ambiguous.pipeline.tasks[0].outputs[0].nestedSchema.properties.target.properties.ra = {
+      anyOf: [{type: 'number', units: 'deg'}, {type: 'number', units: 'rad'}],
+    };
+    await importFile(reopened, ambiguous);
+    await reopened.timers();
+    assert.deepEqual(labels(open(reopened, 0)), ['AstroPhot.fit.target.ra', 'Consumer.settings.pointing.ra · Number · deg'],
+      'an unresolved source keeps its field identity, not either candidate unit');
+    assert.deepEqual((await exportDraft(reopened)).pipeline.connections, saved.pipeline.connections);
+    labelled(reopened, 'Close operations').click();
+
+    const long = clone(saved), longKey = 'private_model_' + 'nested_region_'.repeat(8) + 'right_ascension';
+    const properties = long.pipeline.tasks[0].outputs[0].nestedSchema.properties.target.properties;
+    properties[longKey] = clone(properties.ra);
+    long.pipeline.connections[0].from.path = ['target', longKey];
+    await importFile(reopened, long);
+    await reopened.timers();
+    const longFlow = open(reopened, 0).querySelector('.conversion-types');
+    const fullSource = outputLabel(long.pipeline.connections[0].from) + ' · Number · deg';
+    assert.match(longFlow.children[0].textContent, /….*right_ascension · Number · deg$/);
+    assert.ok(longFlow.children[0].textContent.length < fullSource.length);
+    assert.equal(longFlow.children[0].title, fullSource);
+    assert.equal(longFlow.getAttribute('aria-label'), fullSource + ' to ' + expected[1]);
+    assert.ok(reopened.calls.every(call => !call.url.endsWith('/jobs') || call.method !== 'POST'));
+  } finally {reopened.restore();}
+});

@@ -21,11 +21,11 @@ const reference={id,revision:4,collection:"private",contentHash:"a".repeat(64)};
 const record={...reference,name:"Exact saved fixture",document,owned:true,
   inputs:[{key:"limit",binding:{kind:"configuration",taskId:"science",parameterPath:["limit"]}}]};
 const response=(body,status=200)=>({ok:status<400,status,json:async()=>body});
-async function fixture({hold=false,saved=record,installed=[adapter],validate=null,tableInspection=null,fileInspection=null,accountCheck=null,postReply=null,jobList=[],useMockPrivateHead=false,sourcePicker=null}={}){
-  const posts=[],reads=[],inspections=[],libraryWrites=[];
+async function fixture({hold=false,saved=record,installed=[adapter],validate=null,tableInspection=null,fileInspection=null,accountCheck=null,postReply=null,jobList=[],useMockPrivateHead=false,beforePrivateSave=null,sourcePicker=null}={}){
+  const posts=[],reads=[],inspections=[],libraryWrites=[],requests=[];
   let privateHead=saved;
   const rt=fixtureRuntime(html.replace('data-session-path=""','data-session-path="'+prefix+'/session"'),async(url,init={})=>{
-    const method=init.method||"GET";
+    const method=init.method||"GET"; requests.push([method,url]);
     if(url===prefix+"/session")return response(accountCheck ? accountCheck() : {schemaVersion:1,authenticated:true,sessionEpoch:"a".repeat(64)});
     if(url==="/workspace/session/identity")return response({csrf_token:"synthetic-csrf"});
     if(sourcePicker&&url==="/workspace/api/ide/tree"&&method==="POST"){
@@ -61,6 +61,7 @@ async function fixture({hold=false,saved=record,installed=[adapter],validate=nul
     if(url.startsWith(prefix+"/pipelines?")){reads.push("library");return response({pipelines:[saved]});}
     if(url===prefix+"/pipelines/"+saved.id&&method==="GET"){reads.push("record");return response({pipeline:privateHead});}
     if(url===prefix+"/pipelines/"+saved.id&&method==="PUT"&&useMockPrivateHead){
+      if(beforePrivateSave)await beforePrivateSave();
       const body=JSON.parse(init.body);libraryWrites.push(body);
       assert.equal(body.expectedRevision,privateHead.revision);
       assert.deepEqual(body.document,privateHead.document);
@@ -99,7 +100,7 @@ async function fixture({hold=false,saved=record,installed=[adapter],validate=nul
   const settings=()=>node("run-parameters").querySelector("textarea");
   const edit=(value,dispatch=true)=>{settings().value=JSON.stringify(value);if(dispatch)node("run-dialog").dispatch("input",{target:settings()});};
   const submit=()=>node("run-form").dispatch("submit");
-  return {rt,node,button,actions,settle,choose,open,edit,settings,submit,posts,reads,inspections,libraryWrites};
+  return {rt,node,button,actions,settle,choose,open,edit,settings,submit,posts,reads,inspections,libraryWrites,requests};
 }
 
 const ownedTable="source-"+"5".repeat(24), ownedScience="source-"+"1".repeat(24);
@@ -268,6 +269,8 @@ async function chooseFixtureFile(f,dialog,name) {
   file.click();await f.settle();
   return dialog.querySelector(".form-actions button");
 }
+const runFileChoice=(panel,role)=>panel.querySelector('[data-run-file="'+role+'"]').parentElement.querySelector("small");
+
 async function exactDraftExport(f) {
   const create=URL.createObjectURL;
   let result;
@@ -413,9 +416,13 @@ test("a saved Orchard and AstroPhot run can replace Science, Variance, Mask, and
       const use=await chooseFixtureFile(f,dialog,replacementFiles[i].name);
       assert.equal(use.disabled,false);
       assert.equal(dialog.querySelector(".form-actions .check-label").hidden,true);
+      const seen=f.requests.length;
       use.click();await f.settle();
       assert.equal(dialog.open,false);
       assert.equal(f.node("run-dialog").open,true);
+      assert.equal(f.requests.length,seen,"showing a confirmed filename needs no extra calls");
+      assert.equal(runFileChoice(panel,name).textContent,"Selected for this run: "+replacementFiles[i].name);
+      assert.equal(runFileChoice(panel,name).children.length,0,"the basename is plain text");
       assert.equal(f.posts.length,0);
       assert.equal(f.libraryWrites.length,0);
     }
@@ -433,10 +440,13 @@ test("a saved Orchard and AstroPhot run can replace Science, Variance, Mask, and
       replacementFiles.map(file=>file.id));
     assert.equal(f.actions(),null);
     assert.match(f.node("run-status").textContent,/Run access is on hold/);
-    f.node("run-close").click();
+    f.node("run-close").click();f.node("run-dialog").dispatch("close");
     assert.equal(await exactDraftExport(f),canvasBefore,"the entire draft export stays byte-identical after the run gate");
     assert.equal(f.libraryWrites.length,0,"no automatic library save or revision change");
+    for(const file of replacementFiles) assert.ok(!panel.textContent.includes(file.name),"ordinary Close also scrubs hidden names");
     f.open();
+    const reopened=f.rt.doc.querySelector(".saved-run-file-inputs");
+    for(const file of replacementFiles) assert.ok(!reopened.textContent.includes(file.name),"new Run starts with no prior replacement labels");
     await openSavedFile(f,"Science");
     assert.equal(f.inspections.at(-1).id,configuration.parameters.Science.sourceId,"a fresh run still starts with its original saved source");
     assert.equal(f.posts.length,1);
@@ -491,6 +501,156 @@ test("check four exact saved FITS files without a job; an identified stale slot 
   }finally{f.rt.restore();}
 });
 
+test("undo one run-only file without losing the other saved-run choices or the original stale verdict",async()=>{
+  const {configuration,...draft}=orchardDraft();
+  const roles=["Science","Variance","Mask","PSF"];
+  const originals=roles.map(role=>configuration.parameters[role].sourceId);
+  const f=await fixture({...draft,hold:true,sourcePicker:{files:replacementFiles},fileInspection:({id,body})=>{
+    if(id===originals[1])return response({error:"source_changed",message:"Original path remains private."},409);
+    if(originals.includes(id))return response({source:{id},inspection:{format:"fits",formatVerified:true,schemaVersion:1},
+      compatibility:{status:"compatible",fullValueCheck:false},scienceJobsCreated:0});
+    return replacementInspection({id,body});
+  }});
+  try{
+    const initial=await exactDraftExport(f);
+    f.open();f.button("Check saved FITS").click();await f.settle();await f.settle();
+    for(const [i,role] of roles.entries()){
+      const picker=await openSavedFile(f,role);
+      (await chooseFixtureFile(f,picker,replacementFiles[i].name)).click();await f.settle();
+    }
+    const controls=f.rt.doc.querySelector(".saved-run-file-inputs");
+    const restore=role=>controls.querySelector('[data-restore-run-file="'+role+'"]');
+    const undo=restore("Variance");
+    assert.ok(undo?.querySelector("svg"),"the exact replaced role can be restored with an icon+text action");
+    assert.equal(undo.textContent,"Restore saved file");
+    const before=f.inspections.length;
+    undo.click();await f.settle();
+    assert.equal(f.inspections.length,before,"undo neither opens the picker nor makes a new inspection");
+    assert.equal(restore("Variance").hidden,true);
+    assert.ok(!controls.textContent.includes("variance.fits"),"Undo removes only that exact slot's label");
+    for(const role of ["Science","Mask","PSF"]) {
+      assert.equal(restore(role).hidden,false);
+      assert.match(runFileChoice(controls,role).textContent,/Selected for this run: .+\.fits/);
+    }
+    assert.match(controls.textContent,/File changed\. Select it again/);
+    assert.doesNotMatch(controls.textContent,/Original path/);
+    f.submit();await f.settle();
+    assert.equal(f.posts.length,0,"restoring the known-stale file does not allow a job");
+    assert.match(f.node("run-status").textContent,/Review Variance/);
+
+    const picker=await openSavedFile(f,"Variance");
+    assert.equal(f.inspections.at(-1).id,originals[1]);
+    (await chooseFixtureFile(f,picker,replacementFiles[1].name)).click();await f.settle();
+    f.node("run-item-id").value="target-1";
+    f.submit();await f.settle();
+    assert.equal(f.posts.length,1);
+    const {body}=f.posts[0];
+    assert.deepEqual(body.pipelineLibrary,reference);
+    assert.deepEqual(body.pipeline,draft.saved.document.pipeline);
+    assert.equal(body.slices[0].id,"target-1");
+    assert.deepEqual(roles.map(role=>body.slices[0].parameters[role].sourceId),replacementFiles.map(file=>file.id));
+    assert.equal(await exactDraftExport(f),initial);
+    assert.equal(f.libraryWrites.length,0);
+  }finally{f.rt.restore();}
+});
+
+test("undo leaves a blank saved source blank without opening the picker",async()=>{
+  const draft=orchardDraft();
+  delete draft.saved.document.configuration.parameters.Variance;
+  const f=await fixture({...draft,hold:true,sourcePicker:{files:replacementFiles},fileInspection:replacementInspection});
+  try{
+    f.open();
+    const picker=await openSavedFile(f,"Variance");
+    (await chooseFixtureFile(f,picker,"variance.fits")).click();await f.settle();
+    const undo=f.rt.doc.querySelector('[data-restore-run-file="Variance"]');
+    assert.equal(undo?.textContent,"Undo run-only choice");
+    undo.click();
+    const review=f.rt.doc.querySelector('[data-run-file="Variance"]');
+    assert.match(review.textContent,/Choose Variance/);
+    assert.equal(undo.hidden,true);
+    f.submit();await f.settle();
+    assert.equal(f.posts.length,0);
+    assert.match(f.node("run-status").textContent,/Variance: choose data/i);
+    assert.equal(f.libraryWrites.length,0);
+  }finally{f.rt.restore();}
+});
+
+test("run-only FITS names use the complete permitted basename, not a path, and replace cleanly",async()=>{
+  const revised={...replacementFiles[0],id:"source-"+"a".repeat(24),name:"Revised science (2).FITS.fz",
+    path:"/arc/fixture-owned/revised.fits.fz"};
+  const scrubbed=[
+    "/arc/private-parent/NOT-ON-RUN.fits",
+    "C:\\private-parent\\NOT-ON-RUN.fits",
+    "<em>NOT-ON-RUN</em>.fits",
+    "P".repeat(115)+".fits/private-folder",
+  ];
+  let labelOverride;
+  const f=await fixture({...orchardDraft(),sourcePicker:{files:[...replacementFiles,revised]},fileInspection:async entry=>{
+    if(entry.id===revised.id)return response({source:{id:revised.id,label:labelOverride??revised.name,location:revised.path},
+      inspection:{format:"fits"},compatibility:{status:"compatible"}});
+    return replacementInspection(entry);
+  }});
+  try {
+    f.open();
+    const panel=f.rt.doc.querySelector(".saved-run-file-inputs");
+    const setFile=async name=>{
+      const open=await openSavedFile(f,"Science");
+      const use=await chooseFixtureFile(f,open,name);
+      assert.equal(use.disabled,false);
+      const before=f.requests.length;
+      use.click();await f.settle();
+      assert.equal(f.requests.length,before);
+    };
+    await setFile(replacementFiles[0].name);
+    await setFile(revised.name);
+    assert.equal(runFileChoice(panel,"Science").textContent,"Selected for this run: "+revised.name);
+    assert.ok(!panel.textContent.includes(replacementFiles[0].name),"replacing a file does not leave its old name");
+    for(const bad of scrubbed) {
+      labelOverride=bad;
+      await setFile(revised.name);
+      assert.equal(runFileChoice(panel,"Science").textContent,"Selected for this run");
+      assert.doesNotMatch(panel.textContent,/private-parent|NOT-ON-RUN|P{10}|private-folder|\/arc\/|source-[a-f0-9]{24}/);
+    }
+    assert.equal(f.posts.length,0);
+    assert.equal(f.libraryWrites.length,0);
+  }finally{f.rt.restore();}
+});
+
+test("run-only FITS names are scrubbed when an acknowledged revision or exact owner changes",async()=>{
+  let completeSave,epoch="a".repeat(64);
+  const draft=orchardDraft(), savedDocument=draft.saved.document;
+  savedDocument.configuration.parameters.AstroPhot={};
+  savedDocument.layout.nodes=Object.fromEntries(savedDocument.pipeline.tasks.map(({id},i)=>
+    [id,{x:48+(i%3)*310,y:65+Math.floor(i/3)*220}]));
+  const f=await fixture({...draft,useMockPrivateHead:true,
+    beforePrivateSave:()=>new Promise(resolve=>{completeSave=resolve;}),
+    accountCheck:()=>({schemaVersion:1,authenticated:true,sessionEpoch:epoch}),
+    fileInspection:replacementInspection,sourcePicker:{files:replacementFiles}});
+  try {
+    // A Save already in flight can acknowledge a different saved revision
+    // while Run is open, without ever committing a new local canvas revision.
+    f.node("save-pipeline").click();await f.settle(); assert.ok(completeSave);
+    f.open();
+    let picker=await openSavedFile(f,"Science");
+    (await chooseFixtureFile(f,picker,replacementFiles[0].name)).click();await f.settle();
+    const old=f.rt.doc.querySelector(".saved-run-file-inputs");
+    assert.equal(runFileChoice(old,"Science").textContent,"Selected for this run: "+replacementFiles[0].name);
+    completeSave();await f.settle();
+    assert.equal(f.libraryWrites.length,1,"only the deliberate synthetic save exists");
+    assert.match(f.node("app-status").textContent,/revision 5/);
+    assert.ok(!old.textContent.includes(replacementFiles[0].name),"an older acknowledged revision's label is no longer shown");
+    f.node("run-close").click();f.node("run-dialog").dispatch("close");await f.settle();f.open();
+    picker=await openSavedFile(f,"Variance");
+    (await chooseFixtureFile(f,picker,replacementFiles[1].name)).click();await f.settle();
+    const current=f.rt.doc.querySelector(".saved-run-file-inputs");
+    assert.equal(runFileChoice(current,"Variance").textContent,"Selected for this run: "+replacementFiles[1].name);
+    epoch="b".repeat(64); f.rt.browser.dispatch("focus");await f.settle();
+    assert.equal(f.node("run-dialog").open,false);
+    assert.ok(!current.textContent.includes(replacementFiles[1].name),"an owner change scrubs the name from the old dialog");
+    assert.equal(f.posts.length,0);
+  }finally{f.rt.restore();}
+});
+
 test("the saved FITS check doesn't paint an old graph/owner or try to launch a workspace",async()=>{
   let resolveOld;
   const f=await fixture({...orchardDraft(),fileInspection:(_,n)=>n===1?
@@ -523,6 +683,8 @@ test("only declared files receive the run-only picker and a changed canvas canno
     assert.equal(ready.disabled,false);
     f.node("pipeline-id").value="changed_saved_canvas";
     f.node("pipeline-id").dispatch("change"); await f.rt.timers(); await f.settle();
+    assert.ok(!f.rt.doc.querySelector(".saved-run-file-inputs").textContent.includes("science.fits"),
+      "a superseded canvas immediately drops the earlier display name");
     ready.click();
     assert.equal(variance.open,true);
     assert.match(variance.textContent,/pipeline changed/i);
