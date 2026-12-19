@@ -33,7 +33,7 @@ class ExactHeadlessEvidenceTests(unittest.TestCase):
                 revision = _revision(pair)
                 expected_cache = {ASTROPHOT: "audited-astrophot-fits-label-and-metrics-v4",
                                   THREEDACS: "audited-3dacs-header-name-and-mask-evidence-v3",
-                                  KIDNAS: "audited-kidnas-fits-science-review-v3"}
+                                  KIDNAS: "audited-kidnas-fits-output-scale-review-v4"}
                 self.assertEqual(recipe_cache_revision(revision), expected_cache[pair])
                 for identity in ({}, {"headless": False}):
                     evidence = []

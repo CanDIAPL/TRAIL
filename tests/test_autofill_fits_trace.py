@@ -229,6 +229,59 @@ class AuditedFitsHeaderTests(unittest.TestCase):
                        for row in evidence)
 
 
+    def test_3kidnas_output_scale_note_requires_both_shared_writer_sources(self):
+        from copy import deepcopy
+        from hashlib import sha256
+        from unittest.mock import patch
+        from trail import autofill_fits_profiles as profile
+        from trail.scientific_contracts import check_file_schema
+
+        paths = (profile.K_FIT, profile.K_OUT)
+        sources = {
+            path: {"gitBlob": str(index) * 40, "content": f"inert inspection fixture {index}"}
+            for index, path in enumerate(paths, 1)
+        }
+        pins = tuple((path, item["gitBlob"], sha256(item["content"].encode()).hexdigest())
+                     for path, item in sources.items())
+        _, old, old_evidence, _ = profile._kidnas()
+        with patch.object(profile, "_KIDNAS_OUTPUT_SCALE_PROOF", pins):
+            for changed in (
+                {paths[0]: sources[paths[0]]},
+                {**sources, paths[0]: {**sources[paths[0]], "gitBlob": "f" * 40}},
+                {**sources, paths[1]: {**sources[paths[1]], "content": "changed writer source"}},
+            ):
+                output, evidence = deepcopy(old), deepcopy(old_evidence)
+                profile._kidnas_written_spectral_scale(output, evidence, changed)
+                self.assertEqual(output, old)
+                self.assertEqual(evidence, old_evidence)
+
+            output, evidence = deepcopy(old), deepcopy(old_evidence)
+            profile._kidnas_written_spectral_scale(output, evidence, sources)
+        for original, prepared in zip(old, output, strict=True):
+            self.assertIn("copies the CUNIT3 label", prepared["description"])
+            new_hdu = check_file_schema(prepared["fileSchema"])["hdus"][0]
+            props = new_hdu["header"]["properties"]
+            for key in ("CRVAL3", "CDELT3"):
+                self.assertIn("multiplied by 1,000", props[key]["description"])
+                self.assertNotIn("units", props[key])
+            self.assertNotIn("fixed numeric unit", props["CUNIT3"]["description"])
+            self.assertEqual(prepared["required"], original["required"])
+            self.assertEqual(prepared["cardinality"], original["cardinality"])
+            quoted = evidence[-2]["path"] if prepared["name"] == "model_cube" else evidence[-1]["path"]
+            self.assertEqual(quoted, profile.K_OUT)
+            cleaned = deepcopy(prepared)
+            cleaned["description"] = original["description"]
+            prior = original["fileSchema"]["hdus"][0]["header"]["properties"]
+            current = cleaned["fileSchema"]["hdus"][0]["header"]["properties"]
+            for key in ("CRVAL3", "CDELT3"):
+                current[key]["description"] = prior[key]["description"]
+            del current["CUNIT3"]["description"]
+            self.assertEqual(cleaned, original, "Only descriptive guidance may differ.")
+
+        self.assertEqual([(row["name"], row["lineStart"], row["lineEnd"]) for row in evidence[-2:]],
+                         [("model_cube", 162, 173), ("residual_cube", 162, 173)])
+
+
 def test_verified_fits_metadata_retries_known_failures_without_replaying_or_reinferring(tmp_path):
     import asyncio
     from trail.autofill import AutofillError, AutofillService

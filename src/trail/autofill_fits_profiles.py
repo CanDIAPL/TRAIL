@@ -6,6 +6,7 @@ guess from filenames, or copy this contract to a different repository revision.
 from __future__ import annotations
 
 import copy
+from hashlib import sha256
 
 ASTROPHOT = ("candiapl/astrophot-tool", "59ea515e25eadcac808f1efc71a5eb7b90439d2e")
 THREEDACS = ("natedeg/3dacs", "19876722e682a35f1e69521b311db6e83aefa483")
@@ -42,7 +43,7 @@ def recipe_cache_revision(revision):
         return "audited-astrophot-fits-label-and-metrics-v4"
     if (revision.repository, revision.commit) == THREEDACS:
         return "audited-3dacs-header-name-and-mask-evidence-v3"
-    return "audited-kidnas-fits-science-review-v3"
+    return "audited-kidnas-fits-output-scale-review-v4"
 
 
 def _port(name, kind, description, **extra):
@@ -159,6 +160,9 @@ def _kidnas():
             f"CRVAL{axis}": {"type": "number", "description": f"Units follow CUNIT{axis}."},
             f"CDELT{axis}": {"type": "number", "description": f"Units follow CUNIT{axis}."},
         })
+    # Do not present a spectral header label as proof of the stored numeric scale.
+    for key in ("CRVAL3", "CDELT3"):
+        cards[key]["description"] = "Confirm the written numerical velocity scale against CUNIT3 in an actual FITS product."
     primary = {"schemaVersion": 1, "format": "fits", "hdus": [
         {"selector": {"index": 0}, "kind": "image", "required": True,
          "data": {"dtype": "float32", "shape": [None, None, None]},
@@ -175,6 +179,29 @@ def _kidnas():
           _cite("output", "model_cube", K_FIT, 45, 55), _cite("output", "model_cube", K_OUT, 112, 224),
           _cite("output", "residual_cube", K_FIT, 203, 232), _cite("output", "residual_cube", K_OUT, 112, 224)]
     return inputs, outputs, ev, "documented-artifacts"
+
+
+_KIDNAS_OUTPUT_SCALE_PROOF = (
+    (K_FIT, "3f571e8e6eb021ca2976a84f8d571363550976f0", "c14716053688a613a8f9731ab512f03990d4958178c7386db1d3b59e5f9a4a35"),
+    (K_OUT, "21e74fa018984410cfea6c011a912514da2ee0bf", "146784f5e5a3b7c846519f08b7068c74e97ced701ab0391ba6b4630880600730"),
+)
+
+
+def _kidnas_written_spectral_scale(outputs, evidence, files):
+    """Describe the shared writer, never assign or convert an output unit."""
+    for path, blob, digest in _KIDNAS_OUTPUT_SCALE_PROOF:
+        document = files.get(path, {})
+        source = document.get("content")
+        if document.get("gitBlob") != blob or not isinstance(source, str) or sha256(source.encode()).hexdigest() != digest:
+            return
+    for port in outputs:
+        properties = port["fileSchema"]["hdus"][0]["header"]["properties"]
+        port["description"] += (" The writer scales the spectral spacing and reference value by 1,000 but copies the CUNIT3 label. "
+                                "Verify the numerical velocity scale before using the output.")
+        properties["CUNIT3"]["description"] = "Label copied from cube metadata, not a proof of the final numerical velocity unit."
+        properties["CDELT3"]["description"] = "Internal channel spacing multiplied by 1,000. Check the written scale against CUNIT3."
+        properties["CRVAL3"]["description"] = "Internal spectral reference value multiplied by 1,000. Check the written scale against CUNIT3."
+        evidence.append(_cite("output", port["name"], K_OUT, 162, 173))
 
 
 _ASTRO_OUTPUT_PROOF = (
@@ -249,6 +276,8 @@ def verified_fits_recipe(source, revision):
         files = {row["path"]: row for row in source["files"]}
         _astro_diagnostic_schemas(outputs, evidence, files)
         _astro_result_metrics(outputs, evidence, files)
+    elif (revision.repository, revision.commit) == KIDNAS:
+        _kidnas_written_spectral_scale(outputs, evidence, {row["path"]: row for row in source["files"]})
     return name, {"inputs": inputs, "outputs": outputs, "invocation": {"mode": "unknown"},
                   "evidence": evidence,
                   "warnings": ["Scientific fields come from a source-checked contract for this exact revision. Review any remaining unknown storage types, units, and execution bindings."]}, {"kind": kind}
