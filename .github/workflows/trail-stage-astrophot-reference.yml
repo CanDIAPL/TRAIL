@@ -23,13 +23,13 @@ jobs:
       github.ref == 'refs/heads/staging' &&
       github.workflow_ref == 'CanDIAPL/TRAIL/.github/workflows/trail-stage-astrophot-reference.yml@refs/heads/staging' &&
       github.event_name == 'workflow_dispatch' &&
-      github.run_number == 1 && github.run_attempt == 1 &&
+      github.run_number == 2 && github.run_attempt == 1 &&
       inputs.generate_seed42 &&
       vars.TRAIL_STAGE_ASTROPHOT_REFERENCE_SHA != '' &&
       vars.TRAIL_STAGE_ASTROPHOT_REFERENCE_SHA == github.sha }}
-    runs-on:
-      group: candiapl-trail-arbutus
-      labels: [self-hosted, Linux, X64, arbutus, docker, trail-ci]
+    # The Arbutus group is intentionally restricted to the main CI workflow.
+    # This one-shot input-only action uses an ephemeral GitHub-hosted runner.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
       run:
@@ -53,7 +53,7 @@ jobs:
           umask 077
           [[ "$GITHUB_REPOSITORY" == CanDIAPL/TRAIL && "$GITHUB_REF" == refs/heads/staging ]]
           [[ "$GITHUB_WORKFLOW_REF" == CanDIAPL/TRAIL/.github/workflows/trail-stage-astrophot-reference.yml@refs/heads/staging ]]
-          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_NUMBER" == 1 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_NUMBER" == 2 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$APPROVED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_SOURCE_SHA" == "$GITHUB_SHA" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$(uname -s)/$(uname -m)" == Linux/x86_64 ]]
           [[ "$(printf %s "$AGE_RECIPIENT" | sha256sum | awk '{print $1}')" == "$AGE_RECIPIENT_SHA256" ]]
@@ -359,6 +359,6 @@ jobs:
           SEALED_FILE: ${{ steps.generate.outputs.file }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_NUMBER" == 1 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_RUN_NUMBER" == 2 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$SEALED_FILE" == "$RUNNER_TEMP/trail-astro-seed42-$GITHUB_RUN_ID-1.tar.age" && ! -L "$SEALED_FILE" ]]
           rm -f -- "$SEALED_FILE"
