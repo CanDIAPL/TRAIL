@@ -57,6 +57,32 @@ test("exact saved result correlation keeps both completed FITS selectors with th
     assert.deepEqual(f.reads,[path]);
   } finally {f.rt.restore();}
 });
+test("owner run shows the recorded AstroPhot exit and fitted quantities without inferring convergence",async()=>{
+  const outcomes = ["success", "success by immobility. Could not find step to improve Chi^2. Convergence not guaranteed",
+    "fail. Maximum iterations", null];
+  for (const fitMessage of outcomes) {
+    const fit = {taskId:"Fit", fitMessage, chi2Ndf:1.01, iterations:8, tangentOriginDeg:[39.97,-58.6],
+      models:[{name:"center",modelType:"point model",positionDeg:[39.972,-58.601],
+        shared:{center:{value:[0,-0.5],uncertainty:[0.02,0.01],units:"arcsec"}},
+        perImage:[{name:"image_1",parameters:{flux:{value:5.2,uncertainty:null,units:"flux"}}}]}]};
+    const withFit = {...page,slices:[{...page.slices[0],fitSummaries:[fit]}]};
+    const f = await fixture({read:()=>response(withFit)});
+    try {
+      const result=f.card.textContent;
+      if (fitMessage) assert.ok(result.includes("Optimizer reported: " + fitMessage));
+      else assert.match(result,/Fit convergence was not reported/);
+      assert.doesNotMatch(result,/Fit converged \(reported by tool\)/);
+      assert.match(result,/Fit tangent point \(RA, Dec\): 39\.97°, -58\.6°/);
+      assert.match(result,/Fitted parameters/);
+      assert.match(result,/Fitted RA, Dec: 39\.972°, -58\.601°/);
+      assert.ok(result.includes("center: [0, -0.5] ± [0.02, 0.01] arcsec"));
+      assert.ok(result.includes("image_1 · flux: 5.2 flux"));
+      assert.equal(f.buttons().length,2);
+      assert.equal(f.submitted.length,0);
+    } finally {f.rt.restore();}
+  }
+});
+
 test("exact saved result correlation rejects unrelated job, revision, or slice page before an output can be opened",async()=>{
   for(const stale of [{...page,id:origin.id},{...page,pipelineLibrary:{...origin,revision:2}},
     {...page,pipelineLibrary:{...origin,contentHash:"f".repeat(64)}},{...page,sliceOffset:1},

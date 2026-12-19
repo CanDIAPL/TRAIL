@@ -79,6 +79,41 @@ export function createRunMonitor({document: doc = document, root, status, refres
     });
   }
 
+  function fitCoordinates(value) {
+    return Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)
+      ? value.map(coordinate => coordinate + "°").join(", ") : "";
+  }
+
+  function fitQuantity(value) {
+    const format = number => String(Number(number.toPrecision(7)));
+    if (Number.isFinite(value)) return format(value);
+    return Array.isArray(value) && value.length && value.every(Number.isFinite)
+      ? "[" + value.map(format).join(", ") + "]" : "";
+  }
+
+  function fittedParameters(info, models) {
+    if (!Array.isArray(models) || !models.length) return;
+    const details = el("details", "", ""), entries = el("ul", "");
+    const appendParameters = (list, values, prefix = "") => {
+      for (const [name, quantity] of Object.entries(values || {})) {
+        const value = fitQuantity(quantity?.value);
+        if (!value) continue;
+        const uncertainty = fitQuantity(quantity.uncertainty);
+        const units = quantity.units && quantity.units !== "none" ? " " + quantity.units : "";
+        list.append(el("li", "", prefix + name + ": " + value + (uncertainty ? " ± " + uncertainty : "") + units));
+      }
+    };
+    for (const model of models) {
+      const entry = el("li", "", model.name + (model.modelType ? " · " + model.modelType : ""));
+      const position = fitCoordinates(model.positionDeg), values = el("ul", "");
+      if (position) values.append(el("li", "", "Fitted RA, Dec: " + position));
+      appendParameters(values, model.shared);
+      for (const image of model.perImage || []) appendParameters(values, image.parameters, image.name + " · ");
+      entry.append(values); entries.append(entry);
+    }
+    details.append(el("summary", "", "Fitted parameters"), entries); info.append(details);
+  }
+
   function renderSlice(record, slice, confirmed) {
     const {job} = record;
     const section = el("div", "slice");
@@ -99,14 +134,21 @@ export function createRunMonitor({document: doc = document, root, status, refres
     for (const fit of fitSummaries) {
       const info = el("div", "job-meta fit-summary");
       info.append(el("strong", "", fit.taskId + " fit"));
-      if (fit.converged === true) info.append(el("p", "", "Fit converged (reported by tool)."));
-      if (fit.converged === false) info.append(el("p", "", "Fit did not converge (reported by tool)."));
-      if (fit.warning === "convergence_not_guaranteed") info.append(el("p", "", "Fit stopped by immobility. Convergence is not guaranteed."));
-      if (typeof fit.converged !== "boolean" && !fit.warning) info.append(el("p", "", "Fit convergence was not reported."));
+      if (typeof fit.fitMessage === "string" && fit.fitMessage) {
+        info.append(el("p", "", "Optimizer reported: " + fit.fitMessage));
+      } else {
+        if (fit.converged === true) info.append(el("p", "", "Fit converged (reported by tool)."));
+        if (fit.converged === false) info.append(el("p", "", "Fit did not converge (reported by tool)."));
+        if (fit.warning === "convergence_not_guaranteed") info.append(el("p", "", "Fit stopped by immobility. Convergence is not guaranteed."));
+        if (typeof fit.converged !== "boolean" && !fit.warning) info.append(el("p", "", "Fit convergence was not reported."));
+      }
       const metrics = [];
       if (Number.isFinite(fit.chi2Ndf)) metrics.push("Chi-squared / degrees of freedom: " + Number(fit.chi2Ndf.toPrecision(7)));
       if (Number.isInteger(fit.iterations)) metrics.push("Iterations: " + fit.iterations);
       if (metrics.length) info.append(el("p", "", metrics.join(" · ")));
+      const tangent = fitCoordinates(fit.tangentOriginDeg);
+      if (tangent) info.append(el("p", "", "Fit tangent point (RA, Dec): " + tangent));
+      fittedParameters(info, fit.models);
       section.append(info);
     }
     const options = Array.isArray(slice.outputOptions) ? slice.outputOptions : [];

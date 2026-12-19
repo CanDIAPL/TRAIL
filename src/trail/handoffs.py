@@ -11,6 +11,7 @@ import re
 import secrets
 import sqlite3
 import time
+from itertools import islice
 from pathlib import Path, PurePosixPath
 
 from .metadata import ValidationError, identifier, json_data
@@ -68,6 +69,111 @@ def _candidate(raw, port, task_id, output_name):
 
 
 _IMMOBILITY_WARNING = "success by immobility. Convergence not guaranteed"
+# The approved published revision executes CanDIAPL/AstroPhot-tool 59ea515e
+# (AstroPhot 0.18.0 LM). Do not reinterpret arbitrary tool messages as success.
+_ASTROPHOT_FIT_TOOL = {
+    "id": "5334d965-7286-465b-ad58-161bc0a598c1",
+    "revisionId": "fc4eee91-4dfc-45b1-bd5c-cdb446e6af69",
+    "contractHash": "320d47d39bb2eaa5f5ddadd3fc27e32187d54fce67d65bba26c93da1e4fb4938",
+}
+_LM_IMMOBILITY = "success by immobility. Could not find step to improve Chi^2. Convergence not guaranteed"
+_LM_MESSAGES = frozenset({
+    "success", _IMMOBILITY_WARNING, _LM_IMMOBILITY,
+    "fail. Maximum iterations", "No parameters to optimize. Exiting fit",
+})
+_FIT_LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,79}\Z")
+_FIT_PARAMETERS = ("center", "q", "PA", "n", "Re", "I", "I0", "Ie", "I_R", "Ib", "flux", "weights", "delta")
+_FIT_UNITS = frozenset({"arcsec", "radians", "b/a", "none", "flux", "flux/arcsec^2", "log10(flux)", "log10(flux/arcsec^2)"})
+
+
+def _astrophot_receipt_report(directory, task_id, stage):
+    tool = _ASTROPHOT_FIT_TOOL
+    if (stage.get("tool") != tool
+            or stage.get("adapter") != f"mmp.{tool['id']}.{tool['revisionId']}"):
+        return None
+    request_hash = stage.get("requestHash")
+    if (type(request_hash) is not str or not re.fullmatch(r"[a-f0-9]{64}", request_hash)
+            or type(stage.get("id")) is not str or not re.fullmatch(r"tool-[a-f0-9]{12}", stage["id"])):
+        return None
+    try:
+        receipt = _read_record(directory, task_id + ".published.completed.json")
+    except (ValidationError, ValueError, OSError):
+        return None
+    if (type(receipt) is not dict or receipt.get("requestHash") != request_hash
+            or type(receipt.get("outputs")) is not dict):
+        return None
+    report = receipt["outputs"].get("results")
+    return report if type(report) is dict else None
+
+
+def _fit_finite(value):
+    # Bound before math.isfinite so a malformed large JSON integer cannot overflow a float.
+    return type(value) in (int, float) and -1e300 <= value <= 1e300 and math.isfinite(value)
+
+
+def _fit_coordinates(value):
+    return (type(value) is list and len(value) == 2 and all(_fit_finite(x) for x in value)
+            and 0 <= value[0] < 360 and -90 <= value[1] <= 90)
+
+
+def _fit_quantity(value):
+    return (_fit_finite(value)
+            or (type(value) is list and 1 <= len(value) <= 4 and all(_fit_finite(x) for x in value)))
+
+
+def _fit_parameters(raw):
+    if type(raw) is not dict:
+        return {}
+    result = {}
+    for name in _FIT_PARAMETERS:
+        entry = raw.get(name)
+        if type(entry) is not dict or not _fit_quantity(entry.get("value")):
+            continue
+        value = entry["value"]
+        quantity = {"value": value}
+        uncertainty = entry.get("uncertainty")
+        if "uncertainty" in entry and (uncertainty is None or (
+                _fit_quantity(uncertainty) and type(uncertainty) is list and type(value) is list
+                and len(value) == len(uncertainty) and all(x >= 0 for x in uncertainty)) or (
+                _fit_finite(uncertainty) and _fit_finite(value) and uncertainty >= 0)):
+            quantity["uncertainty"] = uncertainty
+        units = entry.get("units")
+        if type(units) is str and units in _FIT_UNITS:
+            quantity["units"] = units
+        result[name] = quantity
+    return result
+
+
+def _fit_models(raw):
+    if type(raw) is not dict:
+        return []
+    projected = []
+    for name, entry in islice(raw.items(), 8):
+        if type(name) is not str or not _FIT_LABEL.fullmatch(name) or type(entry) is not dict:
+            continue
+        model = {"name": name}
+        model_type = entry.get("model_type")
+        if type(model_type) is str and _FIT_LABEL.fullmatch(model_type):
+            model["modelType"] = model_type
+        position = [entry.get("ra"), entry.get("dec")]
+        if _fit_coordinates(position):
+            model["positionDeg"] = position
+        shared = _fit_parameters(entry.get("shared"))
+        if shared:
+            model["shared"] = shared
+        outputs = entry.get("per_image")
+        images = []
+        if type(outputs) is dict:
+            for label, parameters in islice(outputs.items(), 8):
+                if type(label) is str and _FIT_LABEL.fullmatch(label):
+                    result = _fit_parameters(parameters)
+                    if result:
+                        images.append({"name": label, "parameters": result})
+        if images:
+            model["perImage"] = images
+        if len(model) > 1:
+            projected.append(model)
+    return projected
 
 
 def completed_fit_summaries(request: dict, directory: Path, steps: dict) -> list[dict]:
@@ -85,14 +191,30 @@ def completed_fit_summaries(request: dict, directory: Path, steps: dict) -> list
             continue
         if not any(port["name"] == "results" and port.get("type") == "object" for port in task["outputs"]):
             continue
-        try:
-            values = _read_record(directory, task_id + ".outputs.json")
-        except (ValidationError, ValueError, OSError):
-            continue
-        report = values.get("results") if isinstance(values, dict) else None
+        trusted = _astrophot_receipt_report(directory, task_id, stage)
+        if trusted is None:
+            try:
+                values = _read_record(directory, task_id + ".outputs.json")
+            except (ValidationError, ValueError, OSError):
+                continue
+            report = values.get("results") if isinstance(values, dict) else None
+        else:
+            report = trusted
         if not isinstance(report, dict):
             continue
         summary = {"taskId": task_id}
+        if trusted is not None:
+            message = report.get("message")
+            if type(message) is str and message in _LM_MESSAGES:
+                summary["fitMessage"] = message
+                if message in {_IMMOBILITY_WARNING, _LM_IMMOBILITY}:
+                    summary["warning"] = "convergence_not_guaranteed"
+            tangent = report.get("crval")
+            if _fit_coordinates(tangent):
+                summary["tangentOriginDeg"] = tangent
+            models = _fit_models(report.get("models"))
+            if models:
+                summary["models"] = models
         if type(report.get("fit_converged")) is bool:
             summary["converged"] = report["fit_converged"]
         if report.get("message") == _IMMOBILITY_WARNING:
