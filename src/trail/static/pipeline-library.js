@@ -2,6 +2,18 @@ import {button, element, icon, pipelineSizeLabel} from "./ui.js";
 import {sameData} from "./scientific-contracts.js";
 const safeId = value => typeof value === "string" && /^[a-zA-Z0-9_-]{8,128}$/.test(value);
 
+const savedUUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export function savedRevisionFromRun(job, expectedJob = job?.id) {
+  const source = job?.pipelineLibrary;
+  if (typeof expectedJob !== "string" || !savedUUID.test(expectedJob) || job?.id !== expectedJob
+      || typeof source?.id !== "string" || !savedUUID.test(source.id)
+      || !Number.isSafeInteger(source.revision) || source.revision < 1 || source.revision > 2_147_483_647
+      || typeof source.contentHash !== "string" || !/^[a-f0-9]{64}$/.test(source.contentHash)
+      || !["private", "candiapl", "community"].includes(source.collection)) return null;
+  const {id, revision, contentHash, collection} = source;
+  return {id, revision, contentHash, collection};
+}
+
 /** A run may change only the inputs declared by its immutable saved revision. */
 export function matchingLibraryOrigin(record, pipeline, slices) {
   if (!record?.document || !safeId(record.id) || !Number.isSafeInteger(record.revision) || record.revision < 1 || !/^[a-f0-9]{64}$/.test(record.contentHash || "") || !["private", "candiapl", "community"].includes(record.collection) || !sameData(record.document.pipeline, pipeline) || !Array.isArray(slices) || !slices.length) return null;
@@ -146,5 +158,100 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
     }
     catch (error) {if (started === epoch) publishStatus.textContent = error.message;} finally {if (started === epoch) publishButton.disabled = false;}
   });
-  return {open: async () => {checkSession(); if (!dialog.open) dialog.showModal(); await refresh();}, save, publish, origin: (pipeline, slices) => matchingLibraryOrigin(active, pipeline, slices), newDocument: () => {epoch++; listingRequest++; busy = false; active = null; pendingFork = null; publicationDraft = null; if (dialog.open) dialog.close(); if (publication.open) publication.close();}, reset: () => {epoch++; listingRequest++; active = null; pendingFork = null; publicationDraft = null; busy = false; capabilities = {}; nextOffset = null; listed = 0; more.hidden = true; list.replaceChildren(); preview.replaceChildren(); if (dialog.open) dialog.close(); if (publication.open) publication.close();}, active: () => active};
+
+  // Runs review deliberately uses a separate read-only modal: the ordinary
+  // Library still opens its current head, and never supplies a fallback here.
+  const historical = el("dialog", "pipeline-library-dialog historical-run-revision-dialog");
+  const historyHeading = el("div", "dialog-heading"), historyTitle = el("h2", "", "Saved run revision");
+  const historyClose = btn("", "close", "icon-button"), historySummary = el("p", "muted");
+  const historyStatus = el("p", "inline-status"), historyActions = el("div", "form-actions");
+  const historyOpen = btn("Open exact revision", "workflow", "primary");
+  const historyRetry = btn("Retry revision lookup", "refresh", "ghost");
+  historyTitle.id = "historical-run-revision-heading";
+  historyStatus.id = "historical-run-revision-status";
+  historical.setAttribute("aria-labelledby", historyTitle.id);
+  historyClose.setAttribute("aria-label", "Close saved run review");
+  historyStatus.setAttribute("role", "status");
+  historyHeading.append(historyTitle, historyClose); historyActions.append(historyRetry, historyOpen);
+  historical.append(historyHeading, historySummary, historyStatus, historyActions); doc.body.append(historical);
+  let historicIntent = null;
+  function closeHistorical() {
+    historicIntent = null;
+    if (historical.open) historical.close();
+  }
+  historyClose.addEventListener("click", closeHistorical);
+  historical.addEventListener("close", () => { if (!historical.open) historicIntent = null; });
+  function historicalIsMounted(intent) {
+    return historicIntent === intent && historical.open && intent.epoch === epoch && isAuthenticated();
+  }
+  function historicalStillOwned(intent) {
+    if (!historicalIsMounted(intent)) return false;
+    if (intent.runCurrent()) return true;
+    historyOpen.disabled = true; historyRetry.hidden = true;
+    historyStatus.textContent = "This run or account changed. Close this review and choose the run again.";
+    return false;
+  }
+  async function loadHistorical(intent) {
+    if (!intent || intent.reading || !historicalStillOwned(intent)) return;
+    intent.reading = true; intent.verified = null; historyOpen.disabled = true; historyRetry.hidden = true;
+    historyStatus.textContent = "Checking this run's exact saved revision.";
+    try {
+      const job = await request(intent.jobsBase + "/" + intent.jobId + "?offset=0&limit=1", {method: "GET"});
+      if (!historicalStillOwned(intent)) return;
+      if (!sameData(savedRevisionFromRun(job, intent.jobId), intent.origin) ||
+          job.sliceOffset !== 0 || !Array.isArray(job.slices) || job.slices.length > 1 ||
+          typeof job.pipeline !== "string" || !job.pipeline) {
+        historyStatus.textContent = "The owned job no longer matches this saved revision."; return;
+      }
+      const {id, revision, collection} = intent.origin;
+      const privateRead = collection === "private";
+      const reply = await request(apiPath + "/pipelines/" + (privateRead ? "" : "public/") + id + "/revisions/" + revision, {method: "GET"});
+      if (!historicalStillOwned(intent)) return;
+      const loaded = reply?.pipeline;
+      if (!sameData(savedRevisionFromRun({id: intent.jobId, pipelineLibrary: loaded}, intent.jobId), intent.origin)
+          || (privateRead && loaded.owned !== true) || loaded.document?.pipeline?.id !== job.pipeline) {
+        historyStatus.textContent = "The returned saved revision did not match this run."; return;
+      }
+      intent.verified = loaded;
+      historyStatus.textContent = "Opening replaces the current canvas. Prior run overrides will not be applied.";
+      historyOpen.disabled = false;
+    } catch (error) {
+      if (!historicalStillOwned(intent)) return;
+      if ([401, 403, 404, 410].includes(error?.status))
+        historyStatus.textContent = "This exact saved revision is not accessible to the current account.";
+      else {
+        historyStatus.textContent = "Could not check this exact revision. Retry the same lookup.";
+        historyRetry.hidden = false;
+      }
+    } finally { intent.reading = false; }
+  }
+  historyRetry.addEventListener("click", () => loadHistorical(historicIntent));
+  historyOpen.addEventListener("click", () => {
+    const intent = historicIntent;
+    if (!intent?.verified || historyOpen.disabled || !historicalStillOwned(intent)) return;
+    if (!sameData(getDocument(), intent.canvas)) {
+      historyStatus.textContent = "The canvas changed while reviewing. Close this review and choose the run again.";
+      historyOpen.disabled = true; return;
+    }
+    const loaded = intent.verified;
+    try {
+      historyOpen.disabled = true;
+      onOpen(loaded.document);
+      active = {...loaded, openedPublic: intent.origin.collection !== "private"};
+      pendingFork = null; publicationDraft = null;
+      closeHistorical();
+      onStatus("Opened saved revision " + intent.origin.revision + ". Prior run overrides were not applied.");
+    } catch {historyStatus.textContent = "Could not open the exact saved document. The run was not changed.";}
+  });
+  function reviewJobRevision(jobId, origin, jobsBase, runCurrent) {
+    const expected = savedRevisionFromRun({id: jobId, pipelineLibrary: origin}, jobId);
+    if (!expected || jobsBase !== apiPath + "/jobs" || !isAuthenticated() || !runCurrent?.()) return;
+    if (dialog.open) dialog.close();
+    const intent = {jobId, origin: expected, jobsBase, runCurrent, epoch, canvas: JSON.parse(JSON.stringify(getDocument()))};
+    historicIntent = intent;
+    historySummary.textContent = "Revision " + expected.revision + " as originally saved.";
+    if (!historical.open) historical.showModal();
+    void loadHistorical(intent);
+  }
+  return {open: async () => {checkSession(); closeHistorical(); if (!dialog.open) dialog.showModal(); await refresh();}, reviewJobRevision, save, publish, origin: (pipeline, slices) => matchingLibraryOrigin(active, pipeline, slices), newDocument: () => {epoch++; closeHistorical(); listingRequest++; busy = false; active = null; pendingFork = null; publicationDraft = null; if (dialog.open) dialog.close(); if (publication.open) publication.close();}, reset: () => {epoch++; closeHistorical(); listingRequest++; active = null; pendingFork = null; publicationDraft = null; busy = false; capabilities = {}; nextOffset = null; listed = 0; more.hidden = true; list.replaceChildren(); preview.replaceChildren(); if (dialog.open) dialog.close(); if (publication.open) publication.close();}, active: () => active};
 }

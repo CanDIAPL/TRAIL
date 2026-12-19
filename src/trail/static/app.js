@@ -83,6 +83,8 @@ export function createTrailApp(doc = document, browser = window) {
   const monitor = createRunMonitor({document: doc, root: $("job-list"), status: $("status"), refresh: $("refresh"), jobsPath,
     request, isActive: () => state.view === "runs" && state.authenticated,
     onRender: motion.view,
+    ...(stagingSession && apiPath === "/api/pipeline-builder" && jobsPath === apiPath + "/jobs"
+      ? {onReviewSaved: (job, origin, base, current) => library.reviewJobRevision(job, origin, base, current)} : {}),
     ...(outputPath ? {onOutput: viewOutput} : {}),
   });
   const sources = createSourceManager({document: doc, basePath: outputPath, getState: () => state, onStatus: status,
@@ -1240,17 +1242,24 @@ export function createTrailApp(doc = document, browser = window) {
     }
     finally {if (owner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = Boolean(stageRunHold.isHeld()); updateControls();}}
   }
-  async function viewOutput(binding) {
+  async function viewOutput(binding, preview, stillPresented = () => true) {
     const owner = state.ownerEpoch;
+    const current = () => owner === state.ownerEpoch && stillPresented();
+    if (!current()) return;
     const target = browser.open("about:blank", "_blank");
     if (target) target.opener = null;
     try {
-      if (!await ensureSession() || owner !== state.ownerEpoch) throw new Error("Sign in again before opening an output.");
+      if (!await ensureSession() || !current()) throw new Error("Sign in again before opening an output.");
       const {jobId, ...selection} = binding;
       const handoff = await request(apiPath + "/jobs/" + encodeURIComponent(jobId) + "/handoffs", {method: "POST", body: {schemaVersion: 1, ...selection}});
-      if (owner !== state.ownerEpoch || !/^[a-f0-9]{64}$/.test(handoff.id)) throw new Error("TRAIL did not return a valid output handoff.");
+      if (!current()) {target?.close(); return;}
+      if (!/^[a-f0-9]{64}$/.test(handoff?.id || "") ||
+          (preview && (handoff.schemaVersion !== 1 || handoff.kind !== preview.kind ||
+            !Number.isFinite(handoff.expiresAt) || handoff.expiresAt <= 0)))
+        throw new Error("TRAIL did not return a matching output handoff.");
       const destination = outputPath + "/app/index.html?trail_import=" + handoff.id;
       if (target) target.location.replace(destination);
+      else if (preview) return {status: "link-ready", href: destination};
       else {
         const link = el("a", "", "Open output in SILKEN"); link.href = destination; link.target = "_blank"; link.rel = "noopener";
         status("Output ready. "); $("app-status").append(link);

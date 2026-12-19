@@ -1,7 +1,29 @@
 import {button, element, icon, fixedPath, requestJson} from "./ui.js";
+import {savedRevisionFromRun} from "./pipeline-library.js";
+
+const PAGE_SIZE = 100;
+const DONE = new Set(["completed", "partial", "failed", "cancelled"]);
+const isSavedPage = (job, data) => job?.pipelineLibrary != null || data?.pipelineLibrary != null;
+const opaqueArtifact = /^[a-f0-9]{64}$/;
+const portId = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const supportedOutput = new Set(["image", "cube", "table"]);
+const denied = error => [401, 403, 404, 410].includes(error?.status);
+
+function exactSavedPage(job, data, offset) {
+  const expected = savedRevisionFromRun(job), actual = savedRevisionFromRun(data, job.id);
+  if (!expected || !actual || !["id", "revision", "contentHash", "collection"].every(key => expected[key] === actual[key]) ||
+      typeof job.pipeline !== "string" || !job.pipeline || data.pipeline !== job.pipeline || data.sliceOffset !== offset ||
+      !Number.isSafeInteger(data.totalSlices) || data.totalSlices < 0 ||
+      (job.totalSlices !== undefined && data.totalSlices !== job.totalSlices) ||
+      !Array.isArray(data.slices) || data.slices.length > PAGE_SIZE || offset + data.slices.length > data.totalSlices) return false;
+  if (!data.slices.length) return offset === 0 && data.totalSlices === 0 && data.nextOffset === null;
+  if (!data.slices.every((slice, i) => slice?.id === "slice-" + String(offset + i).padStart(5, "0"))) return false;
+  const end = offset + data.slices.length;
+  return data.nextOffset === (end < data.totalSlices ? end : null);
+}
 
 /** Owner-scoped read-only polling; cancellation and output handoff need explicit clicks. */
-export function createRunMonitor({document: doc = document, root, status, refresh, jobsPath, request = requestJson, isActive = () => true, onOutput, onRender, timer = setInterval, clearTimer = clearInterval}) {
+export function createRunMonitor({document: doc = document, root, status, refresh, jobsPath, request = requestJson, isActive = () => true, onOutput, onReviewSaved, onRender, timer = setInterval, clearTimer = clearInterval}) {
   const base = fixedPath(jobsPath);
   const open = new Set(), pages = new Map(), offsets = new Map(), views = new Map(), loading = new Set(), cards = new Map();
   let generation = 0, updating = false, stopped = false;
@@ -19,7 +41,46 @@ export function createRunMonitor({document: doc = document, root, status, refres
     return {update() {}, reset() {}, destroy() {}};
   }
 
-  function renderSlice(job, slice) {
+  function savedOutput(record, confirmed, slice, output, view, chip) {
+    const ownerGeneration = generation, presentation = record.presentation, job = record.job;
+    const canOpen = output.available === true && typeof output.taskId === "string" && portId.test(output.taskId) &&
+      typeof output.outputName === "string" && portId.test(output.outputName) &&
+      typeof output.artifactId === "string" && opaqueArtifact.test(output.artifactId) &&
+      supportedOutput.has(output.kind) && slice.steps?.[output.taskId]?.status === "completed" &&
+      (!DONE.has(job.status) || confirmed.status === job.status);
+    const current = () => !stopped && ownerGeneration === generation && isActive() && record.details.open &&
+      cards.get(job.id) === record && record.presentation === presentation && exactSavedPage(record.job, confirmed, confirmed.sliceOffset);
+    const indication = el("div", "muted output-preview-status");
+    indication.setAttribute("role", "status"); chip.append(view, indication);
+    view.disabled = !canOpen || !onOutput;
+    if (!canOpen) view.title = "The exact completed output is not available to view.";
+    view.addEventListener("click", async () => {
+      if (view.disabled || !current()) return;
+      view.disabled = true; indication.textContent = "Preparing this output.";
+      try {
+        const result = await onOutput({jobId: job.id, sliceId: slice.id, taskId: output.taskId,
+          outputName: output.outputName, artifactId: output.artifactId}, {kind: output.kind}, current);
+        if (!current()) return;
+        if (result?.status === "link-ready") {
+          if (typeof result.href !== "string" || result.href.startsWith("//") ||
+              !/^\/[A-Za-z0-9_/-]+\/app\/index\.html\?trail_import=[a-f0-9]{64}$/.test(result.href))
+            throw new Error("Invalid output link.");
+          const link = el("a", "", "Open output in SILKEN");
+          link.href = result.href; link.target = "_blank"; link.rel = "noopener noreferrer";
+          link.addEventListener("click", event => { if (!current()) event.preventDefault(); });
+          indication.replaceChildren(link);
+        } else indication.textContent = "Opened the selected output in SILKEN.";
+      } catch (error) {
+        if (!current()) return;
+        if (denied(error) || error?.status === 409)
+          retireSavedPage(record, offsets.get(job.id) || [0], "This output is no longer confirmed. Check the run again.");
+        else if (error?.name !== "AbortError") indication.textContent = "Could not open this output. Retry this same preview.";
+      } finally {if (current()) view.disabled = !canOpen || !onOutput;}
+    });
+  }
+
+  function renderSlice(record, slice, confirmed) {
+    const {job} = record;
     const section = el("div", "slice");
     const heading = el("div", "slice-heading");
     const target = slice.target || {};
@@ -52,9 +113,11 @@ export function createRunMonitor({document: doc = document, root, status, refres
     if (options.length) {
       const outputs = el("div", "output-list");
       for (const output of options) {
+        if (!output || typeof output !== "object") continue;
         const chip = el("div", "output-chip");
         chip.append(icon(output.kind === "table" ? "layout" : "box", doc), el("span", "", output.label || output.outputName));
         const view = btn("View in SILKEN", "eye");
+        if (isSavedPage(job, confirmed)) {savedOutput(record, confirmed, slice, output, view, chip); outputs.append(chip); continue;}
         view.disabled = !output.available || !onOutput;
         view.title = !onOutput ? "This deployment has no SILKEN viewer gateway." : output.reason || (output.available ? "Open this output in SILKEN" : "This output is not available to view");
         view.addEventListener("click", async () => {
@@ -71,22 +134,43 @@ export function createRunMonitor({document: doc = document, root, status, refres
     return section;
   }
 
-  async function loadPage(job, force = false) {
+  function retireSavedPage(record, history, text) {
+    pages.delete(record.job.id); offsets.delete(record.job.id);
+    record.resultProblem = {history, text};
+    renderPage(record.job);
+  }
+
+  async function loadPage(job, force = false, nextHistory) {
     const record = cards.get(job.id);
     if (stopped || !record || loading.has(job.id)) return;
     const cached = pages.get(job.id);
     if (!force && cached && Date.now() - cached.fetchedAt < 4000) return;
     loading.add(job.id);
-    const owned = generation;
-    const history = offsets.get(job.id) || [0];
-    offsets.set(job.id, history);
+    const owned = generation, history = nextHistory || offsets.get(job.id) || [0], offset = history.at(-1);
+    const active = () => !stopped && generation === owned && cards.get(job.id) === record && record.details.open && isActive();
     try {
-      const data = await request(base + "/" + encodeURIComponent(job.id) + "?offset=" + history.at(-1) + "&limit=100");
-      if (stopped || generation !== owned || cards.get(job.id) !== record) return;
+      const data = await request(base + "/" + encodeURIComponent(job.id) + "?offset=" + offset + "&limit=" + PAGE_SIZE);
+      if (!active()) return;
+      if ((isSavedPage(job, data) || isSavedPage(record.job, data)) &&
+          (!exactSavedPage(job, data, offset) || !exactSavedPage(record.job, data, offset))) {
+        retireSavedPage(record, history, "These items did not match the saved run. No outputs are shown.");
+        return;
+      }
+      record.resultProblem = null;
+      offsets.set(job.id, history);
       pages.set(job.id, {data, signature: JSON.stringify(data), fetchedAt: Date.now()});
       renderPage(record.job);
-    } catch (error) {if (!stopped && generation === owned && cards.get(job.id) === record) message(error.message, true);}
-    finally {if (generation === owned && cards.get(job.id) === record) loading.delete(job.id);}
+    } catch (error) {
+      if (active()) {
+        if (isSavedPage(record.job, cached?.data)) {
+          if (denied(error)) retireSavedPage(record, history, "Access to these items could not be confirmed.");
+          else {
+            record.resultProblem = {history, text: cached ? "Could not check the items. Showing the last confirmed page." : "Could not check the items."};
+            renderPage(record.job);
+          }
+        } else message(error.message, true);
+      }
+    } finally {if (generation === owned && cards.get(job.id) === record) loading.delete(job.id);}
   }
 
   function renderPage(job) {
@@ -94,23 +178,32 @@ export function createRunMonitor({document: doc = document, root, status, refres
     if (!record || !slices) return;
     const page = pages.get(job.id), data = page?.data;
     const history = offsets.get(job.id) || [0];
-    const key = JSON.stringify([page?.signature, job.status, history.length]);
+    const key = JSON.stringify([page?.signature, job.status, history.length, record.resultProblem]);
     if (record.pageKey === key) return;
     record.pageKey = key;
+    record.presentation = (record.presentation || 0) + 1;
     slices.replaceChildren();
-    if (!data) {slices.append(el("p", "job-meta", "Loading item details…")); return;}
-    for (const slice of data.slices || []) slices.append(renderSlice(job, slice));
+    const problem = record.resultProblem;
+    if (problem) {
+      const note = el("p", "inline-status", problem.text);
+      note.setAttribute("role", "status");
+      const retry = btn("Retry item read", "refresh");
+      retry.addEventListener("click", () => {if (record.resultProblem === problem) loadPage(record.job, true, problem.history);});
+      slices.append(note, retry);
+    }
+    if (!data) {if (!problem) slices.append(el("p", "job-meta", "Loading item details…")); return;}
+    for (const slice of data.slices || []) slices.append(renderSlice(record, slice, data));
     const actions = el("div", "actions");
     if (history.length > 1) {
       const previous = btn("Previous", null);
-      previous.addEventListener("click", () => {history.pop(); offsets.set(job.id, history); loadPage(job, true);});
+      previous.addEventListener("click", () => loadPage(record.job, true, history.slice(0, -1)));
       actions.append(previous);
     }
     const length = data.slices?.length || 0;
     actions.append(el("span", "job-meta", length ? `${data.sliceOffset + 1}–${data.sliceOffset + length} of ${data.totalSlices} items` : `0 of ${data.totalSlices || 0} items`));
     if (Number.isInteger(data.nextOffset)) {
       const next = btn("Next", null);
-      next.addEventListener("click", () => {history.push(data.nextOffset); offsets.set(job.id, history); loadPage(job, true);});
+      next.addEventListener("click", () => loadPage(record.job, true, [...history, data.nextOffset]));
       actions.append(next);
     }
     slices.append(actions);
@@ -146,8 +239,31 @@ export function createRunMonitor({document: doc = document, root, status, refres
     return record;
   }
 
+
+  function paintSavedReview(record) {
+    if (!onReviewSaved) return;
+    const origin = savedRevisionFromRun(record.job), key = origin && JSON.stringify(origin);
+    if (record.review?.key === key) return;
+    record.review?.row.remove(); record.review = null;
+    if (!origin) return;
+    const id = record.job.id, row = el("div", "actions job-review-actions");
+    const control = btn("Review saved revision", "workflow", "ghost");
+    const review = {row, key}; record.review = review;
+    control.addEventListener("click", () => {
+      const owned = generation;
+      const current = () => !stopped && generation === owned && isActive() && record.details.open &&
+        cards.get(id) === record && record.review === review;
+      if (current()) onReviewSaved(id, origin, base, current);
+    });
+    row.append(control);
+    record.details.insertBefore(row, views.get(id));
+  }
   function updateJob(record, job) {
     record.job = job;
+    const confirmed = pages.get(job.id)?.data;
+    if (confirmed && isSavedPage(job, confirmed) && !exactSavedPage(job, confirmed, confirmed.sliceOffset))
+      retireSavedPage(record, [0], "The saved run changed. Check its items again.");
+    paintSavedReview(record);
     const origin = job.pipelineLibrary;
     const revision = origin && ["private", "candiapl", "community"].includes(origin.collection)
         && /^[a-f0-9]{64}$/.test(origin.contentHash || "") && Number.isSafeInteger(origin.revision) && origin.revision > 0

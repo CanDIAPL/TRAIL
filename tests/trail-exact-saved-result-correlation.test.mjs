@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import test from "node:test";
+import {createTrailApp} from "../src/trail/static/app.js";
+import {fixtureRuntime} from "./trail-dom-fixture.mjs";
+
+const api="/api/pipeline-builder", jobs=api+"/jobs";
+const jobId="10000000-0000-4000-8000-000000000001";
+const origin={id:"10000000-0000-4000-8000-000000000002",revision:1,contentHash:"a".repeat(64),collection:"private"};
+const job={id:jobId,pipeline:"euclid_fixture",name:"Owned saved run",pipelineLibrary:origin,status:"completed",createdAt:1700000000,totalSlices:1,counts:{completed:1}};
+const artifact={model:"b".repeat(64),residual:"c".repeat(64)}, id={model:"d".repeat(64),residual:"e".repeat(64)};
+const output=role=>({taskId:"Fit",outputName:role,artifactId:artifact[role],kind:"image",available:true,label:role+".fits"});
+const page={...job,sliceOffset:0,nextOffset:null,slices:[{id:"slice-00000",status:"completed",steps:{Fit:{status:"completed"}},outputOptions:["model","residual"].map(output)}]};
+const path=jobs+"/"+jobId+"?offset=0&limit=100", handoffPath=jobs+"/"+jobId+"/handoffs";
+const response=(body,status=200)=>({ok:status<400,status,json:async()=>body});
+const handoff=(selection,kind="image")=>response({schemaVersion:1,id:id[selection.outputName],kind,expiresAt:1700000900},201);
+const html=readFileSync(new URL("../src/trail/static/index.html",import.meta.url),"utf8")
+ .replaceAll("__SESSION_PATH__",api+"/session").replaceAll("__API_PATH__",api).replaceAll("__JOBS_PATH__",jobs)
+ .replaceAll("__BASE__","/launch/trail").replaceAll("__OUTPUT_PATH__","/workspace").replaceAll("__NAVIGATION__","");
+
+async function fixture({read=()=>response(page),preview=handoff}={}) {
+  const submitted=[],reads=[],popups=[];
+  const rt=fixtureRuntime(html,async(url,init={})=>{
+    if(url===api+"/session")return response({schemaVersion:1,authenticated:true,sessionEpoch:"a".repeat(64)});
+    if(url===api+"/adapters")return response({adapters:[]});
+    if(url===api+"/types")return response({types:[],baseTypes:[]});
+    if(url===api+"/validate-pipeline")return response({valid:true,runnable:false,errors:[],warnings:[],connections:[]});
+    if(url===jobs&&init.method==="GET")return response({jobs:[job]});
+    if(url===path&&init.method==="GET"){reads.push(url);return read();}
+    if(url===handoffPath&&init.method==="POST"){
+      const body=JSON.parse(init.body);submitted.push(body);return preview(body);
+    }
+    throw new Error("Unexpected or mutating request: "+String(init.method)+" "+url);
+  });
+  rt.browser.open=()=>{
+    const popup={closed:false,navigations:[],close(){popup.closed=true;}};
+    popup.location={replace:href=>popup.navigations.push(href)};popups.push(popup);return popup;
+  };
+  const by=id=>rt.doc.getElementById(id);
+  const settle=async()=>{for(let i=0;i<4;i++)await rt.settle();};
+  const click=button=>{assert.ok(button);button.click();};
+  createTrailApp(rt.doc,rt.browser);await settle();
+  click(by("tab-runs"));await settle();
+  const card=rt.doc.querySelector(".job");card.open=true;card.dispatch("toggle");await settle();
+  const buttons=()=>Array.from(card.querySelectorAll("button")).filter(button=>button.textContent==="View in SILKEN");
+  const retry=()=>Array.from(card.querySelectorAll("button")).find(button=>button.textContent==="Retry item read");
+  return {rt,by,settle,click,card,buttons,retry,submitted,reads,popups};
+}
+
+test("exact saved result correlation keeps both completed FITS selectors with the same run and distinct artifacts",async()=>{
+  const f=await fixture();
+  try {
+    assert.equal(f.buttons().length,2);
+    for(const control of f.buttons()){assert.equal(control.disabled,false);f.click(control);await f.settle();}
+    assert.deepEqual(f.submitted,["model","residual"].map(role=>({schemaVersion:1,sliceId:"slice-00000",taskId:"Fit",outputName:role,artifactId:artifact[role]})));
+    assert.deepEqual(f.popups.map(p=>p.navigations),["model","residual"].map(role=>["/workspace/app/index.html?trail_import="+id[role]]));
+    assert.deepEqual(f.reads,[path]);
+  } finally {f.rt.restore();}
+});
+test("exact saved result correlation rejects unrelated job, revision, or slice page before an output can be opened",async()=>{
+  for(const stale of [{...page,id:origin.id},{...page,pipelineLibrary:{...origin,revision:2}},
+    {...page,pipelineLibrary:{...origin,contentHash:"f".repeat(64)}},{...page,sliceOffset:1},
+    {...page,slices:[{...page.slices[0],id:"slice-00001"}]}]){
+    let current=stale;
+    const f=await fixture({read:()=>response(current)});
+    try{
+      assert.equal(f.buttons().length,0);
+      assert.match(f.card.textContent,/did not match the saved run/);
+      assert.equal(f.submitted.length,0);
+      current=page;f.click(f.retry());await f.settle();
+      assert.equal(f.buttons().length,2);assert.deepEqual(f.reads,[path,path]);
+    } finally {f.rt.restore();}
+  }
+});
+
+test("exact saved result correlation requires the actual artifact and matching handoff kind",async()=>{
+  const malformed={...page,slices:[{...page.slices[0],outputOptions:[{...output("model"),artifactId:undefined},output("residual")]}]};
+  let calls=0;
+  const f=await fixture({read:()=>response(malformed),preview:selection=>
+    handoff(selection,++calls===1?"table":"image")});
+  try{
+    const [unbound,residual]=f.buttons();
+    assert.equal(unbound.disabled,true);
+    f.click(residual);await f.settle();
+    assert.equal(f.popups[0].closed,true);assert.deepEqual(f.popups[0].navigations,[]);
+    assert.match(f.card.textContent,/Retry this same preview/);
+    f.click(residual);await f.settle();
+    assert.deepEqual(f.submitted[0],f.submitted[1]);
+    assert.deepEqual(f.popups[1].navigations,["/workspace/app/index.html?trail_import="+id.residual]);
+  } finally {f.rt.restore();}
+});
+test("exact saved result correlation retires a pending handoff when the run is no longer on screen",async()=>{
+  let resolve;
+  const f=await fixture({preview:()=>new Promise(done=>{resolve=done;})});
+  try {
+    f.click(f.buttons()[0]);await f.settle();
+    assert.equal(f.submitted.length,1);assert.ok(resolve);
+    f.click(f.by("tab-canvas"));
+    resolve(handoff(f.submitted[0]));await f.settle();
+    assert.equal(f.popups[0].closed,true);assert.deepEqual(f.popups[0].navigations,[]);
+  } finally {f.rt.restore();}
+});
+test("exact saved result correlation withdraws the displayed artifacts when the handoff is no longer authorized",async()=>{
+  const f=await fixture({preview:()=>response({error:"forbidden"},403)});
+  try{
+    f.click(f.buttons()[0]);await f.settle();
+    assert.equal(f.buttons().length,0);
+    assert.match(f.card.textContent,/no longer confirmed/);
+    assert.equal(f.popups[0].closed,true);
+    const prev=f.submitted.length;
+    f.click(f.retry());await f.settle();
+    assert.equal(f.buttons().length,2);
+    assert.equal(f.submitted.length,prev);
+  } finally {f.rt.restore();}
+});
