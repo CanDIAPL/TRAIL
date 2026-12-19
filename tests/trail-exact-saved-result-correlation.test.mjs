@@ -42,7 +42,7 @@ async function fixture({read=()=>response(page),preview=handoff}={}) {
   createTrailApp(rt.doc,rt.browser);await settle();
   click(by("tab-runs"));await settle();
   const card=rt.doc.querySelector(".job");card.open=true;card.dispatch("toggle");await settle();
-  const buttons=()=>Array.from(card.querySelectorAll("button")).filter(button=>button.textContent==="View in SILKEN");
+  const buttons=()=>Array.from(card.querySelectorAll(".output-chip button"));
   const retry=()=>Array.from(card.querySelectorAll("button")).find(button=>button.textContent==="Retry item read");
   return {rt,by,settle,click,card,buttons,retry,submitted,reads,popups};
 }
@@ -68,19 +68,77 @@ test("owner run shows the recorded AstroPhot exit and fitted quantities without 
     const withFit = {...page,slices:[{...page.slices[0],fitSummaries:[fit]}]};
     const f = await fixture({read:()=>response(withFit)});
     try {
-      const result=f.card.textContent;
+      const result=f.card.textContent, verdict=f.card.querySelector(".run-optimizer");
       if (fitMessage) assert.ok(result.includes("Optimizer reported: " + fitMessage));
-      else assert.match(result,/Fit convergence was not reported/);
+      else assert.match(verdict.textContent,/Fit convergence was not reported/);
       assert.doesNotMatch(result,/Fit converged \(reported by tool\)/);
-      assert.match(result,/Fit tangent point \(RA, Dec\): 39\.97°, -58\.6°/);
-      assert.match(result,/Fitted parameters/);
-      assert.match(result,/Fitted RA, Dec: 39\.972°, -58\.601°/);
-      assert.ok(result.includes("center: [0, -0.5] ± [0.02, 0.01] arcsec"));
-      assert.ok(result.includes("image_1 · flux: 5.2 flux"));
+      if (fitMessage?.includes("immobility")) {
+        assert.match(verdict.textContent,/Stopped by immobility. Convergence is not guaranteed/);
+        assert.doesNotMatch(verdict.textContent,/success/);
+      }
+      assert.match(f.card.querySelector(".run-fit-metrics").textContent,/Reduced χ²1\.01Iterations8/);
+      const details=f.card.querySelector(".run-fit-details");
+      assert.equal(details.open,false);
+      assert.doesNotMatch(verdict.textContent,/Tangent point|Fitted parameters/);
+      assert.deepEqual(details.querySelectorAll("dt").map(node=>node.textContent),
+        ["Tangent point (RA, Dec)","Fitted RA, Dec","center","image_1 · flux"]);
+      assert.deepEqual(details.querySelectorAll("dd").map(node=>node.textContent),
+        ["39.97°, -58.6°","39.972°, -58.601°","[0, -0.5] ± [0.02, 0.01] arcsec","5.2 flux"]);
       assert.equal(f.buttons().length,2);
       assert.equal(f.submitted.length,0);
     } finally {f.rt.restore();}
   }
+});
+
+test("Euclid-style card keeps the exact fit previews prominent and repeated inputs in a labelled disclosure",async()=>{
+  const roles=["model","residual"];
+  const knownFit=roles.map(role=>({...output(role),outputName:"images",label:"image_1_"+role+".fits"}));
+  const repeated=["SCI","VAR","Mask","PSF"].map((taskId,index)=>({
+    taskId,outputName:"data",label:"data.fits",artifactId:String(index+1).repeat(64),kind:"image",available:true,
+  }));
+  const metadata={taskId:"Fit",outputName:"results",label:"results",kind:null,available:false};
+  const lookalike={taskId:"Other",outputName:"model",label:"image_1_model.fits",artifactId:"9".repeat(64),kind:"image",available:true};
+  const differentStem={...output("residual"),artifactId:"8".repeat(64),label:"image_2_model.fits"};
+  const steps={...Object.fromEntries(repeated.map(item=>[item.taskId,{label:item.taskId+" source",status:"completed"}])),
+    Fit:{label:"AstroPhot",status:"completed"},Other:{label:"Ordinary tool",status:"completed"}};
+  const fit={taskId:"Fit",fitMessage:"success",chi2Ndf:8.935490866896638,iterations:2};
+  const scope={...page,slices:[{...page.slices[0],target:{id:"target-1"},steps,fitSummaries:[fit],
+    outputOptions:[...repeated,metadata,knownFit[1],differentStem,lookalike,knownFit[0]]}]};
+  const f=await fixture({read:()=>response(scope),preview:selection=>{
+    const role=roles.find(role=>artifact[role]===selection.artifactId);
+    assert.ok(role,"only the exact primary artifacts were opened");
+    return handoff({...selection,outputName:role});
+  }});
+  try {
+    const headers=f.card.children.slice(0,3);
+    assert.deepEqual(headers.map(node=>node.className),["run-job-summary","job-review-actions","slices"]);
+    assert.match(headers[1].textContent,/Review saved revision/);
+    assert.equal(headers[0].querySelector("button"),null);
+    const primary=f.card.querySelector(".run-fit-output-actions");
+    assert.deepEqual(primary.querySelectorAll("button").map(control=>control.textContent),["Open model","Open residual"]);
+    assert.match(f.card.querySelector(".run-fit-metrics").textContent,/Reduced χ²8\.935491Iterations2/);
+    assert.match(f.card.querySelector(".run-optimizer").textContent,/Optimizer reported: success/);
+
+    const secondary=f.card.querySelector(".run-secondary-files");
+    assert.equal(secondary.open,false);
+    assert.match(secondary.children[0].textContent,/Files & metadata/);
+    const other=secondary.querySelectorAll(".run-output-item");
+    assert.deepEqual(other.slice(0,4).map(row=>row.querySelector(".run-output-source").textContent),
+      ["SCI source","VAR source","Mask source","PSF source"]);
+    assert.ok(other.slice(0,4).every(row=>row.querySelector(".run-output-label").textContent.includes("data.fits")));
+    assert.match(other[4].textContent,/results.*Preview unavailable/);
+    assert.equal(other[4].querySelector("button"),null);
+    assert.ok(other.some(row=>row.textContent.includes("Ordinary tool")));
+    assert.ok(other.some(row=>row.textContent.includes("image_2_model.fits")));
+    assert.equal(f.submitted.length,0);
+    assert.deepEqual(f.reads,[path]);
+
+    for (const control of primary.querySelectorAll("button")) {f.click(control);await f.settle();}
+    assert.deepEqual(f.submitted,roles.map(role=>({
+      schemaVersion:1,sliceId:"slice-00000",taskId:"Fit",outputName:"images",artifactId:artifact[role],
+    })));
+    assert.deepEqual(f.popups.map(p=>p.navigations),roles.map(role=>["/workspace/app/index.html?trail_import="+id[role]]));
+  } finally {f.rt.restore();}
 });
 
 test("exact saved result correlation rejects unrelated job, revision, or slice page before an output can be opened",async()=>{
@@ -105,8 +163,12 @@ test("exact saved result correlation requires the actual artifact and matching h
   const f=await fixture({read:()=>response(malformed),preview:selection=>
     handoff(selection,++calls===1?"table":"image")});
   try{
-    const [unbound,residual]=f.buttons();
-    assert.equal(unbound.disabled,true);
+    const [residual]=f.buttons();
+    assert.equal(f.buttons().length,1);
+    assert.equal(residual.title,"residual.fits");
+    const unbound=f.card.querySelectorAll(".output-chip").find(item=>item.textContent.includes("model.fits"));
+    assert.match(unbound.textContent,/Preview unavailable/);
+    assert.equal(unbound.querySelector("button"),null);
     f.click(residual);await f.settle();
     assert.equal(f.popups[0].closed,true);assert.deepEqual(f.popups[0].navigations,[]);
     assert.match(f.card.textContent,/Retry this same preview/);

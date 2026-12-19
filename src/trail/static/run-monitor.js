@@ -8,6 +8,37 @@ const opaqueArtifact = /^[a-f0-9]{64}$/;
 const portId = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const supportedOutput = new Set(["image", "cube", "table"]);
 const denied = error => [401, 403, 404, 410].includes(error?.status);
+const runStatuses = {
+  completed: ["Completed", "check"], running: ["Running", "activity"], queued: ["Queued", "grip"],
+  pending: ["Pending", "grip"], failed: ["Failed", "close"], partial: ["Partial", "activity"],
+  cancelled: ["Cancelled", "close"],
+};
+
+function savedOutputAvailable(job, confirmed, slice, output) {
+  return output.available === true && typeof output.taskId === "string" && portId.test(output.taskId) &&
+    typeof output.outputName === "string" && portId.test(output.outputName) &&
+    typeof output.artifactId === "string" && opaqueArtifact.test(output.artifactId) &&
+    supportedOutput.has(output.kind) && slice.steps?.[output.taskId]?.status === "completed" &&
+    (!DONE.has(job.status) || confirmed.status === job.status);
+}
+
+function stageLabel(slice, task) {
+  const label = slice.steps?.[task]?.label;
+  return typeof label === "string" && label ? label : task;
+}
+
+function fitImageRole(output) {
+  if (output.kind !== "image" || typeof output.label !== "string") return null;
+  const tagged = /^([A-Za-z0-9][A-Za-z0-9._-]*)_(model|residual)\.fits$/i.exec(output.label);
+  const declared = output.outputName === "model" || output.outputName === "residual" ? output.outputName : null;
+  // AstroPhot's published names encode the band. Don't infer a pairing from
+  // unrelated task outputs, ambiguous filenames, or contradictory port roles.
+  if (tagged) {
+    const role = tagged[2].toLowerCase();
+    return !declared || declared === role ? {stem: tagged[1], role} : null;
+  }
+  return declared && output.label.toLowerCase() === declared + ".fits" ? {stem: "", role: declared} : null;
+}
 
 function exactSavedPage(job, data, offset) {
   const expected = savedRevisionFromRun(job), actual = savedRevisionFromRun(data, job.id);
@@ -29,7 +60,13 @@ export function createRunMonitor({document: doc = document, root, status, refres
   let generation = 0, updating = false, stopped = false;
   const el = (tag, className, text) => element(tag, className, text, doc);
   const btn = (label, symbol, className) => button(label, symbol, className, doc);
-  const badge = value => el("span", "badge " + (["completed", "running", "queued", "pending", "failed", "partial", "cancelled"].includes(value) ? value : "pending"), value || "pending");
+  function badge(value, className = "") {
+    const known = Object.hasOwn(runStatuses, value);
+    const [label, symbol] = known ? runStatuses[value] : [value || "Pending", "grip"];
+    const node = el("span", "badge run-status " + (known ? value : "pending") + (className ? " " + className : ""));
+    node.append(icon(symbol, doc), el("span", "", label));
+    return node;
+  }
   const date = value => {
     const parsed = new Date(typeof value === "number" ? value * 1000 : value);
     return Number.isNaN(parsed.valueOf()) ? "" : parsed.toLocaleString();
@@ -43,17 +80,11 @@ export function createRunMonitor({document: doc = document, root, status, refres
 
   function savedOutput(record, confirmed, slice, output, view, chip) {
     const ownerGeneration = generation, presentation = record.presentation, job = record.job;
-    const canOpen = output.available === true && typeof output.taskId === "string" && portId.test(output.taskId) &&
-      typeof output.outputName === "string" && portId.test(output.outputName) &&
-      typeof output.artifactId === "string" && opaqueArtifact.test(output.artifactId) &&
-      supportedOutput.has(output.kind) && slice.steps?.[output.taskId]?.status === "completed" &&
-      (!DONE.has(job.status) || confirmed.status === job.status);
+
     const current = () => !stopped && ownerGeneration === generation && isActive() && record.details.open &&
       cards.get(job.id) === record && record.presentation === presentation && exactSavedPage(record.job, confirmed, confirmed.sliceOffset);
     const indication = el("div", "muted output-preview-status");
     indication.setAttribute("role", "status"); chip.append(view, indication);
-    view.disabled = !canOpen || !onOutput;
-    if (!canOpen) view.title = "The exact completed output is not available to view.";
     view.addEventListener("click", async () => {
       if (view.disabled || !current()) return;
       view.disabled = true; indication.textContent = "Preparing this output.";
@@ -75,7 +106,7 @@ export function createRunMonitor({document: doc = document, root, status, refres
         if (denied(error) || error?.status === 409)
           retireSavedPage(record, offsets.get(job.id) || [0], "This output is no longer confirmed. Check the run again.");
         else if (error?.name !== "AbortError") indication.textContent = "Could not open this output. Retry this same preview.";
-      } finally {if (current()) view.disabled = !canOpen || !onOutput;}
+      } finally {if (current()) view.disabled = false;}
     });
   }
 
@@ -91,88 +122,237 @@ export function createRunMonitor({document: doc = document, root, status, refres
       ? "[" + value.map(format).join(", ") + "]" : "";
   }
 
-  function fittedParameters(info, models) {
-    if (!Array.isArray(models) || !models.length) return;
-    const details = el("details", "", ""), entries = el("ul", "");
+  function disclosure(record, key, label, className = "", count) {
+    const details = el("details", "run-disclosure " + className);
+    const summary = el("summary", "run-disclosure-title");
+    summary.append(icon("chevron", doc), el("span", "", label));
+    if (count !== undefined) summary.append(el("span", "run-disclosure-count", count));
+    details.append(summary);
+    details.open = record.disclosures.has(key);
+    const presentation = record.presentation;
+    details.addEventListener("toggle", () => {
+      if (record.presentation !== presentation) return;
+      if (details.open) record.disclosures.add(key);
+      else record.disclosures.delete(key);
+    });
+    return details;
+  }
+
+  function fitField(list, label, value, title = "") {
+    const row = el("div", "run-fit-field");
+    const displayed = el("dd", "", value);
+    if (title) displayed.title = title;
+    row.append(el("dt", "", label), displayed);
+    list.append(row);
+  }
+
+  function fitDetails(record, slice, fit, fullMessage = "") {
+    const tangent = fitCoordinates(fit.tangentOriginDeg);
+    const models = Array.isArray(fit.models) ? fit.models : [];
+    if (!tangent && !models.length && !fullMessage) return null;
+    const details = disclosure(record, JSON.stringify([slice.id, "fit", fit.taskId]), "Fit details", "run-fit-details");
+    const body = el("div", "run-fit-detail-body");
+    if (fullMessage) body.append(el("p", "run-optimizer-original", "Optimizer reported: " + fullMessage));
+    if (tangent) {
+      const coordinates = el("dl", "run-fit-fields");
+      fitField(coordinates, "Tangent point (RA, Dec)", tangent);
+      body.append(coordinates);
+    }
     const appendParameters = (list, values, prefix = "") => {
       for (const [name, quantity] of Object.entries(values || {})) {
         const value = fitQuantity(quantity?.value);
         if (!value) continue;
         const uncertainty = fitQuantity(quantity.uncertainty);
         const units = quantity.units && quantity.units !== "none" ? " " + quantity.units : "";
-        list.append(el("li", "", prefix + name + ": " + value + (uncertainty ? " ± " + uncertainty : "") + units));
+        fitField(list, prefix + name, value + (uncertainty ? " ± " + uncertainty : "") + units);
       }
     };
-    for (const model of models) {
-      const entry = el("li", "", model.name + (model.modelType ? " · " + model.modelType : ""));
-      const position = fitCoordinates(model.positionDeg), values = el("ul", "");
-      if (position) values.append(el("li", "", "Fitted RA, Dec: " + position));
-      appendParameters(values, model.shared);
-      for (const image of model.perImage || []) appendParameters(values, image.parameters, image.name + " · ");
-      entry.append(values); entries.append(entry);
+    if (models.length) {
+      body.append(el("p", "run-detail-label", "Fitted parameters"));
+      for (const model of models) {
+        const entry = el("div", "run-fit-model");
+        const name = el("p", "run-fit-model-title");
+        name.append(el("strong", "", model.name));
+        if (model.modelType) name.append(el("span", "", model.modelType));
+        const position = fitCoordinates(model.positionDeg), values = el("dl", "run-fit-fields");
+        if (position) fitField(values, "Fitted RA, Dec", position);
+        appendParameters(values, model.shared);
+        for (const image of model.perImage || []) appendParameters(values, image.parameters, image.name + " · ");
+        entry.append(name, values);
+        body.append(entry);
+      }
     }
-    details.append(el("summary", "", "Fitted parameters"), entries); info.append(details);
+    details.append(body);
+    return details;
+  }
+
+  function renderFit(record, slice, fit) {
+    const info = el("section", "run-fit-summary");
+    const title = el("h4", "run-panel-title"), label = stageLabel(slice, fit.taskId);
+    title.append(icon("activity", doc), el("span", "", "AstroPhot fit"));
+    if (label && label.toLowerCase() !== "astrophot") title.append(el("span", "run-panel-context", label));
+    info.append(title);
+    const metricsAndStatus = el("div", "run-fit-main");
+    const reported = typeof fit.fitMessage === "string" ? fit.fitMessage : "";
+    const stoppedByImmobility = fit.warning === "convergence_not_guaranteed" ||
+      reported === "success by immobility. Could not find step to improve Chi^2. Convergence not guaranteed";
+    const verdict = el("p", "run-optimizer" + (stoppedByImmobility ? " run-optimizer-caution" : ""));
+    const verdictText = stoppedByImmobility ? "Stopped by immobility. Convergence is not guaranteed."
+      : reported ? "Optimizer reported: " + reported
+      : fit.converged === true ? "Fit converged (reported by tool)."
+      : fit.converged === false ? "Fit did not converge (reported by tool)." : "Fit convergence was not reported.";
+    verdict.append(icon("activity", doc), el("span", "", verdictText));
+    metricsAndStatus.append(verdict);
+    const metrics = el("dl", "run-fit-metrics");
+    if (Number.isFinite(fit.chi2Ndf))
+      fitField(metrics, "Reduced χ²", fitQuantity(fit.chi2Ndf), "Chi-squared / degrees of freedom: " + fit.chi2Ndf);
+    if (Number.isInteger(fit.iterations)) fitField(metrics, "Iterations", fit.iterations);
+    if (metrics.children.length) metricsAndStatus.append(metrics);
+    info.append(metricsAndStatus);
+    const details = fitDetails(record, slice, fit, stoppedByImmobility ? reported : "");
+    if (details) info.append(details);
+    return info;
+  }
+
+  function outputLabel(output) {
+    return output.label || output.outputName || "Output";
+  }
+
+  function renderOutput(record, slice, confirmed, output, primaryRole = "") {
+    const {job} = record;
+    const saved = isSavedPage(job, confirmed);
+    const available = saved ? savedOutputAvailable(job, confirmed, slice, output) : Boolean(output.available);
+    const canOpen = available && Boolean(onOutput);
+    const item = el("li", "output-chip " + (primaryRole ? "run-fit-output" : "run-output-item"));
+    const label = outputLabel(output), stage = stageLabel(slice, output.taskId);
+    if (!primaryRole || !canOpen) {
+      const about = el("div", "run-output-about");
+      about.append(icon(output.kind === "table" ? "layout" : "box", doc));
+      const name = el("span", "run-output-label");
+      name.append(el("strong", "", label));
+      if (stage) name.append(el("span", "run-output-source", stage));
+      about.append(name); item.append(about);
+    }
+    if (!canOpen) {
+      const unavailable = el("span", "run-output-unavailable", "Preview unavailable");
+      unavailable.title = !onOutput ? "This deployment has no SILKEN viewer gateway."
+        : output.reason || "The exact completed output is not available to view.";
+      item.append(unavailable);
+      return item;
+    }
+    const view = btn(primaryRole ? "Open " + primaryRole : "View in SILKEN", "eye", primaryRole ? "run-fit-preview" : "ghost run-file-preview");
+    view.title = label;
+    view.setAttribute("aria-label", (primaryRole ? "Open " + primaryRole : "View " + label) +
+      (primaryRole ? " (" + label + ")" : "") + " in SILKEN" + (stage ? " from " + stage : ""));
+    if (saved) {
+      savedOutput(record, confirmed, slice, output, view, item);
+      return item;
+    }
+    view.addEventListener("click", async () => {
+      const owned = generation;
+      view.disabled = true;
+      try {await onOutput({jobId: job.id, sliceId: slice.id, taskId: output.taskId, outputName: output.outputName, ...(output.artifactId ? {artifactId: output.artifactId} : {})});}
+      catch (error) {if (!stopped && owned === generation) message(error.message, true);}
+      finally {if (!stopped && owned === generation) view.disabled = !output.available;}
+    });
+    item.append(view);
+    return item;
+  }
+
+  function renderOutputs(record, slice, confirmed, fitSummaries) {
+    const options = Array.isArray(slice.outputOptions) ? slice.outputOptions.filter(output => output && typeof output === "object") : [];
+    if (!options.length) return null;
+    const knownFits = new Set(fitSummaries.map(fit => fit.taskId));
+    const groups = new Map(), promoted = new Set();
+    for (const output of options) {
+      if (!knownFits.has(output.taskId) || slice.steps?.[output.taskId]?.status !== "completed" || output.available !== true) continue;
+      const identity = fitImageRole(output);
+      if (!identity) continue;
+      const key = JSON.stringify([output.taskId, identity.stem]);
+      if (!groups.has(key)) groups.set(key, {taskId: output.taskId, stem: identity.stem, model: [], residual: []});
+      groups.get(key)[identity.role].push(output);
+    }
+    const outputs = el("section", "run-output-panel");
+    const pairs = [...groups.values()].filter(group => group.model.length < 2 && group.residual.length < 2);
+    if (pairs.length) {
+      const title = el("h4", "run-panel-title");
+      const hasModel = pairs.some(pair => pair.model.length), hasResidual = pairs.some(pair => pair.residual.length);
+      const heading = hasModel && hasResidual ? "Model & residual" : hasModel ? "Model output" : "Residual output";
+      title.append(icon("output", doc), el("span", "", heading));
+      if (onOutput) title.append(el("span", "run-output-destination", "Open in SILKEN"));
+      outputs.append(title);
+      for (const pair of pairs) {
+        const group = el("div", "run-fit-output-group");
+        const context = [pairs.length > 1 ? stageLabel(slice, pair.taskId) : "", pair.stem].filter(Boolean).join(" · ");
+        if (context) group.append(el("p", "run-fit-output-label", context));
+        const actions = el("ul", "run-fit-output-actions");
+        for (const role of ["model", "residual"]) {
+          if (!pair[role].length) continue;
+          const output = pair[role][0];
+          promoted.add(output);
+          actions.append(renderOutput(record, slice, confirmed, output, role));
+        }
+        group.append(actions);
+        outputs.append(group);
+      }
+    }
+    const other = options.filter(output => !promoted.has(output));
+    // Keep ordinary run results one click away. With paired fit outputs, only
+    // the fit previews are promoted; inputs and metadata stay discoverable.
+    const plain = !pairs.length ? other.filter(output => output.available === true) : [];
+    if (plain.length) {
+      const title = el("h4", "run-panel-title"), files = el("ul", "run-output-rows");
+      title.append(icon("output", doc), el("span", "", "Outputs"));
+      for (const output of plain) files.append(renderOutput(record, slice, confirmed, output));
+      outputs.append(title, files);
+    }
+    const secondary = other.filter(output => !plain.includes(output));
+    if (secondary.length) {
+      const details = disclosure(record, JSON.stringify([slice.id, "files"]), "Files & metadata", "run-secondary-files", secondary.length);
+      const files = el("ul", "run-output-rows");
+      for (const output of secondary) files.append(renderOutput(record, slice, confirmed, output));
+      details.append(files);
+      outputs.append(details);
+    }
+    return outputs;
   }
 
   function renderSlice(record, slice, confirmed) {
-    const {job} = record;
-    const section = el("div", "slice");
+    const section = el("section", "slice");
     const heading = el("div", "slice-heading");
     const target = slice.target || {};
-    const coordinates = Number.isFinite(target.ra) && Number.isFinite(target.dec) ? " · RA " + target.ra.toFixed(5) + "°, Dec " + target.dec.toFixed(5) + "°" : "";
-    heading.append(el("span", "slice-title", (target.id || slice.id) + coordinates), badge(slice.status));
+    const info = el("div", "run-target-name"), title = el("h3", "slice-title", target.id || slice.id);
+    info.append(icon("globe", doc), title);
+    if (Number.isFinite(target.ra) && Number.isFinite(target.dec)) {
+      const coordinates = el("span", "run-coordinates", "RA " + target.ra.toFixed(5) + "°, Dec " + target.dec.toFixed(5) + "°");
+      coordinates.title = "RA " + target.ra + "°, Dec " + target.dec + "°";
+      info.append(coordinates);
+    }
+    heading.append(info, badge(slice.status));
     section.append(heading);
-    const stages = el("div", "stages");
+    const stages = el("ul", "stages");
+    stages.setAttribute("aria-label", "Stage status");
     for (const [task, state] of Object.entries(slice.steps || {})) {
-      const step = el("div", "step-group");
-      step.append(el("span", "", typeof state.label === "string" && state.label ? state.label : task), badge(state.status || "pending"));
+      const step = el("li", "step-group");
+      step.append(el("span", "run-stage-name", stageLabel(slice, task)), badge(state?.status, "run-stage-state"));
       stages.append(step);
     }
-    section.append(stages);
+    if (stages.children.length) section.append(stages);
     if (slice.error) section.append(el("p", "error-message", slice.error));
-    const fitSummaries = Array.isArray(slice.fitSummaries) ? slice.fitSummaries : [];
-    for (const fit of fitSummaries) {
-      const info = el("div", "job-meta fit-summary");
-      info.append(el("strong", "", fit.taskId + " fit"));
-      if (typeof fit.fitMessage === "string" && fit.fitMessage) {
-        info.append(el("p", "", "Optimizer reported: " + fit.fitMessage));
-      } else {
-        if (fit.converged === true) info.append(el("p", "", "Fit converged (reported by tool)."));
-        if (fit.converged === false) info.append(el("p", "", "Fit did not converge (reported by tool)."));
-        if (fit.warning === "convergence_not_guaranteed") info.append(el("p", "", "Fit stopped by immobility. Convergence is not guaranteed."));
-        if (typeof fit.converged !== "boolean" && !fit.warning) info.append(el("p", "", "Fit convergence was not reported."));
+    const fitSummaries = Array.isArray(slice.fitSummaries) ? slice.fitSummaries.filter(fit => fit && typeof fit.taskId === "string") : [];
+    const outputs = renderOutputs(record, slice, confirmed, fitSummaries);
+    if (fitSummaries.length || outputs) {
+      const results = el("div", "run-results" + (fitSummaries.length && outputs ? " run-results-split" : ""));
+      if (fitSummaries.length) {
+        const fits = el("div", "run-fit-stack");
+        for (const fit of fitSummaries) fits.append(renderFit(record, slice, fit));
+        results.append(fits);
       }
-      const metrics = [];
-      if (Number.isFinite(fit.chi2Ndf)) metrics.push("Chi-squared / degrees of freedom: " + Number(fit.chi2Ndf.toPrecision(7)));
-      if (Number.isInteger(fit.iterations)) metrics.push("Iterations: " + fit.iterations);
-      if (metrics.length) info.append(el("p", "", metrics.join(" · ")));
-      const tangent = fitCoordinates(fit.tangentOriginDeg);
-      if (tangent) info.append(el("p", "", "Fit tangent point (RA, Dec): " + tangent));
-      fittedParameters(info, fit.models);
-      section.append(info);
+      if (outputs) results.append(outputs);
+      section.append(results);
     }
-    const options = Array.isArray(slice.outputOptions) ? slice.outputOptions : [];
-    if (options.length) {
-      const outputs = el("div", "output-list");
-      for (const output of options) {
-        if (!output || typeof output !== "object") continue;
-        const chip = el("div", "output-chip");
-        chip.append(icon(output.kind === "table" ? "layout" : "box", doc), el("span", "", output.label || output.outputName));
-        const view = btn("View in SILKEN", "eye");
-        if (isSavedPage(job, confirmed)) {savedOutput(record, confirmed, slice, output, view, chip); outputs.append(chip); continue;}
-        view.disabled = !output.available || !onOutput;
-        view.title = !onOutput ? "This deployment has no SILKEN viewer gateway." : output.reason || (output.available ? "Open this output in SILKEN" : "This output is not available to view");
-        view.addEventListener("click", async () => {
-          const owned = generation;
-          view.disabled = true;
-          try {await onOutput({jobId: job.id, sliceId: slice.id, taskId: output.taskId, outputName: output.outputName, ...(output.artifactId ? {artifactId: output.artifactId} : {})});}
-          catch (error) {if (!stopped && owned === generation) message(error.message, true);}
-          finally {if (!stopped && owned === generation) view.disabled = !output.available;}
-        });
-        chip.append(view); outputs.append(chip);
-      }
-      section.append(outputs);
-    } else if (slice.artifacts?.length) section.append(el("p", "job-meta", slice.artifacts.length + " result artifacts available"));
+    if (!outputs && slice.artifacts?.length)
+      section.append(el("p", "job-meta", slice.artifacts.length + " result artifacts available"));
     return section;
   }
 
@@ -235,20 +415,20 @@ export function createRunMonitor({document: doc = document, root, status, refres
     }
     if (!data) {if (!problem) slices.append(el("p", "job-meta", "Loading item details…")); return;}
     for (const slice of data.slices || []) slices.append(renderSlice(record, slice, data));
-    const actions = el("div", "actions");
+    const actions = el("div", "actions run-page-actions");
     if (history.length > 1) {
-      const previous = btn("Previous", null);
+      const previous = btn("Previous", "arrow-right", "run-page-previous");
       previous.addEventListener("click", () => loadPage(record.job, true, history.slice(0, -1)));
       actions.append(previous);
     }
     const length = data.slices?.length || 0;
     actions.append(el("span", "job-meta", length ? `${data.sliceOffset + 1}–${data.sliceOffset + length} of ${data.totalSlices} items` : `0 of ${data.totalSlices || 0} items`));
     if (Number.isInteger(data.nextOffset)) {
-      const next = btn("Next", null);
+      const next = btn("Next", "arrow-right");
       next.addEventListener("click", () => loadPage(record.job, true, [...history, data.nextOffset]));
       actions.append(next);
     }
-    slices.append(actions);
+    if (history.length > 1 || Number.isInteger(data.nextOffset) || length !== 1) slices.append(actions);
     if (job.status !== "completed") {
       const controls = el("div", "actions");
       const cancel = btn(["running", "queued"].includes(job.status) ? "Cancel remaining items" : "Retry remote cleanup", "close", "danger");
@@ -267,8 +447,8 @@ export function createRunMonitor({document: doc = document, root, status, refres
 
   function renderJob(job) {
     const details = el("details", "job");
-    const summary = el("summary"), slices = el("div", "slices");
-    const record = {job, details, summary, summaryKey: null, pageKey: null};
+    const summary = el("summary", "run-job-summary"), slices = el("div", "slices");
+    const record = {job, details, summary, summaryKey: null, pageKey: null, disclosures: new Set()};
     cards.set(job.id, record); views.set(job.id, slices);
     details.dataset.jobId = job.id;
     details.open = open.has(job.id);
@@ -287,8 +467,9 @@ export function createRunMonitor({document: doc = document, root, status, refres
     const origin = savedRevisionFromRun(record.job), key = origin && JSON.stringify(origin);
     if (record.review?.key === key) return;
     record.review?.row.remove(); record.review = null;
+    record.details.classList.toggle("has-saved-review", Boolean(origin));
     if (!origin) return;
-    const id = record.job.id, row = el("div", "actions job-review-actions");
+    const id = record.job.id, row = el("div", "job-review-actions");
     const control = btn("Review saved revision", "workflow", "ghost");
     const review = {row, key}; record.review = review;
     control.addEventListener("click", () => {
@@ -306,22 +487,24 @@ export function createRunMonitor({document: doc = document, root, status, refres
     if (confirmed && isSavedPage(job, confirmed) && !exactSavedPage(job, confirmed, confirmed.sliceOffset))
       retireSavedPage(record, [0], "The saved run changed. Check its items again.");
     paintSavedReview(record);
-    const origin = job.pipelineLibrary;
-    const revision = origin && ["private", "candiapl", "community"].includes(origin.collection)
-        && /^[a-f0-9]{64}$/.test(origin.contentHash || "") && Number.isSafeInteger(origin.revision) && origin.revision > 0
-        ? origin.revision : null;
+    const revision = savedRevisionFromRun(job)?.revision ?? null;
     const key = JSON.stringify([job.name, job.createdAt, job.counts, job.status, revision]);
     if (record.summaryKey !== key) {
-      const info = el("div");
-      const meta = el("div", "job-meta", date(job.createdAt));
-      info.append(el("div", "job-title", job.name || "Pipeline run"), meta);
+      const info = el("div", "run-job-info");
+      const meta = el("div", "job-meta");
+      const timestamp = date(job.createdAt);
+      if (timestamp) meta.append(el("span", "", timestamp));
+      info.append(el("h3", "job-title", job.name || "Pipeline run"), meta);
       if (revision !== null) {
         const provenance = el("span", "run-revision");
         provenance.append(icon("workflow", doc), el("span", "", "Revision " + revision));
         meta.append(provenance);
       }
       const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
-      record.summary.replaceChildren(info, el("span", "summary-count job-meta", (job.counts?.completed || 0) + "/" + total + " items complete"), badge(job.status));
+      const state = el("div", "run-job-state");
+      state.append(el("span", "summary-count", (job.counts?.completed || 0) + "/" + total + " items complete"), badge(job.status));
+      const caret = icon("chevron", doc); caret.classList.add("run-job-caret");
+      record.summary.replaceChildren(info, state, caret);
       record.summaryKey = key;
     }
     renderPage(job);
