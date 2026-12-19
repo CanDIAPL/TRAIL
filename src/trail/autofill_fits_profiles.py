@@ -42,7 +42,7 @@ def recipe_cache_revision(revision):
         return "audited-astrophot-fits-label-and-metrics-v4"
     if (revision.repository, revision.commit) == THREEDACS:
         return "audited-3dacs-header-name-and-mask-evidence-v3"
-    return "audited-cli-and-name-evidence-v2"
+    return "audited-kidnas-fits-science-review-v3"
 
 
 def _port(name, kind, description, **extra):
@@ -130,7 +130,7 @@ def _asymmetry():
 
 def _kidnas():
     inputs = [
-        _file("cube", "Observed FITS velocity cube, primary image with two spatial axes and a spectral axis. The selected reader reads axis dimensions, axis type, reference value/pixel and spacing, and checks or reads CUNIT1–3, BMAJ, BMIN, BPA, BUNIT, and EPOCH metadata. RESTFRQ is read on the frequency path. The reader's working precision does not require a fixed input storage dtype."),
+        _file("cube", "Observed science FITS velocity cube: primary image with two spatial axes and a velocity axis. The reader inspects axis size, type, reference value and pixel, spacing, units, beam metadata, flux units, and epoch. No fixed input storage dtype."),
         _file("mask", "Primary-HDU FITS mask on the same voxel grid as the observed cube. In the fitter's voxel multiplication, zero removes and one retains. The mask file is a separate input reference, not a required extension of the science file."),
     ]
     # WriteFITSHeader is shared by both successful cube output paths. Only
