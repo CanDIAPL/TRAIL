@@ -15,6 +15,7 @@ import './trail-source-palette.test.mjs';
 import './trail-operations-editor-cases.mjs';
 import './trail-gateway-signin.test.mjs';
 import './trail-stage-held-gateway.test.mjs';
+import './trail-staging-saved-fits-rollout.test.mjs';
 
 const source = readFileSync(new URL('../src/trail/static/index.html', import.meta.url), 'utf8');
 const html = source.replaceAll('__BASE__','/launch/trail').replaceAll('__API_PATH__','/api/pipeline-builder').replaceAll('__JOBS_PATH__','/api/pipeline-builder/jobs').replaceAll('__SESSION_PATH__','').replaceAll('__OUTPUT_PATH__','/workspace').replaceAll('__NAVIGATION__','<a href="/tools">All tools</a>');

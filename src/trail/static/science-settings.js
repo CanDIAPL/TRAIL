@@ -229,7 +229,7 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
         if (!boundTable && !boundImage) throw new Error("Connect a target table or scientific image to Orchard.");
         const result = {target: {id: identifier(targetName.value, "Target name"),
           width_arcsec: finite(width.value, "Width", .1, 3600), height_arcsec: finite(height.value, "Height", .1, 3600)},
-          cutout: {pixels: cutout.pixels ?? 256}};
+          cutout: boundImage ? clone(cutout) : {pixels: cutout.pixels ?? 256}};
         if (boundTable) {
           if (!ra.value.trim() || !dec.value.trim() || ra.value === dec.value) throw new Error("Choose distinct RA and Dec columns in degrees.");
           result.targetColumns = {ra: ra.value, dec: dec.value};

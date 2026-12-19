@@ -149,7 +149,8 @@ test("data source refresh shows actionable identity errors and only retries when
     [async () => ({ok: true, status: 200, json: async () => {throw new SyntaxError("Unexpected end of JSON input");}}), "temporarily unavailable"],
     [async () => ({ok: true, status: 200, json: async () => null}), "temporarily unavailable"],
     [async () => ({ok: true, status: 200, json: async () => ({csrf_token: " ", message: "untrusted upstream body"})}), "temporarily unavailable"],
-    [async () => ({ok: false, status: 401, json: async () => {throw new Error("untrusted upstream body");}}), "Open SILKEN and sign in"],
+    [async () => ({ok: false, status: 401, json: async () => {throw new Error("untrusted upstream body");}}), "Launch or open a SILKEN workspace"],
+    [async () => ({ok: false, status: 403, json: async () => {throw new Error("untrusted upstream body");}}), "Launch or open a SILKEN workspace"],
     [async () => ({ok: false, status: 503, json: async () => ({message: "untrusted upstream body"})}), "temporarily unavailable"],
     [async () => {throw new TypeError("internal upstream host unavailable");}, "temporarily unavailable"],
   ];
@@ -171,17 +172,21 @@ test("data source refresh shows actionable identity errors and only retries when
       if (!idx) {details.open = true; details.dispatch("toggle");} else refresh.click();
       await runtime.settle(); await runtime.settle();
       const link = status.querySelector(".source-open-workspace");
-      if (idx === 3) {
-        assert.match(status.textContent, /Sign in to load saved SILKEN sources/);
+      if (idx === 3 || idx === 4) {
+        assert.match(status.textContent, /Launch or open a SILKEN workspace. Sign in if asked/);
+        assert.equal(status.querySelectorAll(".source-open-workspace").length, 1);
         assert.equal(link.getAttribute("href"), "/workspace");
-        assert.equal(link.getAttribute("target"), null);
+        assert.equal(link.getAttribute("target"), "_blank");
+        assert.equal(link.getAttribute("rel"), "noopener noreferrer");
         assert.equal(link.textContent, "Open SILKEN");
+        assert.ok(link.querySelector("svg"));
         const pipelineName = runtime.doc.querySelector("#pipeline-id");
         pipelineName.value = "unsaved_source_example";
         pipelineName.dispatch("change");
-        const event = link.dispatch("click");
-        assert.equal(event.defaultPrevented, true);
-        assert.match(status.textContent, /Save your draft/);
+        const prior = calls.length, event = link.dispatch("click");
+        assert.equal(event.defaultPrevented, false);
+        assert.equal(calls.length, prior, "The link must not auto-retry or launch a workspace.");
+        assert.equal(pipelineName.value, "unsaved_source_example");
       } else {
         assert.match(status.textContent, new RegExp(expected));
         assert.match(status.textContent, /retry loading data sources/);
@@ -197,6 +202,69 @@ test("data source refresh shows actionable identity errors and only retries when
     assert.equal(calls.filter(call => call.url.includes("/sources/catalog")).length, 1);
     assert.match(details.textContent, /Gaia.*DSS/);
   } finally {runtime.restore();}
+});
+
+test("bound input picker merges the two closed-session responses into one accessible, safe link", async () => {
+  const id = "source-1234567890ab1234567890ab", calls = [], replies = [];
+  const state = {ownerEpoch:1, revision:7, configuration:{parameters:{Science:{sourceId:id}}}};
+  const snapshot = JSON.stringify(state);
+  let ready = false, denyFile = false, binds = 0;
+  const runtime = fixtureRuntime(html, async (url, options) => {
+    calls.push({url,options});
+    if (url.endsWith("/session/identity")) {
+      if (ready) return response({csrf_token:"current-identity"});
+      return new Promise(done => replies.push(done));
+    }
+    assert.equal(url,"/workspace/api/ide/tree");
+    if (denyFile) return {ok:false,status:403,json:async()=>({message:"This folder is not readable."})};
+    return response({path:"/arc",children:[]});
+  });
+  const denied = status => ({ok:false,status,json:async()=>{throw new Error("raw upstream response must not be read");}});
+  try {
+    const manager = createSourceManager({document:runtime.doc,basePath:"/workspace",getState:()=>state,onBind:()=>{binds++;}});
+    manager.open({id:"Science",outputs:[port("value","file")]});
+    await runtime.settle();
+    assert.equal(replies.length,2,"Default ARC browse and restore read only the current identity.");
+    const dialog=runtime.doc.querySelector(".source-dialog");
+    replies[1](denied(403));
+    await runtime.settle(); await runtime.settle();
+    const link = dialog.querySelector(".source-open-workspace");
+    replies[0](denied(401));
+    await runtime.settle(); await runtime.settle();
+    assert.equal(dialog.querySelectorAll(".source-open-workspace").length,1);
+    assert.equal(dialog.querySelector(".source-open-workspace"),link,"The second response must not replace the focusable link.");
+    assert.equal(dialog.querySelectorAll('[role="status"]').filter(node => /Launch or open a SILKEN workspace/.test(node.textContent)).length,1);
+    assert.equal(dialog.querySelector("[data-saved-source-status]").hidden,true);
+    assert.equal(link.getAttribute("href"),"/workspace");
+    assert.equal(link.getAttribute("target"),"_blank");
+    assert.equal(link.getAttribute("rel"),"noopener noreferrer");
+    assert.ok(link.querySelector("svg"));
+    link.click(); await runtime.settle();
+    assert.equal(calls.length,2,"Only the user may explicitly retry; the link does not run source operations.");
+    assert.equal(dialog.open,true);
+    assert.equal(JSON.stringify(state),snapshot);
+    assert.equal(binds,0);
+    ready=true; denyFile=true;
+    const browse = dialog.querySelectorAll("button").find(button => button.textContent==="Browse");
+    browse.click(); await runtime.settle(); await runtime.settle();
+    assert.equal(dialog.querySelector(".source-open-workspace"),null);
+    assert.match(dialog.textContent,/This folder is not readable/,"A data ACL remains a file error, not a connection prompt.");
+    assert.equal(calls.filter(x=>x.url.endsWith("/api/ide/tree")).length,1);
+    assert.equal(binds,0);
+  } finally {runtime.restore();}
+});
+
+test("source connection guidance refuses any unapproved workspace href", async () => {
+  for (const workspacePath of ["//elsewhere.invalid/workspace","/workspace/archive",""]) {
+    const doc = fixtureDocument('<html><body><div id="palette"></div></body></html>');
+    const root = doc.getElementById("palette");
+    createSourcePalette({document:doc,root,workspacePath,onAdd(){throw Error("Do not add a source");},
+      load:async()=>{throw Object.assign(new Error("closed"),{code:"silken-workspace-required"});}});
+    const details = root.querySelector("details");
+    details.open=true; details.dispatch("toggle"); await Promise.resolve();
+    assert.match(details.querySelector('[role="status"]').textContent,/Launch or open a SILKEN workspace/);
+    assert.equal(details.querySelector("a"),null);
+  }
 });
 
 test("identity failure cannot submit or replay data requests or use a stale account token", async () => {
@@ -223,7 +291,7 @@ test("identity failure cannot submit or replay data requests or use a stale acco
     assert.equal(posts[0].options.headers["X-CSRF-Token"], "current-owner-token");
     ownerEpoch++;
     reply = () => ({ok: false, status: 401});
-    await assert.rejects(manager.inspect(sourceId), /sign in/);
+    await assert.rejects(manager.inspect(sourceId), /Launch or open a SILKEN workspace/);
     assert.equal(calls.filter(call => call.options.method === "POST").length, 1);
   } finally {runtime.restore();}
 });

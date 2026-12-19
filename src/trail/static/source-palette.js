@@ -40,7 +40,23 @@ export function regionSelection(raText, decText, fovText) {
   return {kind: "sky-region", ra, dec, fov};
 }
 
-export function createSourcePalette({document: doc, root, load, onAdd, workspacePath = "", canLeave = () => false}) {
+export const SILKEN_WORKSPACE_REQUIRED = "silken-workspace-required";
+export const SILKEN_WORKSPACE_GUIDANCE = "Launch or open a SILKEN workspace. Sign in if asked, then retry here.";
+
+export function showWorkspaceConnection(status, workspacePath, doc) {
+  const note = element("span", "", SILKEN_WORKSPACE_GUIDANCE, doc);
+  if (workspacePath !== "/workspace") {status.replaceChildren(note); return;}
+  // Open separately: even an unsaved graph and its undo history stay here.
+  const link = element("a", "source-open-workspace", undefined, doc);
+  link.setAttribute("href", "/workspace");
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  link.setAttribute("aria-label", "Open SILKEN in a new tab");
+  link.append(icon("eye", doc), element("span", "", "Open SILKEN", doc));
+  status.replaceChildren(note, link);
+}
+
+export function createSourcePalette({document: doc, root, load, onAdd, workspacePath = ""}) {
   const el = (tag, cls, text) => element(tag, cls, text, doc);
   const details = el("details", "source-palette");
   const heading = el("summary", "source-palette-heading");
@@ -150,18 +166,8 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
       loaded = true; render();
     } catch (err) {
       if (started === request && err?.name !== "AbortError") {
-        status.textContent = err?.message || "Data sources unavailable.";
-        if (err?.code === "silken-sign-in-required" && workspacePath === "/workspace" && canLeave()) {
-          const link = el("a", "source-open-workspace");
-          link.setAttribute("href", workspacePath);
-          link.append(icon("eye", doc), el("span", "", "Open SILKEN"));
-          link.addEventListener("click", event => {
-            if (canLeave()) return;
-            event.preventDefault();
-            status.textContent = "Save your draft, then open SILKEN and sign in before retrying.";
-          });
-          status.replaceChildren(el("span", "", "Sign in to load saved SILKEN sources. Come back here and refresh."), link);
-        }
+        if (err?.code === SILKEN_WORKSPACE_REQUIRED) showWorkspaceConnection(status, workspacePath, doc);
+        else status.textContent = err?.message || "Data sources unavailable.";
       }
     } finally {
       if (started === request) {session.disabled = false; refresh.disabled = false;}

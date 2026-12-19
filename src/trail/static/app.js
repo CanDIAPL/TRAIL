@@ -2,17 +2,37 @@ import {clone, draftConfiguration, draftSamples, connect, edgeKey, inputLabel, o
 import {createCanvas, shortError} from "./graph-canvas.js";
 import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
-import {button, download, element, fixedPath, icon, pipelineSizeLabel, requestJson, runSubmissionError} from "./ui.js";
+import {button, download, element, fixedPath, icon, pipelineSizeLabel, requestJson, runSubmissionError, stagingRolloutDraining} from "./ui.js";
 import {createMotion} from "./motion.js";
 import {arrayItemsError} from "./value-schema.js";
 import {conversionExecution, conversionFields} from "./conversion-contract.js";
 import {createScienceSettings, defaultScienceSettings, PREPARATION_ADAPTER, scienceAdapter, validateScienceSettings} from "./science-settings.js";
 import {ASTRO_CALIBRATION} from "./astro-calibration-edge.js";
-import {createSourceManager} from "./sources.js";
-import {createSourcePalette, sourceKind} from "./source-palette.js";
+import {createSourceManager, directOrchardTargetTables, directOrchardPlaneSources} from "./sources.js";
+import {createSourcePalette, sourceKind, showWorkspaceConnection, SILKEN_WORKSPACE_REQUIRED} from "./source-palette.js";
 import {createPipelineLibrary} from "./pipeline-library.js";
 import {createOperationsEditor, keepOperationsInViewport} from "./operations-editor.js";
 import {createStageRunHold} from "./stage-run-hold.js";
+
+const JOB_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const sameRunOrigin = (actual, expected) => actual && expected
+  && ["id", "revision", "contentHash", "collection"].every(field => actual[field] === expected[field]);
+
+export function acceptedSavedRunReceipt(result, request) {
+  if (typeof result?.id !== "string" || !JOB_ID.test(result.id)) return false;
+  const origin = request.pipelineLibrary;
+  // Older custom builds did not have library provenance. A saved run must
+  // match the exact server-authoritative revision and its first slice page.
+  if (!origin) return true;
+  const received = result.pipelineLibrary, count = request.slices.length;
+  if (!sameRunOrigin(received, origin)
+      || result.pipeline !== request.pipeline.id
+      || !["queued", "running", "completed", "partial", "failed", "cancelled"].includes(result.status)
+      || result.totalSlices !== count || result.sliceOffset !== 0
+      || !Array.isArray(result.slices) || !result.slices.length || result.slices.length > count
+      || !result.slices.every((slice, i) => slice?.id === "slice-" + String(i).padStart(5, "0"))) return false;
+  return result.slices.length === count ? result.nextOffset === null : result.nextOffset === result.slices.length;
+}
 
 export function createTrailApp(doc = document, browser = window) {
   const $ = id => doc.getElementById(id);
@@ -78,7 +98,6 @@ export function createTrailApp(doc = document, browser = window) {
   });
   const sourcePalette = createSourcePalette({document: doc, root: $("source-palette"), load: sources.catalogue,
     workspacePath: outputPath === "/workspace" ? outputPath : "",
-    canLeave: () => state.graph.id === "my_pipeline" && !state.graph.tasks.length && !history.length && !future.length,
     onAdd: (item, workspaceId, position) => addSource(item, workspaceId, position)});
   function documentValue() {return {...graphRequest(state.graph), layout: {nodes: clone(state.positions), outputPaths: clone(state.outputPaths)}, configuration: clone(state.configuration), samples: clone(state.samples)};}
   function openDocument(value) {const imported = importDraft(value); drafts.clear(); commit(imported.graph, {positions: imported.positions, outputPaths: imported.outputPaths, configuration: imported.configuration || {parameters: {}, inputs: {}}, samples: imported.samples || {}}); switchView("canvas");}
@@ -732,7 +751,16 @@ export function createTrailApp(doc = document, browser = window) {
     if (saved !== undefined) control.value = typeof saved === "string" ? saved : JSON.stringify(saved);
     label.append(control); return label;
   }
-  let runDialogTurn = 0;
+  let runDialogTurn = 0, runDialogVersion = 0, runInputVersion = 0, runModelVersion = 0;
+  let customRunChoice = null, customRunActions = null, savedFileReview = null;
+  let unconfirmedSavedRun = null, suspendedRunDialog = null, runRecoveryActions = null, returnRunAction = null;
+  let currentStageHold = null;
+  function acceptStageHold(error, owner, turn) {
+    if (!stageRunHold.show(error, {owner, turn})) return false;
+    currentStageHold = error; // retain the verified response, never a new permission
+    if (currentUnconfirmedRun()) showRunRecovery();
+    return true;
+  }
   let runAccessActions, checkRunAccess;
   function mountRunAccessActions() {
     if (runAccessActions) return;
@@ -742,6 +770,7 @@ export function createTrailApp(doc = document, browser = window) {
     checkRunAccess.addEventListener("click", () => stageRunHold.check());
     reviewInputs.addEventListener("click", () => {
       if (stageRunHold.review()) {
+        currentStageHold = null;
         $("run-submit").disabled = false;
         $("run-name").focus();
       }
@@ -754,7 +783,9 @@ export function createTrailApp(doc = document, browser = window) {
     active: context => context.owner === state.ownerEpoch && context.turn === runDialogTurn
       && state.authenticated && $("run-dialog").open,
     request: () => request(apiPath + "/run-access", {method: "GET"}),
-    status: (text, error) => inline("run-status", text, error),
+    status: (text, error) => inline("run-status", currentUnconfirmedRun()
+      ? text.replace("No job started, and checking did not grant access.", "This check did not grant access.") + " The earlier submission is still unconfirmed."
+      : text, error),
     connect: visible => {
       if (visible) mountRunAccessActions();
       if (runAccessActions) {
@@ -764,12 +795,251 @@ export function createTrailApp(doc = document, browser = window) {
     },
     inProgress: busy => {checkRunAccess.disabled = busy;},
   });
-  $("run-dialog").addEventListener("close", () => {runDialogTurn++; stageRunHold.clear();});
+  $("run-dialog").addEventListener("close", () => {
+    if ($("run-dialog").open) return;
+    runDialogTurn++; stageRunHold.clear(); currentStageHold = null;
+    runModelVersion++; clearCustomRunChoice();
+    if (!suspendedRunDialog) savedFileReview = null;
+  });
+  function runSubmissionContext(record = library.active()) {
+    return JSON.stringify([state.ownerEpoch, state.revision, runDialogVersion, runInputVersion, runModelVersion,
+      record?.id, record?.revision, record?.contentHash, record?.collection]);
+  }
+  function clearCustomRunChoice() {
+    customRunChoice = null;
+    if (customRunActions) customRunActions.hidden = true;
+  }
+  function clearChangedRunChoice() {
+    runInputVersion++;
+    if (!customRunChoice) return;
+    clearCustomRunChoice();
+    inline("run-status", "Run inputs changed. Review them, then submit again.");
+  }
+  function offerCustomRun(saved, context, payload) {
+    if (!customRunActions) {
+      customRunActions = el("div", "run-access-actions custom-run-actions");
+      const savedAction = btn("Open saved pipeline", "folder", "ghost");
+      const customAction = btn("Run custom job", "play");
+      savedAction.addEventListener("click", async () => {
+        if (!customRunChoice || state.submitting || !$("run-dialog").open) return;
+        const owner = state.ownerEpoch;
+        clearCustomRunChoice(); $("run-dialog").close();
+        try {if (await ensureSession() && owner === state.ownerEpoch) await library.open();}
+        catch (error) {if (owner === state.ownerEpoch) status(error.message, true);}
+      });
+      customAction.addEventListener("click", event => {
+        const choice = customRunChoice;
+        if (choice) void submitRun(event, choice);
+      });
+      customRunActions.append(savedAction, customAction);
+      const runStatus = $("run-status");
+      runStatus.parentElement.insertBefore(customRunActions, $("run-summary").parentElement);
+    }
+    customRunChoice = {context, payload}; customRunActions.hidden = false;
+    inline("run-status", `This run no longer matches saved revision ${saved.revision}. Open the saved pipeline or run these changes as a custom job.`);
+    customRunActions.firstChild.focus({preventScroll: true});
+  }
+  function currentUnconfirmedRun(reference = library.active()) {
+    return unconfirmedSavedRun?.owner === state.ownerEpoch && sameRunOrigin(unconfirmedSavedRun.origin, reference)
+      ? unconfirmedSavedRun : null;
+  }
+  const runEditorSnapshot = () => JSON.stringify([state.graph, state.configuration, [...(savedFileReview?.changes || [])]]);
+
+  function clearSuspendedRun() {
+    suspendedRunDialog = null;
+    if (returnRunAction) returnRunAction.hidden = true;
+  }
+  function showRunRecovery() {
+    if (!runRecoveryActions) {
+      runRecoveryActions = el("div", "run-access-actions");
+      const view = btn("View Runs", "activity", "ghost");
+      view.addEventListener("click", () => {
+        const unresolved = currentUnconfirmedRun();
+        if (!unresolved || state.submitting || !$("run-dialog").open) return;
+        if (!returnRunAction) {
+          returnRunAction = btn("Back to run settings", "undo", "ghost");
+          returnRunAction.addEventListener("click", () => {
+            if (!suspendedRunDialog || returnRunAction.hidden) return;
+            if (!resumeRunDialog()) {
+              switchView("canvas");
+              status("The run settings changed. Open Run to review the current inputs.");
+            }
+          });
+          $("job-list").parentElement.insertBefore(returnRunAction, $("job-list"));
+        }
+        suspendedRunDialog = {unresolved, dialog: runDialogVersion, snapshot: runEditorSnapshot(), view: state.view,
+          heldError: stageRunHold.isHeld() ? currentStageHold : null};
+        $("run-dialog").close();
+        switchView("runs");
+        returnRunAction.hidden = false;
+        returnRunAction.focus({preventScroll: true});
+      });
+      runRecoveryActions.append(view);
+      $("run-status").parentElement.insertBefore(runRecoveryActions, $("run-summary").parentElement);
+    }
+    runRecoveryActions.hidden = false;
+  }
+  function sayRunUnconfirmed() {
+    showRunRecovery();
+    inline("run-status", "Submission not confirmed. It may already be in Runs. Submit unchanged to retry the same request.", true);
+  }
+  function resumeRunDialog() {
+    const saved = suspendedRunDialog;
+    if (!saved) return false;
+    clearSuspendedRun();
+    if (state.submitting || runDialogVersion !== saved.dialog || saved.unresolved !== currentUnconfirmedRun()
+        || runEditorSnapshot() !== saved.snapshot) return false;
+    switchView(saved.view);
+    // Give any delayed /run-access read a retired turn. Only a real earlier
+    // held response on this unchanged saved owner/run may restore the hold.
+    runDialogTurn++; stageRunHold.clear(); currentStageHold = null;
+    $("run-dialog").showModal();
+    if (saved.heldError && acceptStageHold(saved.heldError, state.ownerEpoch, runDialogTurn))
+      $("run-submit").disabled = true;
+    else { $("run-submit").disabled = false; sayRunUnconfirmed(); }
+    $("run-name").focus({preventScroll: true});
+    return true;
+  }
+  function rememberUnconfirmedRun(body, attempt, owner, visible) {
+    if (owner !== state.ownerEpoch) return;
+    unconfirmedSavedRun = {owner, origin: body.pipelineLibrary, attempt};
+    if (visible && currentUnconfirmedRun()) sayRunUnconfirmed();
+  }
+  function savedRunFileReview() {
+    const record = library.active();
+    if (record?.collection !== "private" || record.owned !== true || !Array.isArray(record.inputs)) return null;
+    const origin = library.origin(state.graph, [state.configuration]);
+    if (!origin) return null;
+    const inputs = new Map(), tasks = new Map(state.graph.tasks.map(task => [task.id, task]));
+    for (const field of record.inputs) {
+      const id = field.binding?.taskId, task = tasks.get(id);
+      if (field.binding?.kind !== "source" || task?.adapter !== "candiapl.source.v1" || task.outputs[0]?.type !== "file") continue;
+      if (inputs.has(id)) return null;
+      inputs.set(id, {task, label: typeof field.label === "string" && field.label.trim() ? field.label.trim().slice(0, 120) : id.replaceAll("_", " ")});
+    }
+    return inputs.size ? {origin, inputs, changes: new Map(), marks: new Map(), controls: new Map(), displayedScience: new Map(),
+      owner: state.ownerEpoch, revision: state.revision, dialog: runDialogVersion} : null;
+  }
+  function currentFileReview(review) {
+    const record = library.active();
+    return review && review === savedFileReview && review.owner === state.ownerEpoch &&
+      review.revision === state.revision && review.dialog === runDialogVersion &&
+      record?.owned === true && sameRunOrigin(record, review.origin);
+  }
+  function currentRunSourceId(taskId) {
+    return savedFileReview?.changes.get(taskId) ?? state.configuration.parameters[taskId]?.sourceId;
+  }
+  const savedFitsProblem = new Map([
+    ["changed", "File changed. Select it again."],
+    ["unmounted", "File is not mounted. Reopen SILKEN or choose another file."],
+    ["missing", "File not found in the current workspace."],
+    ["denied", "File is not accessible in the current workspace."],
+    ["incompatible", "FITS metadata does not match this input."],
+  ]);
+  const declaredFits = port => port?.type === "file" &&
+    (port.fileSchema?.format === "fits" || port.nestedSchema?.fileSchema?.format === "fits" ||
+      /^(?:application\/(?:x-)?fits|image\/fits)$/i.test(port.mediaType || ""));
+  function updateSavedFitsMark(review, taskId) {
+    const mark = review.marks.get(taskId), control = review.controls.get(taskId)?.check;
+    if (!control) return;
+    const outcome = mark?.id === currentRunSourceId(taskId) ? mark.outcome : "";
+    control.textContent = savedFitsProblem.get(outcome) ||
+      (outcome === "observed" ? "FITS metadata checked." : outcome === "unknown" ? "Could not confirm metadata." : "");
+    control.hidden = !control.textContent;
+  }
+  async function checkSavedRunFits(review, inputs, button, note) {
+    const current = () => currentFileReview(review) && $("run-dialog").open &&
+      $("run-mode").value === "single" && !state.submitting &&
+      inputs.every(({taskId, id}) => currentRunSourceId(taskId) === id);
+    if (button.disabled || !inputs.length || !current()) return;
+    button.disabled = true; review.checking = true;
+    note.textContent = "Checking selected FITS metadata.";
+    try {
+      if (!await ensureSession() || !current()) return;
+      const result = await sources.checkSavedRunFits(inputs, current);
+      if (!current()) return;
+      for (const {taskId, id} of inputs) {
+        const outcome = result.get(taskId), previous = review.marks.get(taskId);
+        // A temporary failure doesn't clear a confirmed problem on the
+        // very same selection. Only verified metadata or re-selection can.
+        if (outcome !== "unknown" || previous?.id !== id || !savedFitsProblem.has(previous.outcome))
+          review.marks.set(taskId, {id, outcome});
+        updateSavedFitsMark(review, taskId);
+      }
+      note.textContent = [...review.marks.values()].some(({outcome}) => savedFitsProblem.has(outcome))
+        ? "Review the marked files before running."
+        : [...result.values()].every(value => value === "observed")
+          ? "Selected metadata checked. TRAIL still validates the files when it runs."
+          : "Some files could not be confirmed. Review them or check again.";
+    } catch (error) {
+      if (current()) {
+        if (error.code === SILKEN_WORKSPACE_REQUIRED) showWorkspaceConnection(note, outputPath, doc);
+        else note.textContent = "Could not check the FITS files. Try again.";
+      }
+    } finally {
+      review.checking = false;
+      if (note.textContent === "Checking selected FITS metadata.") note.textContent = "";
+      if (currentFileReview(review) && $("run-dialog").open) {
+        if (!current()) note.textContent = "";
+        button.disabled = false;
+      }
+    }
+  }
+  function mountSavedFileInputs(review) {
+    if (!review) return;
+    const section = el("section", "saved-run-file-inputs");
+    const title = el("h3", "", "Saved file inputs");
+    const choices = el("div", "run-input-grid");
+    section.append(title, el("p", "muted", "Changes apply to this run only."), choices);
+    for (const {task, label} of review.inputs.values()) {
+      const row = el("div", "saved-run-file-slot");
+      const bound = currentRunSourceId(task.id);
+      const selectFile = btn((bound ? "Review " : "Choose ") + label, "database", "compact");
+      selectFile.dataset.runFile = task.id;
+      const changed = el("small", "muted", "Selected for this run"); changed.hidden = true;
+      const check = el("small", "muted"); check.hidden = true;
+      review.controls.set(task.id, {selectFile, check});
+      row.append(selectFile, changed, check); choices.append(row);
+      selectFile.addEventListener("click", () => {
+        const current = () => currentFileReview(review) && $("run-dialog").open &&
+          $("run-mode").value === "single" && !state.submitting;
+        if (!current()) {inline("run-status", "The saved pipeline changed. Reopen Run to review its files.", true); return;}
+        sources.openRunFile(task, {label, previous: currentRunSourceId(task.id), current, confirm: binding => {
+          if (!current()) return false;
+          if (binding.sourceId === state.configuration.parameters[task.id]?.sourceId) review.changes.delete(task.id);
+          else review.changes.set(task.id, binding.sourceId);
+          clearChangedRunChoice();
+          selectFile.querySelector("span").textContent = "Review " + label;
+          changed.hidden = !review.changes.has(task.id);
+          review.marks.delete(task.id); updateSavedFitsMark(review, task.id);
+          return true;
+        }});
+      });
+    }
+    const fits = [...review.inputs.values()].filter(({task}) => declaredFits(task.outputs[0]));
+    if (outputPath && fits.length && fits.length <= 8) {
+      const toolbar = el("div", "run-access-actions");
+      const note = el("p", "inline-status");
+      const check = btn("Check saved FITS", "activity", "compact ghost");
+      note.setAttribute("role", "status"); toolbar.append(check);
+      check.addEventListener("click", () => {
+        const inputs = fits.map(({task}) => ({taskId: task.id, id: currentRunSourceId(task.id), port: task.outputs[0]}))
+          .filter(({id}) => /^source-[a-f0-9]{24}$/.test(id || ""));
+        if (!inputs.length) note.textContent = "Choose a FITS input first.";
+        else return checkSavedRunFits(review, inputs, check, note);
+      });
+      section.insertBefore(toolbar, choices);
+      section.append(note);
+    }
+    $("run-inputs").append(section);
+  }
   function openRun() {
+    if (resumeRunDialog()) return;
     if (!state.validation?.runnable || state.validating || state.submitting) return;
-    runDialogTurn++; stageRunHold.clear();
+    runDialogTurn++; runDialogVersion++; stageRunHold.clear(); currentStageHold = null; clearCustomRunChoice();
     $("run-name").value = state.graph.id; $("run-mode").value = "single"; $("run-item-id").value = "item-1"; $("run-bulk-json").value = ""; runMode();
     $("run-inputs").replaceChildren(); $("run-parameters").replaceChildren(); scienceRunEditors.clear();
+    savedFileReview = savedRunFileReview(); mountSavedFileInputs(savedFileReview);
     if (state.graph.externalInputs.length) {
       $("run-inputs").append(el("h3", "", "Run inputs")); const fields = el("div", "run-input-grid");
       for (const binding of state.graph.externalInputs) {
@@ -780,13 +1050,20 @@ export function createTrailApp(doc = document, browser = window) {
     }
     $("run-parameters").append(el("h3", "", "Tool settings"));
     for (const task of state.graph.tasks) {
+      if (savedFileReview?.inputs.has(task.id)) continue;
       const details = el("details", "run-settings"); details.open = true; details.append(el("summary", "", task.id));
       if (task.adapter === "candiapl.source.v1") {
         const choose = btn(state.configuration.parameters[task.id]?.sourceId ? "Data selected · change" : "Choose data", "database"); choose.dataset.runSource = task.id; choose.addEventListener("click", () => sources.open(task, "run")); details.append(choose, el("small", "muted", "Test samples are excluded from runs.")); $("run-parameters").append(details); continue;
       }
       if (scienceAdapter(task)) {
         const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task), ...scienceConnectionOptions(task)});
-        scienceRunEditors.set(task.id, editor); details.append(editor.element); $("run-parameters").append(details); continue;
+        scienceRunEditors.set(task.id, editor);
+        if (savedFileReview && Object.hasOwn(state.configuration.parameters, task.id)) {
+          // The older hosted settings editor may render optional defaults.
+          // Exact untouched controls must preserve the saved source bytes.
+          try {savedFileReview.displayedScience.set(task.id, JSON.stringify(editor.read()));} catch {}
+        }
+        details.append(editor.element); $("run-parameters").append(details); continue;
       }
       const label = el("label", "", "Settings (JSON)");
       const input = el("textarea"); input.rows = 3; input.maxLength = 65536; input.dataset.task = task.id; input.placeholder = "{}"; input.value = JSON.stringify(state.configuration.parameters[task.id] || {}, null, 2); input.setAttribute("aria-label", `${task.id} settings`); label.append(input);
@@ -795,13 +1072,23 @@ export function createTrailApp(doc = document, browser = window) {
       details.append(label); $("run-parameters").append(details);
     }
     inline("run-status"); $("run-submit").disabled = false; $("run-summary").textContent = pipelineSizeLabel(state.graph);
+    if (runRecoveryActions) runRecoveryActions.hidden = true;
     $("run-dialog").showModal();
+    if (currentUnconfirmedRun()) sayRunUnconfirmed();
   }
-  function runMode() {const bulk = $("run-mode").value === "bulk"; $("run-single").hidden = bulk; $("run-bulk").hidden = !bulk; $("run-item-id").required = !bulk;}
+  function runMode() {runModelVersion++; const bulk = $("run-mode").value === "bulk"; $("run-single").hidden = bulk; $("run-bulk").hidden = !bulk; $("run-item-id").required = !bulk;}
   function singleSlice() {
+    if (savedFileReview?.changes.size && !currentFileReview(savedFileReview)) {
+      throw new Error("The saved pipeline changed. Reopen Run to review its files.");
+    }
     const parameters = {}, inputs = {};
-    for (const task of state.graph.tasks.filter(task => task.adapter === "candiapl.source.v1")) {const sourceId = state.configuration.parameters[task.id]?.sourceId; if (!/^source-[a-f0-9]{24}$/.test(sourceId || "")) throw new Error(`${task.id}: choose data for this run. Test samples are not run inputs.`); parameters[task.id] = {sourceId};}
-    for (const [taskId, editor] of scienceRunEditors) parameters[taskId] = editor.read();
+    for (const task of state.graph.tasks.filter(task => task.adapter === "candiapl.source.v1")) {const sourceId = currentRunSourceId(task.id); if (!/^source-[a-f0-9]{24}$/.test(sourceId || "")) throw new Error(`${task.id}: choose data for this run. Test samples are not run inputs.`); parameters[task.id] = {sourceId};}
+    for (const [taskId, editor] of scienceRunEditors) {
+      const value = editor.read();
+      const unchanged = currentFileReview(savedFileReview) &&
+        savedFileReview.displayedScience.get(taskId) === JSON.stringify(value);
+      parameters[taskId] = unchanged ? clone(state.configuration.parameters[taskId]) : value;
+    }
     for (const control of $("run-parameters").querySelectorAll("textarea[data-task]")) {
       let value;
       try {value = JSON.parse(control.value);} catch {throw new Error(`${control.dataset.task}: enter JSON settings, or {} if none are needed.`);}
@@ -814,12 +1101,19 @@ export function createTrailApp(doc = document, browser = window) {
     }
     return {id: $("run-item-id").value.trim(), parameters, inputs};
   }
-  async function submitRun(event) {
+  async function submitRun(event, choice = null) {
     event.preventDefault();
-    if (state.submitting || stageRunHold.isHeld() || !state.validation?.runnable || state.validating) return;
-    const turn = runDialogTurn;
-    let body;
+    if (!$("run-dialog").open || state.submitting || stageRunHold.isHeld() || !state.validation?.runnable || state.validating) return;
+    const fileReview = savedFileReview;
+    if (currentFileReview(fileReview) && $("run-mode").value === "single" && fileReview.checking) {
+      inline("run-status", "Wait for the saved FITS check to finish."); return;
+    }
+    let body, encoded, runConfiguration;
+    const saved = library.active(), context = runSubmissionContext(saved);
     try {
+      if (savedFileReview?.changes.size && !currentFileReview(savedFileReview)) {
+        throw new Error("The saved pipeline changed. Reopen Run to review its files.");
+      }
       const raw = $("run-mode").value === "bulk" ? JSON.parse($("run-bulk-json").value) : [singleSlice()];
       const slices = validateSlices(state.graph, raw);
       for (const slice of slices) for (const task of state.graph.tasks) {
@@ -833,29 +1127,118 @@ export function createTrailApp(doc = document, browser = window) {
       const name = $("run-name").value.trim(); if (!name) throw new Error("Give this run a name.");
       body = {schemaVersion: 1, pipeline: clone(state.graph), name, slices};
       const origin = library.origin(body.pipeline, slices); if (origin) body.pipelineLibrary = origin;
-      if ($("run-mode").value === "single") state.configuration = draftConfiguration(state.graph, {parameters: slices[0].parameters, inputs: slices[0].inputs});
-      if (new TextEncoder().encode(JSON.stringify(body)).byteLength > 1_048_576) throw new Error("Split this submission into smaller runs (maximum 1 MiB).");
-    } catch (error) {inline("run-status", error instanceof SyntaxError ? "Check the run items JSON." : error.message, true); return;}
-    const startingOwner = state.ownerEpoch, submittedRevision = state.revision;
+      if (!origin && fileReview?.changes.size)
+        throw new Error("The run-only files require this exact saved revision. Restore its original graph and fixed settings before submitting.");
+      if (origin && currentFileReview(fileReview) && $("run-mode").value === "single") {
+        for (const [taskId, {id, outcome}] of fileReview.marks) {
+          if (id !== slices[0].parameters[taskId]?.sourceId || !savedFitsProblem.has(outcome)) continue;
+          fileReview.controls.get(taskId)?.selectFile.focus();
+          throw new Error("Review " + fileReview.inputs.get(taskId).label + " before running. " + savedFitsProblem.get(outcome));
+        }
+      }
+      // A saved run with temporary files leaves the canvas draft untouched,
+      // including editor-normalized defaults that exist only in this run.
+      if ($("run-mode").value === "single" && (!body.pipelineLibrary || !savedFileReview?.changes.size)) {
+        const parameters = clone(slices[0].parameters);
+        // Even the explicit custom path must not persist a run-only file.
+        for (const taskId of savedFileReview?.changes.keys() || []) {
+          if (Object.hasOwn(state.configuration.parameters, taskId)) parameters[taskId] = state.configuration.parameters[taskId];
+          else delete parameters[taskId];
+        }
+        runConfiguration = draftConfiguration(state.graph, {parameters, inputs: slices[0].inputs});
+      }
+      encoded = JSON.stringify(body);
+      if (new TextEncoder().encode(encoded).byteLength > 1_048_576) throw new Error("Split this submission into smaller runs (maximum 1 MiB).");
+    } catch (error) {clearCustomRunChoice(); inline("run-status", error instanceof SyntaxError ? "Check the run items JSON." : error.message, true); return;}
+    // A saved revision must not silently turn into a different compute job.
+    // An explicit custom choice is valid only for this exact payload and editor.
+    if (choice) {
+      if (choice !== customRunChoice || !saved || body.pipelineLibrary || choice.context !== context || choice.payload !== encoded) {
+        clearCustomRunChoice(); inline("run-status", "The run changed. Review these inputs and submit again.", true); return;
+      }
+    } else if (saved && !body.pipelineLibrary) {
+      offerCustomRun(saved, context, encoded); return;
+    }
+    clearCustomRunChoice();
+    const startingOwner = state.ownerEpoch, startingDialog = runDialogVersion;
     state.submitting = true; $("run-submit").disabled = true; updateControls();
-    if (!await ensureSession() || state.revision !== submittedRevision ||
-        turn !== runDialogTurn || !$("run-dialog").open) {if (startingOwner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = stageRunHold.isHeld(); updateControls();} return;}
-    const encoded = JSON.stringify(body);
-    const attempt = state.runAttempt?.body === encoded ? state.runAttempt : {body: encoded, key: browser.crypto.randomUUID()};
-    state.runAttempt = attempt;
-    const owner = state.ownerEpoch;
-    inline("run-status", "Submitting…");
+    if (!await ensureSession() || !$("run-dialog").open || context !== runSubmissionContext()) {
+      if (startingOwner === state.ownerEpoch) {
+        state.submitting = false; $("run-submit").disabled = stageRunHold.isHeld(); updateControls();
+        if (startingDialog === runDialogVersion && $("run-dialog").open && context !== runSubmissionContext())
+          inline("run-status", "Run inputs changed. Review them, then submit again.", true);
+      }
+      return;
+    }
+    const owner = state.ownerEpoch, dialog = runDialogVersion, turn = runDialogTurn;
+    const sameDialog = () => owner === state.ownerEpoch && dialog === runDialogVersion && turn === runDialogTurn && $("run-dialog").open;
+    const stillCurrent = () => sameDialog() && context === runSubmissionContext();
+    let inputCheck = "", attempt;
     try {
+      const targets = body.pipelineLibrary ? directOrchardTargetTables(body.pipeline) : [];
+      if (targets.length) {
+        inputCheck = "target-table";
+        inline("run-status", "Checking the selected Orchard target table.");
+        await sources.checkOrchardTargetRows(targets, body.slices, stillCurrent);
+        if (!stillCurrent()) throw new DOMException("The run inputs changed.", "AbortError");
+        inputCheck = "";
+      }
+      const planes = body.pipelineLibrary ? directOrchardPlaneSources(body.pipeline, body.slices) : [];
+      if (planes.length) {
+        inputCheck = "FITS-plane";
+        inline("run-status", "Checking the selected Orchard FITS plane.");
+        await sources.checkOrchardImagePlanes(planes, body.slices, stillCurrent);
+        if (!stillCurrent()) throw new DOMException("The run inputs changed.", "AbortError");
+        inputCheck = "";
+      }
+      if (runConfiguration) state.configuration = runConfiguration;
+      const previous = body.pipelineLibrary && currentUnconfirmedRun(body.pipelineLibrary)?.attempt;
+      // A layout change can reset the editor attempt, but not a potentially
+      // accepted saved submission. Reuse only the exact original request.
+      attempt = previous?.body === encoded ? previous
+        : state.runAttempt?.body === encoded ? state.runAttempt : {body: encoded, key: browser.crypto.randomUUID()};
+      state.runAttempt = attempt;
+      inline("run-status", "Submitting…");
       const result = await request(jobsPath || apiPath + "/jobs", {method: "POST", body, idempotencyKey: attempt.key});
       if (owner !== state.ownerEpoch) return;
-      if (typeof result.id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(result.id)) throw new Error("The run was not acknowledged. Retry uses the same submission key.");
+      if (!acceptedSavedRunReceipt(result, body)) {
+        if (!body.pipelineLibrary) throw new Error("The run was not acknowledged.");
+        rememberUnconfirmedRun(body, attempt, owner, sameDialog());
+        return;
+      }
+      if (unconfirmedSavedRun?.attempt === attempt) {unconfirmedSavedRun = null; clearSuspendedRun();}
       state.runAttempt = null;
-      $("run-dialog").close(); switchView("runs"); status(library.active() && !body.pipelineLibrary ? "Custom build submitted. Save it to record a library revision on future runs." : "Run submitted."); monitor.update();
+      $("run-dialog").close(); switchView("runs"); status(choice ? "Custom build submitted. Save it to record a library revision on future runs." : "Run submitted."); monitor.update();
     } catch (error) {
-      if (owner === state.ownerEpoch && turn === runDialogTurn && $("run-dialog").open && error.name !== "AbortError"
-          && !stageRunHold.show(error, {owner, turn})) inline("run-status", runSubmissionError(error), true);
+      // The exact rollout response speaks only for this request. In
+      // particular it cannot resolve an older lost acknowledgement.
+      if (attempt && stagingRolloutDraining(error)) {
+        if (sameDialog()) {
+          const earlier = body.pipelineLibrary && currentUnconfirmedRun(body.pipelineLibrary);
+          if (earlier) showRunRecovery();
+          inline("run-status", earlier
+            ? "New runs are paused for a staging update. This retry did not start another job. Check Runs for the earlier unconfirmed submission."
+            : stillCurrent()
+              ? "New runs are paused for a staging update. No job started. Wait about 30 seconds, then submit again."
+              : "New runs are paused for a staging update. No job started. Review your changed inputs before retrying.");
+        }
+        return;
+      }
+      // A transport failure or server-side timeout does not prove the job
+      // was not accepted. An explicit pre-dispatch hold is different.
+      if (attempt && body.pipelineLibrary && (error?.status === undefined || error.status === 408 || error.status >= 500)) {
+        rememberUnconfirmedRun(body, attempt, owner, sameDialog());
+      } else if (sameDialog()) {
+        if (inputCheck) {
+          const message = !stillCurrent() ? "Run inputs changed. Review them, then submit again."
+            : error.name === "AbortError" ? "Input inspection was interrupted. Review the data and try again." : error.message;
+          inline("run-status", message, true);
+        } else if (error.name !== "AbortError" && !acceptStageHold(error, owner, turn)) {
+          inline("run-status", runSubmissionError(error), true);
+        }
+      }
     }
-    finally {if (owner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = stageRunHold.isHeld(); updateControls();}}
+    finally {if (owner === state.ownerEpoch) {state.submitting = false; $("run-submit").disabled = Boolean(stageRunHold.isHeld()); updateControls();}}
   }
   async function viewOutput(binding) {
     const owner = state.ownerEpoch;
@@ -876,7 +1259,9 @@ export function createTrailApp(doc = document, browser = window) {
   }
 
   function resetAccount(account) {
-    stageRunHold.clear();
+    stageRunHold.clear(); currentStageHold = null;
+    unconfirmedSavedRun = null; savedFileReview = null; clearSuspendedRun();
+    if (runRecoveryActions) runRecoveryActions.hidden = true;
     state.ownerEpoch++; state.account = account; state.authenticated = !!account;
     validationRequest.invalidate(); compilationRequest.invalidate(); catalogueRequest.invalidate(); clearTimeout(validationTimer);
     history.length = 0; future.length = 0; drafts.clear(); state.graph = emptyGraph(); state.positions = {}; state.outputPaths = []; state.configuration = {parameters: {}, inputs: {}}; state.samples = {}; state.samplePreview = null; state.tools = []; state.adapters = []; state.selected = null;
@@ -1002,6 +1387,8 @@ export function createTrailApp(doc = document, browser = window) {
   for (const [id, field] of [["definition-name", "id"], ["definition-description", "description"], ["definition-adapter", "adapter"]]) $(id).addEventListener("input", () => {if (!state.definition) return; state.definition[field] = $(id).value; definitionChanged();});
   $("generated-file").addEventListener("change", showGeneratedFile); $("download-generated").addEventListener("click", () => {const file = state.files[Number($("generated-file").value) || 0]; if (file) download(file.name, file.content, file.type);});
   $("run-open").addEventListener("click", openRun); $("run-close").addEventListener("click", () => $("run-dialog").close()); $("run-mode").addEventListener("change", runMode); $("run-form").addEventListener("submit", submitRun);
+  $("run-dialog").addEventListener("input", clearChangedRunChoice);
+  $("run-dialog").addEventListener("change", clearChangedRunChoice);
   $("run-bulk-template").addEventListener("click", () => {try {$("run-bulk-json").value = JSON.stringify(validateSlices(state.graph, [singleSlice()]), null, 2); $("run-mode").value = "bulk"; runMode(); inline("run-status");} catch (error) {inline("run-status", error.message, true);}});
   browser.addEventListener("focus", refreshSession); browser.addEventListener("pageshow", refreshSession); doc.addEventListener("visibilitychange", refreshSession);
   if (sessionPath) setInterval(refreshSession, 15000);

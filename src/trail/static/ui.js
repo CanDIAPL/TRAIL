@@ -69,6 +69,7 @@ export function pipelineSizeLabel(graph) {
   return `${tools} ${tools === 1 ? "tool" : "tools"} · ${connections} ${connections === 1 ? "connection" : "connections"}`;
 }
 
+const stageRolloutDrainingCode = "staging_rollout_draining";
 const errors = {
   pipeline_revision_conflict: "This pipeline changed. Reload its latest revision before saving. Your draft is still open.",
   pipeline_origin_mismatch: "This run does not match its saved revision. Open it again from Pipelines and review the revision and inputs.",
@@ -92,6 +93,15 @@ export async function requestJson(url, {method = "GET", body, signal, idempotenc
   let data;
   try {data = await response.json();} catch {data = {};}
   if (!response.ok) {
+    // Only the exact staging job gateway can attest that this request
+    // was refused before dispatch. Other 503s may follow a successful POST.
+    if (url === "/api/pipeline-builder/jobs" && method === "POST" && response.status === 503 &&
+        data?.error === stageRolloutDrainingCode && Object.keys(data).length === 1 &&
+        response.headers?.get?.("retry-after") === "30") {
+      throw Object.assign(new Error("New runs are paused for a staging update."), {
+        status: response.status, code: stageRolloutDrainingCode,
+      });
+    }
     const code = data?.error || data?.detail;
     const error = new Error(response.status === 401 ? errors.authentication_required : errors[code] || (typeof code === "string" && !code.includes("_") ? code.slice(0, 240) : response.status === 503 ? errors.pipeline_service_unavailable : "Unable to complete this request. Try again."));
     error.status = response.status;
@@ -102,6 +112,10 @@ export async function requestJson(url, {method = "GET", body, signal, idempotenc
     throw error;
   }
   return data;
+}
+
+export function stagingRolloutDraining(error) {
+  return error?.status === 503 && error.code === stageRolloutDrainingCode;
 }
 
 export function runSubmissionError(error) {
