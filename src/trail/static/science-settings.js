@@ -100,7 +100,19 @@ function validateCutoutImages(task, cutout) {
   }
 }
 
-export function validateScienceSettings(task, value, connected) {
+// Match validate_connected_graph: check a whole table only when it declares
+// columns, and don't infer a unit from its name or reject an omitted unit here.
+// The owned-source resolver still verifies the actual selected sky columns.
+function wholeTableColumnIssue(columns, name, axis) {
+  if (!columns) return "";
+  if (!Object.hasOwn(columns, name)) return `${axis} column "${name}" is not in the connected table. Choose an available column.`;
+  const units = columns[name]?.units;
+  if (typeof units === "string" && !["deg", "degree", "degrees"].includes(units.trim().toLowerCase()))
+    return `${axis} column "${name}" declares ${units.trim() || "an empty unit"}, not degrees. Choose a degree column or convert it before Orchard.`;
+  return "";
+}
+
+export function validateScienceSettings(task, value, connected, wholeTableColumns) {
   validateJsonData(value);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(task.id + " needs its settings.");
   if (task.adapter === CUTOUT_ADAPTER) {
@@ -122,6 +134,8 @@ export function validateScienceSettings(task, value, connected) {
       const {ra, dec} = value.targetColumns || {};
       if (typeof ra !== "string" || !ra.trim() || typeof dec !== "string" || !dec.trim() || ra === dec)
         throw new Error("Choose distinct RA and Dec columns in degrees.");
+      const columnIssue = wholeTableColumnIssue(wholeTableColumns, ra, "RA") || wholeTableColumnIssue(wholeTableColumns, dec, "Dec");
+      if (columnIssue) throw new Error(columnIssue);
       if (Object.hasOwn(value.target, "ra") || Object.hasOwn(value.target, "dec")) throw new Error("Save Orchard's settings for the connected table.");
       if (value.targetRow !== undefined && (!Number.isSafeInteger(value.targetRow) || value.targetRow < 0)) throw new Error("Choose a valid table row.");
     } else {
@@ -159,10 +173,35 @@ export function validateScienceSettings(task, value, connected) {
   return clone(value);
 }
 
+
+/** Mirror the wired companion requirement of the installed connected Orchard adapter.
+ * The ordinary settings and native runtime remain responsible for validating the HDU itself. */
+export function validateOrchardCompanionWires(graph, parameters, item = "") {
+  const orchard = new Set(graph.tasks.filter(task => task.adapter === CONNECTED_ORCHARD_ADAPTER).map(task => task.id));
+  const boundImages = new Set(graph.connections.filter(({to}) => to.input === "imageFile").map(({to}) => to.task));
+  for (const {from} of graph.connections) {
+    const [list, index, role] = from.path || [];
+    if (!orchard.has(from.task) || from.output !== "cube" || list !== "files" ||
+        !Number.isSafeInteger(index) || index < 0 || (role !== "variance" && role !== "mask")) continue;
+    const value = parameters[from.task] || {}, bound = boundImages.has(from.task);
+    const image = bound ? index === 0 ? value.imageSelection || {} : undefined : value.cutout?.images?.[index];
+    const wire = item + from.task + ".cube.files[" + index + "]." + role;
+    if (!image) throw new Error(wire + " is wired, but image " + (index + 1) + " is not selected. Wire an existing Orchard image output.");
+    if ((!bound && image.type !== "fits") || Object.hasOwn(image, "plane")) {
+      throw new Error(wire + " is wired. In Tool settings, choose a 2D FITS image without a cube plane to use its aligned " + role + " HDU.");
+    }
+    if (!Object.hasOwn(image.alignedHdus || {}, role)) {
+      throw new Error(wire + " is wired. In Tool settings, enter the Aligned " + role + " HDU for image " + (index + 1) + ".");
+    }
+  }
+}
+
 /** Typed, visible settings for this installed integration; execution validates again. */
 let planeHintSerial = 0;
 
-export function createScienceSettings({document: doc, task, value, imageIds = ["image_1"], onSave, connected = new Set(), tableColumns = []}) {
+let coordinateHintSerial = 0;
+
+export function createScienceSettings({document: doc, task, value, imageIds = ["image_1"], onSave, connected = new Set(), tableColumns = [], wholeTableColumns}) {
   const el = (tag, className = "", text = "") => element(tag, className, text, doc);
   const root = el("section", "science-settings");
   const current = clone(value || defaultScienceSettings(task));
@@ -193,11 +232,37 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
       const height = field(grid, "Height (arcsec)", target.height_arcsec ?? 60, {type: "number"});
       let ra, dec, row;
       if (boundTable) {
-        const chooseColumn = (title, original) => tableColumns.length
-          ? select(grid, title, [["", "Choose a column"], ...tableColumns.map(name => [name, name])], original || "")
-          : field(grid, title, original, {maxLength: 256});
+        const chooseColumn = (title, original) => {
+          if (!tableColumns.length) return field(grid, title, original, {maxLength: 256});
+          const options = [["", "Choose a column"], ...tableColumns.map(name => {
+            const units = wholeTableColumns?.[name]?.units;
+            return [name, typeof units === "string" && units.trim() ? `${name} · ${units.trim()}` : name];
+          })];
+          if (wholeTableColumns && original && !Object.hasOwn(wholeTableColumns, original))
+            options.push([original, `${original} · not in the connected table`]);
+          return select(grid, title, options, original || "");
+        };
         ra = chooseColumn("RA column (degrees)", current.targetColumns?.ra);
         dec = chooseColumn("Dec column (degrees)", current.targetColumns?.dec);
+        if (wholeTableColumns) {
+          status.id = `${task.id}-target-columns-status-${++coordinateHintSerial}`;
+          const refreshColumnFeedback = () => {
+            let firstIssue = "";
+            for (const [control, axis] of [[ra, "RA"], [dec, "Dec"]]) {
+              const issue = control.value && wholeTableColumnIssue(wholeTableColumns, control.value, axis);
+              if (issue) {
+                control.setAttribute("aria-invalid", "true"); control.setAttribute("aria-describedby", status.id);
+                firstIssue ||= issue;
+              } else {
+                control.removeAttribute("aria-invalid"); control.removeAttribute("aria-describedby");
+              }
+            }
+            status.className = "inline-status" + (firstIssue ? " error" : "");
+            status.textContent = firstIssue;
+          };
+          ra.addEventListener("change", refreshColumnFeedback); dec.addEventListener("change", refreshColumnFeedback);
+          refreshColumnFeedback();
+        }
         row = field(grid, "Table row (1-based; blank for single row)", current.targetRow === undefined ? "" : current.targetRow + 1, {type: "number", step: "1"});
       } else {
         ra = field(grid, "Right ascension (degrees)", target.ra, {type: "number"});
@@ -327,7 +392,8 @@ export function createScienceSettings({document: doc, task, value, imageIds = ["
       return {calibration: result, models: readers.map(entry => entry.read())};
     };
   }
-  const read = () => validateScienceSettings(task, readValue(), connected);
-  if (onSave) {const save = button("Save tool settings", "check", "primary", doc); save.addEventListener("click", () => {try {onSave(read()); status.textContent = "Tool settings saved with this pipeline draft."; status.className = "inline-status";} catch (error) {status.textContent = error.message; status.className = "inline-status error";}}); root.append(save, status);}
+  const read = () => validateScienceSettings(task, readValue(), connected, wholeTableColumns);
+  if (wholeTableColumns) root.append(status);
+  if (onSave) {const save = button("Save tool settings", "check", "primary", doc); save.addEventListener("click", () => {try {onSave(read()); status.textContent = "Tool settings saved with this pipeline draft."; status.className = "inline-status";} catch (error) {status.textContent = error.message; status.className = "inline-status error";}}); root.append(save); if (!wholeTableColumns) root.append(status);}
   return {element: root, read};
 }

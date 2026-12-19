@@ -4,6 +4,7 @@ import test from "node:test";
 import {createTrailApp} from "../src/trail/static/app.js";
 import {localValidation} from "../src/trail/static/graph-model.js";
 import {operationPlan} from "../src/trail/static/operations-editor.js";
+import {validateOrchardCompanionWires} from "../src/trail/static/science-settings.js";
 import {fixtureRuntime} from "./trail-dom-fixture.mjs";
 import * as runTransport from "../src/trail/static/ui.js";
 
@@ -157,6 +158,83 @@ function orchardDraft({table=false,dynamic=false,targetRow,imageSelection={hdu:0
   assert.equal(localValidation(pipeline).runnable,true,JSON.stringify(localValidation(pipeline).errors));
   return {saved,configuration,connections,installed:tasks.map(({adapter,id,inputs,outputs})=>({id:adapter,label:id,inputs,outputs})),validate:localValidation};
 }
+
+
+function orchardAlignedRoleDraft(role) {
+  const draft=orchardDraft({imageSelection:{hdu:"SCI"}}), {saved}=draft, {pipeline,configuration}=saved.document;
+  const source=role==="variance"?"Variance":"Mask";
+  const orchard= pipeline.tasks.find(task=>task.id==="Orchard");
+  // Exact selectable connected-adapter reference shape, not a claimed extra data product.
+  const semanticType=role==="variance"?"image":"mask";
+  orchard.outputs[0].nestedSchema.properties.files.items.properties[role]={
+    type:"object","x-trail":{type:"file",mediaType:"application/fits",semanticType},
+    properties:{path:{type:"string",minLength:1},hdu:{type:["integer","string"],default:0,
+      description:"Zero-based HDU index or extension name; omitted means primary HDU."}},
+    required:["path","hdu"],additionalProperties:false,
+  };
+  pipeline.tasks=pipeline.tasks.filter(task=>task.id!==source);
+  pipeline.connections=pipeline.connections.map(edge=>edge.from.task!==source?edge:{
+    from:{task:"Orchard",output:"cube",path:["files",0,role,"path"]},
+    to:{task:"AstroPhot",input:"cutouts",path:[0,role,"path"]},
+  });
+  delete configuration.parameters[source];
+  saved.inputs=saved.inputs.filter(field=>field.binding.taskId!==source);
+  draft.installed=pipeline.tasks.map(({adapter,id,inputs,outputs})=>({id:adapter,label:id,inputs,outputs}));
+  const validation=localValidation(pipeline);
+  assert.equal(validation.runnable,true,JSON.stringify({errors:validation.errors,connections:validation.connections}));
+  return draft;
+}
+
+test("a wired Orchard companion requires its selected HDU before an exact saved AstroPhot launch",async t=>{
+  for(const role of ["variance","mask"]) await t.test(role,async()=>{
+    const draft=orchardAlignedRoleDraft(role);
+    const f=await fixture({...draft,hold:true});
+    try{
+      f.open();
+      f.submit();await f.settle();
+      assert.equal(f.posts.length,0,"no job request for a wired but unselected companion");
+      const message=f.node("run-status").textContent;
+      assert.ok(message.includes("Orchard.cube.files[0]."+role),message);
+      assert.ok(message.includes("Aligned "+role+" HDU"),message);
+      assert.equal(f.libraryWrites.length,0);
+      assert.equal(f.inspections.length,0,"this graph/settings check performs no input requests");
+      const input=f.node("run-parameters").querySelectorAll("input").find(control=>
+        control.getAttribute("aria-label")==="Orchard Aligned "+role+" HDU (optional)");
+      assert.ok(input,"existing typed run settings expose the selected role");
+      input.value="0";input.dispatch("input");
+      f.submit();await f.settle();
+      assert.equal(f.posts.length,1,"primary HDU 0 admits the normal staged request path");
+      assert.deepEqual(f.posts[0].body.pipelineLibrary,reference);
+      assert.deepEqual(f.posts[0].body.slices[0].parameters.Orchard.imageSelection,{hdu:"SCI",alignedHdus:{[role]:0}});
+      assert.deepEqual(f.posts[0].body.pipeline,draft.saved.document.pipeline,"the stored graph and scientific path are not normalized or replaced");
+      assert.equal(f.libraryWrites.length,0,"no pipeline revision change");
+      assert.equal(f.inspections.length,0);
+    }finally{f.rt.restore();}
+  });
+});
+
+test("Orchard preflight checks only the role and file index an outgoing wire actually selects",()=>{
+  const role="mask", draft=orchardAlignedRoleDraft(role);
+  const {pipeline,configuration}=draft.saved.document, orchard="Orchard";
+  const edge=pipeline.connections.find(item=>item.from.task===orchard && item.from.path?.[2]===role);
+  const stored=structuredClone(edge);
+  edge.from.path[1]=1;
+  assert.throws(()=>validateOrchardCompanionWires(pipeline,configuration.parameters),/files\[1\]\.mask.*image 2 is not selected/);
+  const manual={...configuration.parameters,[orchard]:{cutout:{images:[
+    {id:"first",type:"fits",hdu:2},
+    {id:"second",type:"fits",hdu:"SCI",alignedHdus:{mask:0}},
+  ]}}};
+  const withoutBoundImage={...pipeline,connections:pipeline.connections.filter(wire=>!(wire.to.task===orchard&&wire.to.input==="imageFile"))};
+  assert.doesNotThrow(()=>validateOrchardCompanionWires(withoutBoundImage,manual),"do not require any role for the unwired image or the other role");
+  const bad={...manual,[orchard]:{cutout:{images:[manual[orchard].cutout.images[0],
+    {...manual[orchard].cutout.images[1],alignedHdus:{variance:3}},
+  ]}}};
+  assert.throws(()=>validateOrchardCompanionWires(withoutBoundImage,bad),/files\[1\]\.mask.*Aligned mask HDU for image 2/);
+  const otherTool={...withoutBoundImage,tasks:pipeline.tasks.map(task=>task.id===orchard?{...task,adapter:"fixture.generic"}:task)};
+  assert.doesNotThrow(()=>validateOrchardCompanionWires(otherTool,bad));
+  edge.from.path[1]=0;
+  assert.deepEqual(edge,stored,"the guard itself never rewrites a selector");
+});
 
 const replacementFiles=["science","variance","mask","psf"].map((role,i)=>({
   kind:"file",name:role+".fits",path:"/arc/fixture-owned/"+role+".fits",id:"source-"+String(i+6).repeat(24),
@@ -545,4 +623,142 @@ test("hosted Orchard preserves a valid exact target-row index but refuses a row 
     assert.equal(f.posts[0].body.slices[0].parameters.Orchard.targetRow,1);
     assert.deepEqual(f.inspections,[{id:ownedTable,body:{}}]);
   } finally {f.rt.restore();}
+});
+
+
+test("ordinary saved-canvas file selection requires the exact owned inspection before it can bind",async t=>{
+  for(const mode of ["reopen saved file","new ARC choice"]) await t.test(mode,async()=>{
+    const {configuration,connections,...draft}=orchardDraft();
+    const chosen=replacementFiles[0];
+    const requestedMismatch=mode==="reopen saved file"?ownedScience:chosen.id;
+    let sendMismatchedInspection=true;
+    const f=await fixture({...draft,hold:true,sourcePicker:{files:replacementFiles},fileInspection:({id,body})=>{
+      assert.equal(body.expectedPort?.type,"file");
+      const wrong=sendMismatchedInspection && id===requestedMismatch;
+      return response({source:{id:wrong?replacementFiles[1].id:id,label:wrong?"Unselected fixture object":"Verified fixture image"},
+        inspection:{schemaVersion:1,format:"fits",formatVerified:true},
+        compatibility:{status:"compatible",fullValueCheck:false},scienceJobsCreated:0});
+    }});
+    try{
+      f.rt.paint();
+      const science=f.rt.doc.querySelector('.graph-node[data-task-id="Science"]');
+      assert.ok(science,"existing owned source node is on the saved canvas");
+      science.click();
+      const open=f.node("inspector").querySelectorAll("button").find(button=>button.textContent==="Change run data");
+      assert.ok(open,"ordinary canvas picker, not the run-only picker");
+      open.click();await f.settle();
+      const picker=f.rt.doc.querySelector(".source-dialog");
+      const use=picker.querySelector(".form-actions button");
+      assert.equal(use.textContent,"Use for runs");
+      if(mode==="new ARC choice"){
+        assert.equal(use.disabled,false,"the matching original inspection is usable");
+        await chooseFixtureFile(f,picker,chosen.name);
+      }
+      assert.equal(use.disabled,true,"a compatible inspection of another source cannot bind an ordinary saved canvas");
+      assert.match(picker.textContent,/returned a different data binding/);
+      assert.doesNotMatch(picker.textContent,/Unselected fixture object/);
+      use.click();await f.settle();
+      assert.equal(picker.open,true);
+      assert.equal(JSON.parse(await exactDraftExport(f)).configuration.parameters.Science.sourceId,ownedScience);
+      assert.equal(f.posts.length,0);
+
+      sendMismatchedInspection=false;
+      const confirmed=await chooseFixtureFile(f,picker,chosen.name);
+      assert.equal(confirmed.disabled,false,"the same legitimate selected file binds with its own inspection");
+      confirmed.click();await f.settle();await f.rt.timers();
+      assert.equal(picker.open,false);
+      f.open();f.submit();await f.settle();
+      assert.equal(f.posts.length,1);
+      assert.deepEqual(f.posts[0].body.pipelineLibrary,reference);
+      assert.equal(f.posts[0].body.slices[0].parameters.Science.sourceId,chosen.id);
+      assert.equal(f.libraryWrites.length,0,"the run did not rewrite the saved revision");
+    }finally{f.rt.restore();}
+  });
+});
+
+test("pre-Save/Run Orchard warns on exact declared catalogue coordinates",async()=>{
+  const declared={alpha_rad:{type:"number",units:"rad"},alpha_deg:{type:"number",units:"degrees"},
+    delta_deg:{type:"number",units:"deg"},untyped_dec:{type:"number"}};
+  const set=(field,value)=>{field.value=value;field.dispatch("change");};
+  const field=(panel,axis)=>[...panel.querySelectorAll("[aria-label]")].find(control=>control.getAttribute("aria-label")==="Orchard "+axis+" column (degrees)");
+  const start=async(ra,dec,projected=false)=>{
+    const draft=orchardDraft({table:true,dynamic:projected,targetRow:0});
+    const pipeline=draft.saved.document.pipeline;
+    const positions=pipeline.tasks.find(task=>task.id==="Positions"), out=positions.outputs[0];
+    out.nestedSchema.properties.rows.items={type:"object",properties:declared,required:Object.keys(declared)};
+    // This is the same installed projection contract, not a second literal catalogue ID.
+    if(projected){
+      positions.outputs[0]={name:"value",type:"object",cardinality:"one",required:true,nestedSchema:{
+        type:"object",properties:{catalogue:{...out.nestedSchema,"x-trail":{type:"table"}}}}};
+      pipeline.connections.find(edge=>edge.to.input==="targetTable").from.path=["catalogue"];
+    }
+    draft.configuration.parameters.Orchard.targetColumns={ra,dec};
+    const checks=[];
+    const fixtureApp=await fixture({...draft,hold:true,validate(graph){
+      checks.push(graph);
+      return localValidation(graph,[]);
+    },postReply(){assert.fail("a passive warning or rejected bulk plan cannot submit an offline job");}});
+    fixtureApp.rt.paint();
+    const orchard=fixtureApp.rt.doc.querySelector('.graph-node[data-task-id="Orchard"]');
+    assert(orchard,"the exact current staging graph node is visible");
+    orchard.click(); await fixtureApp.settle();
+    return {f:fixtureApp,checks,draft,pipeline};
+  };
+  const {f,checks,draft,pipeline}=await start("alpha_rad","delta_deg");
+  try{
+    const inspector=f.node("inspector"), ra=field(inspector,"RA");
+    assert.equal(f.node("graph-status").textContent,"Needs tool settings");
+    assert.equal(f.node("run-open").disabled,true);
+    assert.match(f.node("graph-status").title,/alpha_rad.*not degrees/);
+    assert.equal(ra.value,"alpha_rad","the saved choice remains inspectable until intentional correction");
+    assert.equal(ra.getAttribute("aria-invalid"),"true");
+    assert.match(ra.children.find(option=>option.value==="alpha_rad").textContent,/rad/);
+    assert.match(ra.children.find(option=>option.value==="alpha_deg").textContent,/degrees/);
+    assert.match(f.rt.doc.getElementById(ra.getAttribute("aria-describedby")).textContent,/alpha_rad.*not degrees/);
+    const save=()=>[...inspector.querySelectorAll("button")].find(control=>control.textContent==="Save tool settings");
+    const reads=f.reads.length, count=checks.length;
+    save().click();await f.rt.timers();await f.settle();
+    assert.equal(checks.length,count,"invalid tool Save must not modify the draft or revalidate it");
+    assert.equal(f.reads.length,reads);
+    assert.equal(ra.value,"alpha_rad");
+
+    set(ra,"alpha_deg");set(field(inspector,"Dec"),"untyped_dec");
+    assert.equal(ra.getAttribute("aria-invalid"),null);
+    save().click();await f.rt.timers();await f.settle();
+    assert.equal(f.node("graph-status").textContent,"Ready to run","an absent unit remains runtime-checked");
+    assert.equal(f.node("run-open").disabled,false);
+    assert.deepEqual(checks.at(-1).connections,pipeline.connections);
+    assert.deepEqual(checks.at(-1).tasks.find(task=>task.id==="Positions").outputs[0].nestedSchema,
+      pipeline.tasks.find(task=>task.id==="Positions").outputs[0].nestedSchema);
+    assert.deepEqual(JSON.parse(await exactDraftExport(f)).configuration.parameters.Positions,draft.configuration.parameters.Positions);
+    f.open();
+    assert.equal(field(f.node("run-parameters"),"RA").value,"alpha_deg");
+    assert.equal(field(f.node("run-parameters"),"Dec").value,"untyped_dec");
+    set(f.node("run-mode"),"bulk");
+    for(const [name,issue] of [["alpha_rad",/alpha_rad.*not degrees/],["missing_ra",/missing_ra.*not in the connected table/]]){
+      const parameters={...draft.configuration.parameters,Orchard:{...draft.configuration.parameters.Orchard,targetColumns:{ra:name,dec:"delta_deg"}}};
+      f.node("run-bulk-json").value=JSON.stringify([{id:"target-1",parameters,inputs:draft.configuration.inputs}]);
+      const before=f.reads.length;
+      f.submit();await f.settle();
+      assert.match(f.node("run-status").textContent,issue);
+      assert.equal(f.reads.length,before,"invalid bulk settings never ask for source, workspace, or run access");
+      assert.equal(f.inspections.length,0);
+      assert.equal(f.posts.length,0);
+      assert.equal(f.libraryWrites.length,0);
+    }
+  }finally{f.rt.restore();}
+
+  const missing=await start("old_ra","delta_deg");
+  try{
+    const ra=field(missing.f.node("inspector"),"RA");
+    assert.equal(ra.value,"old_ra");
+    assert.match(ra.children.find(option=>option.value==="old_ra").textContent,/not in the connected table/);
+    assert.equal(missing.f.node("run-open").disabled,true);
+  }finally{missing.f.rt.restore();}
+
+  const projected=await start("alpha_rad","delta_deg",true);
+  try{
+    assert.equal(projected.f.node("graph-status").textContent,"Ready to run","computed nested tables retain the existing runtime check");
+    assert.equal(projected.f.node("run-open").disabled,false);
+  }finally{projected.f.rt.restore();}
 });

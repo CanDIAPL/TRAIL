@@ -387,7 +387,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
       // Reusing an owned catalogue entry must not silently bind a different
       // handle returned by the create route, even if the file type matches.
       if (expected !== null && id !== expected) throw new Error("The source service returned a different data binding.");
-      const data = await inspect(id, configuredPort(), expected !== null ? stillCurrent : undefined);
+      const data = await inspect(id, configuredPort(), stillCurrent);
       if (!stillCurrent()) return;
       selected = data; showInspection(data); observe(data, !configuredPort()); inspectionStatus("Ready. Review the structure and units.");
     } catch (error) {if (stillCurrent() && error.name !== "AbortError") showPickerFailure(error);} finally {if (stillCurrent()) {inspecting = false; refreshUse();}}
@@ -535,11 +535,12 @@ export function createSourceManager({document: doc = document, basePath, getStat
     if (!sourceId(binding)) return;
     const started = operationEpoch(), requestId = ++inspectionRequest;
     showSavedStatus("Checking saved source.");
-    inspect(binding, configuredPort()).then(data => {
-      if (!current(started) || requestId !== inspectionRequest) return;
+    const stillCurrent = () => current(started) && requestId === inspectionRequest;
+    inspect(binding, configuredPort(), stillCurrent).then(data => {
+      if (!stillCurrent()) return;
       showSavedStatus(); selected = data; showInspection(data); observe(data, false); inspectionStatus(""); refreshUse();
     }).catch(error => {
-      if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") showPickerFailure(error, true);
+      if (stillCurrent() && error.name !== "AbortError") showPickerFailure(error, true);
     });
   }
   function openRunFile(task, scope) {

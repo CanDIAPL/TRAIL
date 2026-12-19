@@ -4,9 +4,10 @@ import {createPortEditor, typeLabel} from "./port-editor.js";
 import {createRunMonitor} from "./run-monitor.js";
 import {button, download, element, fixedPath, icon, pipelineSizeLabel, requestJson, runSubmissionError, stagingRolloutDraining} from "./ui.js";
 import {createMotion} from "./motion.js";
-import {arrayItemsError} from "./value-schema.js";
+import {arrayItemsError, sameJson} from "./value-schema.js";
+import {nodeFileSchema, recognizedFileFormat} from "./scientific-contracts.js";
 import {conversionExecution, conversionFields} from "./conversion-contract.js";
-import {createScienceSettings, defaultScienceSettings, PREPARATION_ADAPTER, scienceAdapter, validateScienceSettings} from "./science-settings.js";
+import {createScienceSettings, defaultScienceSettings, PREPARATION_ADAPTER, scienceAdapter, validateScienceSettings, validateOrchardCompanionWires} from "./science-settings.js";
 import {ASTRO_CALIBRATION} from "./astro-calibration-edge.js";
 import {createSourceManager, directOrchardTargetTables, directOrchardPlaneSources} from "./sources.js";
 import {createSourcePalette, sourceKind, showWorkspaceConnection, SILKEN_WORKSPACE_REQUIRED} from "./source-palette.js";
@@ -366,8 +367,14 @@ export function createTrailApp(doc = document, browser = window) {
     const upstream = state.graph.tasks.find(source => source.id === table?.from.task);
     const declared = upstream?.outputs.find(port => port.name === table?.from.output);
     const projected = declared && table ? resolveOutput(declared, table.from)?.port : undefined;
-    return {connected: new Set(inbound.map(edge => edge.to.input)),
-      tableColumns: Object.keys(projected?.nestedSchema?.properties?.rows?.items?.properties || {})};
+    const columns = projected?.nestedSchema?.properties?.rows?.items?.properties;
+    const tableColumns = columns && typeof columns === "object" && !Array.isArray(columns) ? Object.keys(columns) : [];
+    return {connected: new Set(inbound.map(edge => edge.to.input)), tableColumns,
+      wholeTableColumns: tableColumns.length && !table.from.path?.length ? columns : undefined};
+  }
+  function validateGraphScienceSettings(task, value) {
+    const {connected, wholeTableColumns} = scienceConnectionOptions(task);
+    return validateScienceSettings(task, value, connected, wholeTableColumns);
   }
   function scienceImageIds(task) {
     const upstream = state.graph.connections.find(edge => edge.to.task === task.id && edge.to.input === "cube" && !edge.to.path?.length);
@@ -385,7 +392,7 @@ export function createTrailApp(doc = document, browser = window) {
   function scienceConfigurationError() {
     for (const task of state.graph.tasks.filter(scienceAdapter)) {
       try {
-        const settings = validateScienceSettings(task, state.configuration.parameters[task.id] || {}, scienceConnectionOptions(task).connected);
+        const settings = validateGraphScienceSettings(task, state.configuration.parameters[task.id] || {});
         if (task.adapter === "candiapl.astrophot.prepare.v1" && settings.calibration.mode === "provided") {
           const expected = scienceImageIds(task), present = Object.keys(settings.calibration.per_image);
           if (expected.length && (expected.length !== present.length || expected.some(id => !present.includes(id)))) throw new Error("Provide calibration for each currently connected science image.");
@@ -513,6 +520,9 @@ export function createTrailApp(doc = document, browser = window) {
     const check = el("label", "check-label"); check.append(declare, el("span", "", "Declare type for an unknown path")); root.append(hint, description, check);
     const declaration = el("div", "path-declaration"), controls = {};
     const current = reference.projection || selected.port || {};
+    const saved = initial.projection;
+    const savedLayout = saved?.fileSchema ?? nodeFileSchema(saved?.nestedSchema);
+    const samePath = tokens => sameJson(tokens, initial.path || []);
     let declarationType = Object.fromEntries(["type", "semanticType", "mediaType", "nestedSchema"].filter(key => current[key] !== undefined).map(key => [key, clone(current[key])]));
     const type = portEditor.createTypePicker(declarationType, next => {declarationType = next; schema.value = next.nestedSchema ? JSON.stringify(next.nestedSchema) : ""; for (const key of ["semanticType", "mediaType"]) controls[key].value = next[key] || ""; updateHint();}, "Projected data type");
     declaration.append(field("Data type", type));
@@ -529,6 +539,29 @@ export function createTrailApp(doc = document, browser = window) {
     const schema = el("textarea"); schema.rows = 2; schema.spellcheck = false; schema.maxLength = 65536; schema.value = current.nestedSchema ? JSON.stringify(current.nestedSchema) : ""; schema.setAttribute("aria-label", "Projected nested schema"); options.append(field("Nested schema (JSON, optional)", schema));
     schema.addEventListener("input", () => {if (schema.value) declarationType.nestedSchema = schema.value; else delete declarationType.nestedSchema; type.refresh(declarationType); updateHint();});
     declaration.append(options); root.append(declaration);
+    const layoutNote = el("p", "muted path-help"); layoutNote.hidden = true; root.append(layoutNote);
+    const layoutKind = savedLayout?.format === "fits" ? "FITS" : "HDF5";
+    function canKeepLayout(tokens) {
+      if (!savedLayout || !declare.checked || declarationType.type !== "file") return false;
+      for (const key of ["mediaType", "semanticType"]) {
+        const value = controls[key].value;
+        if (value !== (saved[key] ?? "") &&
+            recognizedFileFormat({type:"file", [key]:value}) !== savedLayout.format) return false;
+      }
+      if (samePath(tokens)) return true;
+      // Moving to another field never inherits an unverified file layout.
+      // A known field can retain it only if that same layout is declared there.
+      const next = resolveOutput(source, {task: reference.task, output: reference.output, path: tokens});
+      return next.known && next.port?.type === "file" && sameJson(next.port.fileSchema, savedLayout);
+    }
+    function formProjection() {
+      const next = {...clone(declarationType), cardinality: count.value, required: controls.required.checked, nullable: controls.nullable.checked};
+      for (const key of ["units", "semanticType", "mediaType"]) {if (controls[key].value) next[key] = controls[key].value; else delete next[key];}
+      if (schema.value.trim()) next.nestedSchema = JSON.parse(schema.value);
+      else delete next.nestedSchema;
+      return next;
+    }
+    const initialForm = saved && formProjection();
     function updateHint(pathChanged = false, synchronizeIndex = true) {
       try {
         const tokens = validateOutputPath(JSON.parse(path.value)), result = resolveOutput(source, {task: reference.task, output: reference.output, path: tokens});
@@ -538,20 +571,25 @@ export function createTrailApp(doc = document, browser = window) {
           indexParent.textContent = outputLabel({...reference, path: isIndex ? parentPath : tokens});
         }
         if (pathChanged && !reference.projection) declare.checked = !result.known;
+        layoutNote.hidden = !savedLayout;
+        if (savedLayout) layoutNote.textContent = canKeepLayout(tokens) ? "Keeps the saved " + layoutKind + " file structure."
+          : "Applying this change will not carry over the saved " + layoutKind + " file structure.";
         const note = result.known && typeof result.schema?.description === "string" ? result.schema.description.trim() : "";
         description.textContent = note; description.hidden = !note;
         hint.textContent = result.known && result.port ? "Schema type: " + displayType(result.port) + (result.port.nullable ? " · nullable" : "") : result.errors[0]?.code === "projection_required" ? "This path needs an explicit type declaration." : result.errors[0]?.message || "This path needs an explicit type declaration.";
       }
       catch {
         hint.textContent = "Use a JSON array of exact keys and indexes.";
-        description.textContent = ""; description.hidden = true;
+        description.textContent = ""; description.hidden = true; layoutNote.hidden = true;
       }
       declaration.hidden = !declare.checked;
       const incomplete = declare.checked ? arrayItemsError({...declarationType, nestedSchema: schema.value || undefined}) : "";
       if (apply) apply.disabled = !!incomplete;
       if (status) {status.textContent = incomplete; status.className = "inline-status path-editor-status" + (incomplete ? " error" : "");}
     }
-    declare.addEventListener("change", () => updateHint()); path.addEventListener("input", () => updateHint(true)); updateHint();
+    declare.addEventListener("change", () => updateHint()); path.addEventListener("input", () => updateHint(true));
+    for (const key of ["mediaType", "semanticType"]) controls[key].addEventListener("input", () => updateHint());
+    updateHint();
     status = el("p", "inline-status path-editor-status"); status.setAttribute("role", "status");
     apply = btn(adding ? "Add path" : "Apply path", "check", "apply-output-path"); updateHint();
     apply.addEventListener("click", () => {
@@ -560,12 +598,40 @@ export function createTrailApp(doc = document, browser = window) {
         if (adding && !next.path.length) throw new Error("The whole output already has its own dot. Add at least one key or index.");
         if (declare.checked) {
           if (!declarationType.type) throw new Error("Choose the projected data type.");
-          next.projection = {...clone(declarationType), cardinality: count.value, required: controls.required.checked, nullable: controls.nullable.checked};
-          for (const key of ["units", "semanticType", "mediaType"]) {if (controls[key].value) next.projection[key] = controls[key].value; else delete next.projection[key];}
-          if (schema.value.trim()) next.projection.nestedSchema = JSON.parse(schema.value);
-          else delete next.projection.nestedSchema;
+          next.projection = formProjection();
+          if (saved && samePath(next.path) && sameJson(next.projection, initialForm)) next.projection = clone(saved);
+          else if (savedLayout) {
+            const nested = next.projection.nestedSchema;
+            if (canKeepLayout(next.path)) {
+              // A deliberate advanced-schema edit can supply its own layout.
+              const specified = nodeFileSchema(nested);
+              if (saved.fileSchema && (specified === undefined || sameJson(specified, savedLayout)))
+                next.projection.fileSchema = clone(saved.fileSchema);
+            } else if (nested) {
+              // Imported projections can repeat the saved layout in JSON.
+              // Drop only copies of that stale layout, not new author input.
+              if (sameJson(nested.fileSchema, savedLayout)) delete nested.fileSchema;
+              const annotation = nested["x-trail"];
+              if (annotation && sameJson(annotation.fileSchema, savedLayout)) delete annotation.fileSchema;
+              // A format edit must not leave the old, inherited MIME or
+              // semantic annotation contradicting the new declaration.
+              const savedNested = saved.nestedSchema;
+              for (const key of ["mediaType", "semanticType"]) {
+                if (next.projection[key] === saved[key]) continue;
+                if (typeof savedNested?.[key] === "string" && nested[key] === savedNested[key]) delete nested[key];
+                const previous = savedNested?.["x-trail"]?.[key];
+                if (annotation && typeof previous === "string" && annotation[key] === previous) delete annotation[key];
+              }
+              if (annotation && !Object.keys(annotation).length) delete nested["x-trail"];
+            }
+          }
         }
         const normalized = outputReference(next), key = outputKey(normalized), previousKey = outputKey(initial);
+        if (!adding && sameJson(normalized, initial)) {
+          status.textContent = "Field unchanged.";
+          canvas.revealOutput(normalized);
+          return;
+        }
         const outputPaths = state.outputPaths.filter(from => outputKey(from) !== key && (adding || outputKey(from) !== previousKey));
         if (normalized.path?.length) outputPaths.push(normalized);
         if (outputPaths.length > 256) throw new Error("A draft supports up to 256 explored output paths.");
@@ -1120,11 +1186,14 @@ export function createTrailApp(doc = document, browser = window) {
       const slices = validateSlices(state.graph, raw);
       for (const slice of slices) for (const task of state.graph.tasks) {
         if (task.adapter === "candiapl.source.v1" && !/^source-[a-f0-9]{24}$/.test(slice.parameters[task.id]?.sourceId || "")) throw new Error(`${task.id}: choose data for each run item.`);
-        if (scienceAdapter(task)) validateScienceSettings(task, slice.parameters[task.id] || {}, scienceConnectionOptions(task).connected);
+        if (scienceAdapter(task)) validateGraphScienceSettings(task, slice.parameters[task.id] || {});
         if (task.adapter === "astrophot.joint.v1") {
           const settings = slice.parameters[task.id] || {};
           if (["target", "cutout", "astrophot"].some(key => !settings[key] || typeof settings[key] !== "object" || Array.isArray(settings[key]))) throw new Error(`${task.id} needs target, cutout, and astrophot settings.`);
         }
+      }
+      for (const [index, slice] of slices.entries()) {
+        validateOrchardCompanionWires(state.graph, slice.parameters, slices.length > 1 ? "Item " + (index + 1) + ", " : "");
       }
       const name = $("run-name").value.trim(); if (!name) throw new Error("Give this run a name.");
       body = {schemaVersion: 1, pipeline: clone(state.graph), name, slices};
