@@ -224,8 +224,14 @@ test('saved SILKEN workspace selection is carried through catalogue lookup and s
     controller.open(state.graph.tasks[0]);await runtime.settle();runtime.doc.querySelector('[data-tab="silken"]').click();for(let i=0;i<3;i++)await runtime.settle();
     const workspace=labelled(runtime.doc,'SILKEN saved workspace');workspace.value='workspace-1';workspace.dispatch('change');for(let i=0;i<3;i++)await runtime.settle();
     assert(calls.some(call=>call.url.endsWith('/sources/catalog?workspaceSessionId=workspace-1')));
-    runtime.doc.querySelectorAll('button').find(node=>node.textContent==='Galaxy photometry').click();for(let i=0;i<3;i++)await runtime.settle();
-    assert.equal(JSON.parse(calls.find(call=>call.url.endsWith('/sources')).options.body).workspaceSessionId,'workspace-1');
+    const choice=runtime.doc.querySelectorAll('button.source-catalogue-choice').find(node=>node.getAttribute('aria-label')==='Galaxy photometry');
+    assert(choice,'the selected workspace exposes the named catalogue table');
+    assert.equal(choice.getAttribute('aria-description'),'SILKEN');
+    assert.equal(choice.querySelector('.source-provider')?.textContent,'SILKEN');
+    choice.click();for(let i=0;i<3;i++)await runtime.settle();
+    const creations=calls.filter(call=>call.url.endsWith('/sources')&&call.options.method==='POST');
+    assert.equal(creations.length,1);
+    assert.deepEqual(JSON.parse(creations[0].options.body),{kind:'catalog',catalogKey:'workspace-table:example',workspaceSessionId:'workspace-1'});
   }finally{runtime.restore();}
 });
 
