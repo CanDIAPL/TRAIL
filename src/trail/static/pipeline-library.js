@@ -67,9 +67,29 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
         if (item.description) info.append(el("p", "muted", item.description));
         info.append(el("small", "muted", `${item.authorLabel || (collection === "candiapl" ? "CanDIAPL" : "")}${item.authorLabel ? " · " : ""}Revision ${item.revision} · ${(item.inputs || []).length} data ${(item.inputs || []).length === 1 ? "input" : "inputs"}`));
         const actions = el("div", "library-card-actions"), open = btn("Open", "workflow"); open.addEventListener("click", async () => {
-          const started = ++epoch; listingRequest++; busy = false; publicationDraft = null; open.disabled = true;
-          try {const path = scope === "mine" ? `${apiPath}/pipelines/${item.id}` : `${apiPath}/pipelines/public/${item.id}/revisions/${item.revision}`; const loaded = validRecord(record(await request(path))); if (started !== epoch) return; onOpen(loaded.document); pendingFork = null; setActive({...loaded, openedPublic: scope !== "mine"}); dialog.close(); onStatus(scope === "mine" ? "Private pipeline opened." : "Public template opened. Saving creates your own private copy.");}
-          catch (error) {if (started === epoch) status.textContent = error.message;} finally {open.disabled = false;}
+          const started = ++epoch, listedAt = ++listingRequest;
+          const stillChoosing = () => started === epoch && collection === scope && dialog.open;
+          const current = () => stillChoosing() && listingRequest === listedAt;
+          busy = false; publicationDraft = null; open.disabled = true;
+          try {
+            // Keep the owner-bound private head read: a historical read may
+            // intentionally return a deleted revision when reviewing a job.
+            const path = apiPath + "/pipelines/" + (scope === "mine" ? item.id : "public/" + item.id + "/revisions/" + item.revision);
+            const loaded = validRecord(record(await request(path)));
+            if (!current()) return;
+            if (loaded.id !== item.id || (item.collection && loaded.collection !== item.collection) || (scope === "mine" && loaded.owned === false))
+              throw Error("The pipeline service returned a different pipeline.");
+            if (loaded.revision !== item.revision || (item.contentHash && loaded.contentHash !== item.contentHash)) {
+              if (scope !== "mine") throw Error("The template no longer matches the listed revision.");
+              const refreshAt = listingRequest + 1;
+              if (await refresh() && stillChoosing() && listingRequest === refreshAt)
+                status.textContent = "This pipeline changed since the list was loaded. Review and open the refreshed revision.";
+              return;
+            }
+            onOpen(loaded.document); pendingFork = null; setActive({...loaded, openedPublic: scope !== "mine"}); dialog.close();
+            onStatus(scope === "mine" ? "Private pipeline opened." : "Public template opened. Saving creates your own private copy.");
+          } catch (error) {if (current()) status.textContent = error.message;}
+          finally {open.disabled = false;}
         }); actions.append(open);
         if (collection === "mine") {
           if (item.publication) {
@@ -101,6 +121,7 @@ export function createPipelineLibrary({document: doc = document, apiPath, reques
         }); actions.append(remove);}
         card.append(info, actions); list.append(card);
       }
+      return true;
     } catch (error) {if (started === epoch && requestId === listingRequest) {status.textContent = error.message; more.disabled = false;}}
   }
   async function save() {

@@ -118,6 +118,43 @@ test('a new build invalidates a pending save without blocking the new private sa
   const oldSave=controller.save();controller.newDocument();document={...document,pipeline:{...document.pipeline,id:'new_build'}};await controller.save();finish({pipeline:{id,revision:1,name:'old_build'}});await oldSave;
   assert.equal(controller.active().id,nextId);await controller.save();assert(calls.at(-1).url.endsWith(nextId));assert.equal(calls.at(-1).options.body.expectedRevision,1);
 });
+test('a library card does not silently open a newer private saved revision',async()=>{
+  const runtime=fixtureRuntime('<html><body></body></html>',async()=>response({})),api='/api/pipeline-builder',calls=[];
+  const savedDocument={...graphRequest(graph()),configuration:{parameters:{},inputs:{}}};
+  const older={id,revision:1,name:'Orchard to AstroPhot',collection:'private',contentHash:'a'.repeat(64),owned:true,inputs:[],document:savedDocument};
+  const newer={...older,revision:2,contentHash:'b'.repeat(64),document:{...savedDocument,pipeline:{...savedDocument.pipeline,description:'Saved elsewhere'}}};
+  const originalCanvas={...savedDocument,pipeline:{...savedDocument.pipeline,id:'my_current_canvas'}};
+  let canvas=originalCanvas,opened=0,listReads=0;
+  try{
+    const controller=createPipelineLibrary({document:runtime.doc,apiPath:api,getDocument:()=>canvas,
+      onOpen(value){canvas=value;opened++;},request:async(url,options)=>{
+        calls.push(url);assert(!options?.method||options.method==='GET');
+        if(url===api+'/pipelines?collection=mine&offset=0&limit=50'){
+          const {document,...summary}=listReads++ ? newer : older;
+          return {pipelines:[summary]};
+        }
+        // The other tab committed N+1 between the list and the private HEAD.
+        // No archived revision read or write is available to this entry.
+        if(url===api+'/pipelines/'+id)return {pipeline:newer};
+        throw Error('Unexpected request '+url);
+      }});
+    await controller.open();
+    const card=()=>runtime.doc.querySelector('.pipeline-library-card');
+    const select=()=>card().querySelector('button').click();
+    assert.match(card().textContent,/Revision 1/);
+    select();await runtime.settle();await runtime.settle();
+    assert.equal(opened,0,'a different private head must not replace the open canvas');
+    assert.equal(canvas,originalCanvas);assert.equal(controller.active(),null);
+    assert.match(runtime.doc.querySelector('.pipeline-library-dialog .inline-status').textContent,/Review and open the refreshed revision/);
+    assert.match(card().textContent,/Revision 2/);
+    select();await runtime.settle();await runtime.settle();
+    assert.equal(opened,1);assert.equal(canvas,newer.document);
+    assert.deepEqual(matchingLibraryOrigin(controller.active(),newer.document.pipeline,[{parameters:{},inputs:{}}]),
+      {id,revision:2,collection:'private',contentHash:newer.contentHash});
+    assert.deepEqual(calls,[api+'/pipelines?collection=mine&offset=0&limit=50',api+'/pipelines/'+id,
+      api+'/pipelines?collection=mine&offset=0&limit=50',api+'/pipelines/'+id]);
+  }finally{runtime.restore();}
+});
 test('a new build discards a pending library Open response',async()=>{
   const runtime=fixtureRuntime('<html><body></body></html>',async()=>response({}));let finish,opened=0;
   const pending=new Promise(resolve=>finish=resolve),document={...graphRequest(graph()),configuration:{parameters:{},inputs:{}}};
