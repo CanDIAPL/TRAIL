@@ -263,9 +263,14 @@ async function openSavedFile(f,task) {
   assert.match(dialog.querySelector("h2").textContent,new RegExp(task));
   return dialog;
 }
-async function chooseFixtureFile(f,dialog,name) {
-  const file=dialog.querySelectorAll(".source-file").find(row=>row.textContent===name);
+async function chooseFixtureFile(f,dialog,name,description) {
+  const file=dialog.querySelectorAll(".source-file").find(row=>(row.getAttribute("aria-label") ?? row.textContent)===name);
   assert(file,"the normal owner-only picker lists the selected fixture file");
+  if(description!==undefined){
+    assert.equal(file.getAttribute("aria-label"),name);
+    assert.equal(file.getAttribute("aria-description"),description);
+    assert.equal(file.querySelector(".source-provider")?.textContent,description);
+  }
   file.click();await f.settle();
   return dialog.querySelector(".form-actions button");
 }
@@ -373,7 +378,7 @@ test("a saved run reuses only the exact independently selected owned catalogue h
       f.open();
       const dialog=await openSavedFile(f,"Science");
       dialog.querySelector('[data-tab="silken"]').click();await f.settle();
-      const use=await chooseFixtureFile(f,dialog,selected.label);
+      const use=await chooseFixtureFile(f,dialog,selected.label,selected.scope + " · " + selected.formatHint);
       assert.equal(creates,1);
       assert.deepEqual(f.inspections.map(x=>x.id),failure==="create"?[ownedScience]:[ownedScience,exact]);
       assert.equal(use.disabled,Boolean(failure));

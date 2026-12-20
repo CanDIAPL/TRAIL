@@ -580,6 +580,8 @@ export function createSourceManager({document: doc = document, basePath, getStat
             const choose = btn(presentation.label, presentation.symbol, "source-file source-catalogue-choice"), label = choose.querySelector("span");
             const detail = [presentation.scope || "SILKEN", presentation.format].filter(Boolean).join(" · ");
             label.className = "source-row-copy"; label.append(el("small", "source-provider", detail));
+            choose.setAttribute("aria-label", presentation.label);
+            choose.setAttribute("aria-description", detail);
             choose.title = presentation.label + " · " + detail;
             choose.append(icon("chevron", doc));
             choose.addEventListener("click", () => configureCatalogueItem(card, item, currentWorkspace));
