@@ -58,6 +58,23 @@ export function createTrailApp(doc = document, browser = window) {
   const inline = (id, message = "", error = false) => {$(id).textContent = message; $(id).className = "inline-status" + (error ? " error" : "");};
   for (const placeholder of doc.querySelectorAll("[data-icon]")) placeholder.replaceWith(icon(placeholder.dataset.icon, doc));
   const motion = createMotion(doc, browser);
+  const draftUtilities = $("draft-utilities");
+  if (draftUtilities) {
+    const opener = draftUtilities.querySelector("summary");
+    draftUtilities.addEventListener("click", event => {
+      const command = event.target.closest?.("button");
+      if (!command || command.disabled) return;
+      draftUtilities.open = false;
+      if (draftUtilities.contains(doc.activeElement)) opener.focus();
+    });
+    draftUtilities.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !draftUtilities.open) return;
+      draftUtilities.open = false; opener.focus(); event.preventDefault();
+    });
+    doc.addEventListener("click", event => {
+      if (draftUtilities.open && !draftUtilities.contains(event.target)) draftUtilities.open = false;
+    });
+  }
 
   async function request(url, options) {
     const epoch = state.ownerEpoch;
@@ -504,17 +521,19 @@ export function createTrailApp(doc = document, browser = window) {
   const selectGraphItem = value => select(value);
   function bindingSelect(task, port) {
     const selectConnection = value => selectGraphItem(value);
-    const label = el("label");
-    const heading = el("span", "binding-label"); heading.append(el("span", "", port.name), el("small", "", displayType(port))); label.append(heading);
+    const label = el("label", "inspector-input");
+    const heading = el("span", "binding-label"); heading.append(el("span", "inspector-port-name", port.name), el("small", "", displayType(port))); label.append(heading);
     const partial = state.graph.connections.filter(edge => edge.to.task === task.id && edge.to.input === port.name && edge.to.path?.length);
     if (partial.length) {
       const section = el("div", "partial-input-summary");
-      section.append(heading, el("p", "muted", "This input is assembled from connected fields."));
+      section.append(heading, el("p", "muted", "Connected fields"));
+      const actions = el("div", "inspector-field-links");
       for (const edge of partial) {
-        const control = btn(inputLabel(edge.to), "arrow-right", "ghost");
+        const control = btn(inputLabel(edge.to), "link", "ghost");
         control.title = outputLabel(edge.from) + " → " + inputLabel(edge.to);
-        control.addEventListener("click", () => selectConnection({edge: edgeKey(edge)})); section.append(control);
+        control.addEventListener("click", () => selectConnection({edge: edgeKey(edge)})); actions.append(control);
       }
+      section.append(actions);
       return section;
     }
     const select = el("select", "binding-select"); select.setAttribute("aria-label", `${task.id}.${port.name} source`);
@@ -545,7 +564,10 @@ export function createTrailApp(doc = document, browser = window) {
       root.append(indexParent, field("Item index · first item is 0", indexInput), exact);
       indexInput.addEventListener("input", () => {const value = indexInput.value.trim() ? Number(indexInput.value) : null; path.value = JSON.stringify([...parentPath, value]); updateHint(true, false);});
     } else root.append(field("Field path", path));
-    root.append(el("p", "path-help", 'Text selects an object key; numbers select array items, starting at 0. Example: ["items", 0, "flux"]. [] selects the whole output. The selected path must exist; Allow null accepts a present null value.'));
+    const guide = el("details", "path-syntax"), guideTitle = el("summary");
+    guideTitle.append(icon("code", doc), el("span", "", "Path syntax"));
+    guide.append(guideTitle, el("p", "path-help", 'Text selects an object key; numbers select array items, starting at 0. Example: ["items", 0, "flux"]. [] selects the whole output. The selected path must exist; Allow null accepts a present null value.'));
+    root.append(guide);
     const hint = el("p", "path-schema-hint");
     const description = el("p", "muted path-field-description"); description.hidden = true;
     const declare = el("input"); declare.type = "checkbox"; declare.checked = !!reference.projection || !selected.known; declare.setAttribute("aria-label", "Declare projected type");
@@ -671,17 +693,21 @@ export function createTrailApp(doc = document, browser = window) {
         state.selected = edgeIndex !== null ? {edge: edgeKey(connections[edgeIndex])} : {...normalized};
         commit({...state.graph, connections}, {outputPaths}); canvas.revealOutput(normalized);
       } catch (error) {status.textContent = error instanceof SyntaxError ? "Enter a JSON array of exact path keys or indexes, and valid JSON schema." : error.message; status.className = "inline-status error path-editor-status";}
-    }); root.append(apply, status); return root;
+    }); root.append(status, apply); return root;
   }
 
   function connectionFeedback(result) {
     const panel = el("div", "connection-feedback");
     panel.setAttribute("role", "status");
-    if (result?.status === "warning") panel.append(el("p", "connection-warning", result.compatible ? "Numeric types differ · passed unchanged" : "Choose how to handle different numeric types."));
-    else if (result?.compatible) panel.append(el("p", "connection-valid", "Declared types compatible"));
-    for (const error of result?.errors || []) if (error.code !== "numeric_mismatch_ack_required") panel.append(el("p", "connection-error", shortError(error)));
-    for (const warning of result?.warnings || []) if (warning.code !== "numeric_mismatch") panel.append(el("p", "connection-warning", warning.message));
-    if (result?.status === "warning" && result.compatible) panel.append(el("p", "connection-warning", "Values pass unchanged at your own risk."));
+    const item = (className, symbol, message) => {
+      const row = el("p", className);
+      row.append(icon(symbol, doc), el("span", "", message)); panel.append(row);
+    };
+    if (result?.status === "warning") item("connection-warning", "activity", result.compatible ? "Numeric types differ · passed unchanged" : "Choose how to handle different numeric types.");
+    else if (result?.compatible) item("connection-valid", "check", "Declared types compatible");
+    for (const error of result?.errors || []) if (error.code !== "numeric_mismatch_ack_required") item("connection-error", "close", shortError(error));
+    for (const warning of result?.warnings || []) if (warning.code !== "numeric_mismatch") item("connection-warning", "activity", warning.message);
+    if (result?.status === "warning" && result.compatible) item("connection-warning", "activity", "Values pass unchanged at your own risk.");
     return panel;
   }
   function refreshInspectorValidation() {
@@ -699,42 +725,70 @@ export function createTrailApp(doc = document, browser = window) {
     }
     renderInspector();
   }
+  function inspectorHeading(symbol, title, description, action) {
+    const heading = el("div", "panel-heading selection-heading"), mark = el("span", "selection-symbol"), labels = el("div", "selection-labels");
+    mark.append(icon(symbol, doc)); labels.append(el("h2", "", title));
+    if (description) labels.append(el("p", "", description));
+    heading.append(mark, labels);
+    if (action) heading.append(action);
+    return heading;
+  }
+  function inspectorPorts(symbol, title, count) {
+    const section = el("section", "inspector-port-section"), heading = el("h3", "port-heading");
+    heading.append(icon(symbol, doc), el("span", "", title), el("span", "inspector-port-count", count));
+    const rows = el("div", "inspector-port-list"); section.append(heading, rows);
+    return {section, rows};
+  }
   function renderInspector() {
     const root = $("inspector"); root.replaceChildren();
     if (state.selected?.edge) {
       const index = state.graph.connections.findIndex(edge => edgeKey(edge) === state.selected.edge), edge = state.graph.connections[index];
       if (!edge) return;
-      root.append(el("h2", "", "Connection"));
-      const details = el("div", "connection-details"); details.append(el("span", "", outputLabel(edge.from)), icon("arrow-right", doc), el("span", "", inputLabel(edge.to))); root.append(details);
+      root.append(inspectorHeading("link", "Connection", "Linked fields"));
+      const details = el("dl", "connection-details");
+      for (const [direction, symbol, label] of [["From", "output", outputLabel(edge.from)], ["To", "input", inputLabel(edge.to)]]) {
+        const row = el("div", "connection-endpoint"), role = el("dt");
+        role.append(icon(symbol, doc), el("span", "", direction)); row.append(role, el("dd", "", label)); details.append(row);
+      }
+      root.append(details);
       const result = edgeDiagnostics(index);
       root.append(connectionFeedback(result));
-      if (edge.conversion || result?.offer?.available) root.append(el("p", "muted", "Select the line or conversion dot to change this connection."));
+      if (edge.conversion || result?.offer?.available) root.append(el("p", "connection-guidance", "Select the wire or converter dot to edit its operations."));
       root.append(pathEditor(edge.from, {edgeIndex: index}));
-      const disconnect = btn("Disconnect", "trash", "danger"); disconnect.addEventListener("click", () => commit({...state.graph, connections: state.graph.connections.filter((edge, position) => position !== index)})); root.append(disconnect);
+      const actions = el("div", "inspector-actions"), disconnect = btn("Disconnect", "trash", "danger");
+      disconnect.addEventListener("click", () => commit({...state.graph, connections: state.graph.connections.filter((edge, position) => position !== index)}));
+      actions.append(disconnect); root.append(actions);
       return;
     }
     const task = state.graph.tasks.find(task => task.id === state.selected?.task);
     if (!task) {
-      const empty = el("div", "inspector-empty"); empty.append(icon("sliders", doc), el("p", "", "Select a tool or connection.")); root.append(empty); return;
+      const empty = el("div", "inspector-empty");
+      empty.append(icon("sliders", doc), el("h2", "", "Inspector"), el("p", "", "Select a tool or connection.")); root.append(empty); return;
     }
     if (state.selected.output) {
-      root.append(el("h2", "", state.selected.addingPath ? "Add output path" : "Output field"));
+      root.append(inspectorHeading("output", state.selected.addingPath ? "Add output path" : "Output field", "Selected projection"));
       const reference = {task: task.id, output: state.selected.output, path: state.selected.path || []};
       if (state.selected.projection) reference.projection = state.selected.projection;
       root.append(el("p", "output-path-title", outputLabel(reference)), pathEditor(reference, {adding: !!state.selected.addingPath}));
       const back = btn("Tool details", "box", "ghost"); back.addEventListener("click", () => select({task: task.id})); root.append(back); return;
     }
-    const heading = el("div", "panel-heading"); heading.append(el("h2", "", "Tool"));
-    const remove = btn("", "trash", "icon-button ghost"); remove.setAttribute("aria-label", `Remove ${task.id}`); remove.addEventListener("click", () => {drafts.delete(task.id); commit(removeTask(state.graph, task.id));}); heading.append(remove); root.append(heading);
-    const nameLabel = el("label", "", "Name"), name = el("input"); name.value = task.id; name.maxLength = 64; name.spellcheck = false;
+    const remove = btn("", "trash", "icon-button ghost"); remove.setAttribute("aria-label", `Remove ${task.id}`); remove.title = "Remove tool";
+    remove.addEventListener("click", () => {drafts.delete(task.id); commit(removeTask(state.graph, task.id));});
+    root.append(inspectorHeading("box", task.id, "Selected tool", remove));
+    const nameLabel = el("label", "inspector-name", "Tool name"), name = el("input"); name.value = task.id; name.maxLength = 64; name.spellcheck = false;
     name.addEventListener("change", () => {
       try {
         const next = renameTask(state.graph, task.id, name.value.trim()), positions = {...state.positions, [name.value.trim()]: state.positions[task.id]};
         delete positions[task.id]; state.selected = {task: name.value.trim()}; drafts.delete(task.id); const outputPaths = state.outputPaths.map(from => from.task === task.id ? {...from, task: name.value.trim()} : from); const samples = Object.fromEntries(Object.entries(state.samples).map(([id, sample]) => [id === task.id ? name.value.trim() : id, sample])); commit(next, {positions, outputPaths, samples, configuration: renameConfiguration(task.id, name.value.trim())}); status("");
       } catch (error) {name.value = task.id; status(error.message, true);}
     });
-    nameLabel.append(name); root.append(nameLabel, el("p", "inspector-adapter", task.adapter === "unbound" ? "Runtime adapter not installed" : task.adapter));
-    if (task.description) root.append(el("p", "inspector-description", task.description));
+    nameLabel.append(name); root.append(nameLabel);
+    if (task.adapter === "unbound") root.append(el("p", "inspector-adapter inspector-adapter-missing", "Runtime adapter not installed"));
+    const about = el("details", "inspector-about"), aboutTitle = el("summary");
+    aboutTitle.append(icon("code", doc), el("span", "", "Tool details")); about.append(aboutTitle);
+    if (task.description) about.append(el("p", "inspector-description", task.description));
+    if (task.adapter !== "unbound") about.append(el("p", "inspector-adapter", task.adapter));
+    if (task.description || task.adapter !== "unbound") root.append(about);
     if (task.adapter === "candiapl.source.v1") {
       root.append(sources.inspector(task));
       if (state.samplePreview?.taskId === task.id) {
@@ -746,19 +800,27 @@ export function createTrailApp(doc = document, browser = window) {
       const editor = createScienceSettings({document: doc, task, value: state.configuration.parameters[task.id], imageIds: scienceImageIds(task), ...scienceConnectionOptions(task), onSave: value => {const configuration = clone(state.configuration); configuration.parameters[task.id] = value; commit(state.graph, {configuration}); status("Tool settings saved with this pipeline draft.");}});
       root.append(editor.element);
     }
-    if (task.inputs.length) {const title = el("h3", "port-heading"); title.append(icon("input", doc), el("span", "", "Inputs")); root.append(title); for (const port of task.inputs) root.append(bindingSelect(task, port));}
-    else root.append(el("p", "inspector-description", "Source tool · no upstream inputs"));
+    if (task.inputs.length) {
+      const {section, rows} = inspectorPorts("input", "Inputs", task.inputs.length);
+      for (const port of task.inputs) rows.append(bindingSelect(task, port));
+      root.append(section);
+    }
     if (task.outputs.length) {
-      const title = el("h3", "port-heading"); title.append(icon("output", doc), el("span", "", "Outputs")); root.append(title);
+      const {section, rows} = inspectorPorts("output", "Outputs", task.outputs.length);
       for (const port of task.outputs) {
-        const row = el("div", "binding-label"); row.append(el("span", "muted", port.name), el("small", "", displayType(port)));
-        const explore = btn("Fields", "chevron", "ghost"); explore.setAttribute("aria-label", `Explore fields of ${task.id}.${port.name}`); explore.addEventListener("click", () => canvas.revealOutput({task: task.id, output: port.name})); row.append(explore); root.append(row);
+        const row = el("div", "inspector-output"), info = el("div", "inspector-port-info");
+        info.append(el("span", "inspector-port-name", port.name), el("small", "", displayType(port)));
+        const explore = btn("Fields", "chevron", "ghost");
+        explore.setAttribute("aria-label", `Explore fields of ${task.id}.${port.name}`);
+        explore.addEventListener("click", () => canvas.revealOutput({task: task.id, output: port.name}));
+        row.append(info, explore); rows.append(row);
       }
+      root.append(section);
     }
     const issues = (currentValidation().errors || []).filter(issue => issue.task === task.id);
     if (issues.length) {const list = el("ul", "issue-list"); for (const issue of issues) list.append(el("li", "", issue.message)); root.append(list);}
-    const actions = el("div", "inspector-actions"), edit = btn("Edit ports", "sliders"), wrap = btn("Wrapper", "code");
-    edit.addEventListener("click", () => openWrapper(task.id)); wrap.addEventListener("click", () => openWrapper(task.id)); actions.append(edit, wrap); root.append(actions);
+    const actions = el("div", "inspector-actions"), wrap = btn("Edit wrapper", "code");
+    wrap.addEventListener("click", () => openWrapper(task.id)); actions.append(wrap); root.append(actions);
   }
 
   function switchView(view) {

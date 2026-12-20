@@ -3,6 +3,38 @@ import {button, element, icon} from "./ui.js";
 export const SOURCE_MIME = "application/x-trail-source";
 export const sourceKind = item => item?.kind === "image-layer" ? "Images & cubes" : "Catalog tables";
 
+const sourceSymbol = item => item?.kind === "image-layer" ? (item.planeRange ? "box" : "eye") : "database";
+const reportedSourceText = value => typeof value === "string" ? value.trim() : "";
+export function describeSourceItem(item) {
+  const label = reportedSourceText(item?.label) || "Unnamed data";
+  const scope = reportedSourceText(item?.scope);
+  const format = reportedSourceText(item?.formatHint).slice(0, 24);
+  const bands = Array.isArray(item?.wavebands) ? item.wavebands.map(reportedSourceText).filter(Boolean).slice(0, 8) : [];
+  return {label, scope, format, bands, symbol: sourceSymbol(item), kind: sourceKind(item)};
+}
+export function searchableSourceItem(item) {
+  const data = describeSourceItem(item);
+  return [data.label, data.scope, data.kind, item?.kind, data.format, ...data.bands].join(" ").toLocaleLowerCase();
+}
+export function paintSourceMessage(node, text, tone, doc) {
+  node.setAttribute("data-tone", tone);
+  if (!text) {node.replaceChildren(); return;}
+  const mark = tone === "loading" ? "activity" : tone === "error" ? "sliders"
+    : tone === "empty" ? "search" : tone === "ready" ? "check" : "database";
+  node.replaceChildren(icon(mark, doc), element("span", "source-message-copy", text, doc));
+}
+export function sourceBrowserFilters(doc, label, onChange) {
+  const controls = element("div", "source-kind-filters", undefined, doc);
+  controls.setAttribute("role", "group"); controls.setAttribute("aria-label", label);
+  const options = [["", "All", "layout"], ["Catalog tables", "Tables", "database"], ["Images & cubes", "Layers", "eye"]];
+  const entries = options.map(([value, name, symbol]) => {
+    const control = button(name, symbol, "source-kind", doc);
+    control.addEventListener("click", () => onChange(value)); controls.append(control);
+    return [value, control];
+  });
+  return {controls, paint(value) {for (const [key, control] of entries) control.setAttribute("aria-pressed", String(value === key));}};
+}
+
 export function sourceBinding(item, workspaceId = "") {
   return {kind: "catalog", catalogKey: item.catalogKey, ...(workspaceId ? {workspaceSessionId: workspaceId} : {})};
 }
@@ -44,7 +76,9 @@ export const SILKEN_WORKSPACE_REQUIRED = "silken-workspace-required";
 export const SILKEN_WORKSPACE_GUIDANCE = "Launch or open a SILKEN workspace. Sign in if asked, then retry here.";
 
 export function showWorkspaceConnection(status, workspacePath, doc) {
-  const note = element("span", "", SILKEN_WORKSPACE_GUIDANCE, doc);
+  status.setAttribute("data-tone", "workspace");
+  const note = element("span", "source-workspace-note", undefined, doc);
+  note.append(icon("lock", doc), element("span", "", SILKEN_WORKSPACE_GUIDANCE, doc));
   if (workspacePath !== "/workspace") {status.replaceChildren(note); return;}
   // Open separately: even an unsaved graph and its undo history stay here.
   const link = element("a", "source-open-workspace", undefined, doc);
@@ -59,23 +93,22 @@ export function showWorkspaceConnection(status, workspacePath, doc) {
 export function createSourcePalette({document: doc, root, load, onAdd, workspacePath = ""}) {
   const el = (tag, cls, text) => element(tag, cls, text, doc);
   const details = el("details", "source-palette");
-  const heading = el("summary", "source-palette-heading");
-  heading.append(icon("database", doc), el("strong", "", "Data sources")); details.append(heading);
-  const controls = el("div", "source-palette-controls");
+  const heading = el("summary", "source-palette-heading"), count = el("span", "source-palette-count");
+  const mark = el("span", "source-palette-mark"); mark.append(icon("database", doc));
+  count.setAttribute("aria-hidden", "true"); count.hidden = true;
+  heading.append(mark, el("strong", "", "Data sources"), count, icon("chevron", doc));
+  const body = el("div", "source-palette-body"), controls = el("div", "source-palette-controls");
+  const search = el("label", "source-icon-search");
   const find = el("input"); find.type = "search"; find.placeholder = "Find tables or layers"; find.setAttribute("aria-label", "Find tables or layers");
-  const refresh = button("", "refresh", "icon-button", doc); refresh.title = "Refresh data sources"; refresh.setAttribute("aria-label", refresh.title);
-  controls.append(find, refresh);
+  search.append(icon("search", doc), find);
+  const refresh = button("", "refresh", "source-icon-button icon-button", doc); refresh.title = "Refresh data sources"; refresh.setAttribute("aria-label", refresh.title);
+  controls.append(search, refresh);
   const session = el("select"); session.setAttribute("aria-label", "SILKEN workspace"); session.hidden = true;
-  const status = el("div", "muted"); status.setAttribute("role", "status");
-  const list = el("div", "source-palette-items"); details.append(controls, session, status, list); root.replaceChildren(details);
-  const categories = el("div", "source-kind-filters"); categories.setAttribute("role", "group"); categories.setAttribute("aria-label", "Data source type");
-  const kinds = [["", "All", "layout"], ["Catalog tables", "Tables", "database"], ["Images & cubes", "Layers", "eye"]];
-  const categoryControls = kinds.map(([value, label, symbol]) => {
-    const control = button(label, symbol, "source-kind", doc);
-    control.addEventListener("click", () => {kind = value; list.scrollTop = 0; render();});
-    categories.append(control);
-    return [value, control];
-  });
+  const workspace = el("label", "source-origins-control"); workspace.hidden = true;
+  workspace.append(icon("folder", doc), session);
+  const status = el("div", "source-feedback"); status.setAttribute("role", "status");
+  const list = el("div", "source-palette-items");
+  const categories = sourceBrowserFilters(doc, "Data source type", value => {kind = value; list.scrollTop = 0; render();});
   const filters = el("div", "source-filter-controls");
   const scopeFilter = el("select"); scopeFilter.setAttribute("aria-label", "Source scope");
   const order = el("select"); order.setAttribute("aria-label", "Sort data sources");
@@ -85,9 +118,11 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
   grouping.append(option("kind", "By kind"), option("scope", "By scope")); grouping.value = "kind";
   const groupControl = el("label", "source-group-control");
   groupControl.append(icon("layout", doc), grouping);
+  const scopeControl = el("label", "source-origins-control");
+  scopeControl.append(icon("sliders", doc), scopeFilter);
   filters.append(groupControl, order);
-  details.insertBefore(categories, status); details.insertBefore(filters, status);
-  details.insertBefore(scopeFilter, status);
+  body.append(workspace, controls, categories.controls, filters, scopeControl, status, list);
+  details.append(heading, body); root.replaceChildren(details);
   const scopeOf = item => item.scope || "Other sources";
   const hiddenGroups = new Set();
   let kind = "";
@@ -96,11 +131,11 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
   function render() {
     list.replaceChildren();
     const terms = find.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
-    for (const [value, control] of categoryControls) control.setAttribute("aria-pressed", String(kind === value));
+    categories.paint(kind); count.hidden = !loaded; count.textContent = loaded ? String(items.size) : "";
     const scopes = [...new Set([...items.values()].filter(item => !kind || sourceKind(item) === kind).map(scopeOf))].sort((a, b) => a.localeCompare(b));
     const prior = scopeFilter.value;
     scopeFilter.replaceChildren(option("", "All scopes"), ...scopes.map(scope => option(scope, scope)));
-    scopeFilter.value = scopes.includes(prior) ? prior : ""; scopeFilter.hidden = scopes.length < 2;
+    scopeFilter.value = scopes.includes(prior) ? prior : ""; scopeFilter.hidden = scopes.length < 2; scopeControl.hidden = scopeFilter.hidden;
     const inventory = [...items.values()];
     const names = new Map();
     for (const item of inventory) {
@@ -111,7 +146,7 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
     for (const item of inventory) {
       const itemKind = sourceKind(item), scope = scopeOf(item);
       if ((kind && kind !== itemKind) || (scopeFilter.value && scope !== scopeFilter.value)) continue;
-      const searchable = `${item.label} ${scope} ${item.formatHint || ""}`.toLowerCase();
+      const searchable = (String(item.label || '') + ' ' + scope + ' ' + (item.formatHint || '')).toLowerCase();
       if (!terms.every(term => searchable.includes(term))) continue;
       const group = groupByScope ? scope : itemKind;
       if (!buckets.has(group)) buckets.set(group, []);
@@ -125,13 +160,21 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
       const collapseKey = JSON.stringify([grouping.value, group]), section = el("details", "source-palette-group");
       section.open = !!terms.length || !hiddenGroups.has(collapseKey);
       section.addEventListener("toggle", () => {if (!terms.length && list.contains(section)) section.open ? hiddenGroups.delete(collapseKey) : hiddenGroups.add(collapseKey);});
-      const captionHeading = el("summary", "source-group-heading", group);
-      captionHeading.append(el("span", "muted", String(matches.length))); section.append(captionHeading);
+      const captionHeading = el("summary", "source-group-heading");
+      captionHeading.append(icon("chevron", doc), el("span", "source-group-name", group),
+        el("span", "source-group-count", String(matches.length))); section.append(captionHeading);
       for (const item of matches) {
-        const caption = item.label || "Unnamed data", scope = scopeOf(item);
-        const row = button(caption, sourceKind(item) === "Catalog tables" ? "database" : "eye", "palette-source", doc);
+        const presentation = describeSourceItem(item), caption = presentation.label, scope = scopeOf(item);
+        const row = button(caption, presentation.symbol, "palette-source", doc), label = row.querySelector("span");
+        label.className = "source-row-copy";
         const duplicate = names.get(String(item.label || "").toLowerCase()) > 1;
-        if (duplicate) row.querySelector("span").append(el("small", "source-provider", scope));
+        if (duplicate) label.append(el("small", "source-provider", scope));
+        else if (presentation.scope || presentation.format) {
+          const annotation = [presentation.scope, presentation.format].filter(Boolean).join(" · ");
+          label.setAttribute("data-source-detail", annotation);
+          row.setAttribute("aria-description", annotation);
+        }
+        row.append(icon("plus", doc));
         row.title = `${caption} · ${scope}`;
         row.setAttribute("aria-label", `Add ${caption} source${duplicate ? " · " + scope : ""}`);
         row.draggable = true;
@@ -145,13 +188,15 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
       }
       list.append(section);
     }
-    if (!list.children.length && loaded) status.textContent = terms.length || kind || scopeFilter.value ? "No matching data sources." : "No saved SILKEN tables or layers.";
-    else if (loaded) status.textContent = "";
+    if (!list.children.length && loaded) paintSourceMessage(status,
+      terms.length || kind || scopeFilter.value ? "No matching data sources." : "No saved SILKEN tables or layers.", "empty", doc);
+    else if (loaded) paintSourceMessage(status, "", "info", doc);
   }
 
   async function reload(workspaceId = current) {
     const started = ++request; current = workspaceId; items.clear(); loaded = false;
-    session.disabled = true; refresh.disabled = true; status.textContent = "Loading data sources…"; render();
+    session.disabled = true; refresh.disabled = true; list.setAttribute("aria-busy", "true");
+    paintSourceMessage(status, "Loading data sources…", "loading", doc); render();
     try {
       const value = await load(workspaceId); if (started !== request) return;
       const groups = new Set(["catalog", "catalog-table", "image-layer"]);
@@ -162,15 +207,15 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
         if (!ws?.id) continue;
         const option = el("option", "", ws.label || ws.id); option.value = ws.id; session.append(option);
       }
-      session.value = current; session.hidden = session.children.length < 2;
+      session.value = current; session.hidden = session.children.length < 2; workspace.hidden = session.hidden;
       loaded = true; render();
     } catch (err) {
       if (started === request && err?.name !== "AbortError") {
         if (err?.code === SILKEN_WORKSPACE_REQUIRED) showWorkspaceConnection(status, workspacePath, doc);
-        else status.textContent = err?.message || "Data sources unavailable.";
+        else paintSourceMessage(status, err?.message || "Data sources unavailable.", "error", doc);
       }
     } finally {
-      if (started === request) {session.disabled = false; refresh.disabled = false;}
+      if (started === request) {session.disabled = false; refresh.disabled = false; list.setAttribute("aria-busy", "false");}
     }
   }
 
@@ -189,6 +234,7 @@ export function createSourcePalette({document: doc, root, load, onAdd, workspace
   refresh.addEventListener("click", () => reload());
   return {add, reset() {
     request++; items.clear(); current = ""; loaded = false; details.open = false; session.replaceChildren(); session.hidden = true;
-    session.disabled = false; refresh.disabled = false; status.textContent = ""; find.value = ""; kind = ""; scopeFilter.value = ""; order.value = "az"; grouping.value = "kind"; hiddenGroups.clear(); render();
+    workspace.hidden = true; session.disabled = false; refresh.disabled = false; list.setAttribute("aria-busy", "false");
+    paintSourceMessage(status, "", "info", doc); find.value = ""; kind = ""; scopeFilter.value = ""; order.value = "az"; grouping.value = "kind"; hiddenGroups.clear(); render();
   }};
 }

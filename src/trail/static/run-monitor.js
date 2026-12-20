@@ -240,7 +240,7 @@ export function createRunMonitor({document: doc = document, root, status, refres
       item.append(unavailable);
       return item;
     }
-    const view = btn(primaryRole ? "Open " + primaryRole : "View in SILKEN", "eye", primaryRole ? "run-fit-preview" : "ghost run-file-preview");
+    const view = btn(primaryRole ? "Open " + primaryRole : "Preview", "eye", primaryRole ? "run-fit-preview" : "ghost run-file-preview");
     view.title = label;
     view.setAttribute("aria-label", (primaryRole ? "Open " + primaryRole : "View " + label) +
       (primaryRole ? " (" + label + ")" : "") + " in SILKEN" + (stage ? " from " + stage : ""));
@@ -279,7 +279,7 @@ export function createRunMonitor({document: doc = document, root, status, refres
       const hasModel = pairs.some(pair => pair.model.length), hasResidual = pairs.some(pair => pair.residual.length);
       const heading = hasModel && hasResidual ? "Model & residual" : hasModel ? "Model output" : "Residual output";
       title.append(icon("output", doc), el("span", "", heading));
-      if (onOutput) title.append(el("span", "run-output-destination", "Open in SILKEN"));
+      if (onOutput) title.append(el("span", "run-output-destination", "SILKEN previews"));
       outputs.append(title);
       for (const pair of pairs) {
         const group = el("div", "run-fit-output-group");
@@ -333,8 +333,10 @@ export function createRunMonitor({document: doc = document, root, status, refres
     const stages = el("ul", "stages");
     stages.setAttribute("aria-label", "Stage status");
     for (const [task, state] of Object.entries(slice.steps || {})) {
-      const step = el("li", "step-group");
-      step.append(el("span", "run-stage-name", stageLabel(slice, task)), badge(state?.status, "run-stage-state"));
+      const step = el("li", "step-group"), status = state?.status;
+      const stateBadge = badge(status, "run-stage-state");
+      if (status === "completed") stateBadge.querySelector("span")?.classList.add("sr-only");
+      step.append(stateBadge, el("span", "run-stage-name", stageLabel(slice, task)));
       stages.append(step);
     }
     if (stages.children.length) section.append(stages);
@@ -502,7 +504,8 @@ export function createRunMonitor({document: doc = document, root, status, refres
       }
       const total = Object.values(job.counts || {}).reduce((sum, value) => sum + Number(value), 0);
       const state = el("div", "run-job-state");
-      state.append(el("span", "summary-count", (job.counts?.completed || 0) + "/" + total + " items complete"), badge(job.status));
+      if (total > 1) state.append(el("span", "summary-count", (job.counts?.completed || 0) + "/" + total + " items complete"));
+      state.append(badge(job.status));
       const caret = icon("chevron", doc); caret.classList.add("run-job-caret");
       record.summary.replaceChildren(info, state, caret);
       record.summaryKey = key;

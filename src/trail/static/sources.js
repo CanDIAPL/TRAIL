@@ -1,7 +1,9 @@
 import {button, element, icon, fixedPath} from "./ui.js";
 import {clone, edgeKey, localValidation} from "./graph-model.js";
 import {unitInput} from "./contract-editor.js";
-import {catalogSelection, coneSelection, planeRangeSelection, regionSelection, sourceBinding, SILKEN_WORKSPACE_GUIDANCE, SILKEN_WORKSPACE_REQUIRED, showWorkspaceConnection} from "./source-palette.js";
+import {catalogSelection, coneSelection, planeRangeSelection, regionSelection, sourceBinding, SILKEN_WORKSPACE_GUIDANCE,
+  SILKEN_WORKSPACE_REQUIRED, showWorkspaceConnection, describeSourceItem, searchableSourceItem,
+  sourceBrowserFilters, paintSourceMessage} from "./source-palette.js";
 import {canonicalUnit, sameData} from "./scientific-contracts.js";
 const sourceId = value => typeof value === "string" && /^source-[a-f0-9]{24}$/.test(value);
 
@@ -114,17 +116,27 @@ export function createSourceManager({document: doc = document, basePath, getStat
   const base = fixedPath(basePath), el = (tag, cls, text) => element(tag, cls, text, doc), btn = (text, name, cls) => button(text, name, cls, doc);
   let recentTargetRows = null;
   let csrf = "", csrfOwner = null, epoch = 0, tabRender = 0, inspectionRequest = 0, chosenTask = null, mode = "run", activeTab = "files", selected = null, inspecting = false, runFile = null;
-  const dialog = el("dialog", "source-dialog"), heading = el("div", "dialog-heading"), title = el("h2", "", "Choose data"), close = btn("", "close", "icon-button"); title.id = "source-dialog-heading"; dialog.setAttribute("aria-labelledby", title.id); close.setAttribute("aria-label", "Close data picker"); close.addEventListener("click", () => dialog.close()); heading.append(title, close);
-  const modeRow = el("div", "source-modes"), tabs = el("div", "source-tabs"), content = el("div", "source-picker-content"), status = el("p", "inline-status"), result = el("div", "source-result"), actions = el("div", "form-actions"); status.setAttribute("role", "status");
-  const savedStatus = el("p", "inline-status");
-  const workspaceStatus = el("div", "inline-status");
-  workspaceStatus.setAttribute("role", "status");
+  const dialog = el("dialog", "source-dialog"), heading = el("div", "dialog-heading");
+  const identity = el("div", "source-picker-identity"), mark = el("span", "source-picker-mark");
+  mark.append(icon("database", doc)); identity.append(el("small", "source-picker-kicker", "Data source"));
+  const title = el("h2", "", "Choose data"), close = btn("", "close", "icon-button source-icon-button");
+  title.id = "source-dialog-heading"; dialog.setAttribute("aria-labelledby", title.id);
+  close.setAttribute("aria-label", "Close data picker"); close.title = "Close data picker";
+  close.addEventListener("click", () => dialog.close()); identity.append(title); heading.append(mark, identity, close);
+  const modeRow = el("div", "source-modes"), tabs = el("div", "source-tabs"), content = el("div", "source-picker-content");
+  const workspaceStatus = el("div", "inline-status source-feedback"), status = el("p", "inline-status source-feedback");
+  const savedStatus = el("p", "inline-status source-feedback"), result = el("div", "source-result"), actions = el("div", "form-actions");
+  const main = el("div", "source-picker-main"), feedback = el("div", "source-picker-feedback");
+  modeRow.setAttribute("role", "group"); modeRow.setAttribute("aria-label", "Data use");
+  tabs.setAttribute("role", "group"); tabs.setAttribute("aria-label", "Source location");
+  status.setAttribute("role", "status"); workspaceStatus.setAttribute("role", "status");
+  const note = (text = "", tone = "info") => paintSourceMessage(status, text, tone, doc);
   function showPickerFailure(error, saved = false) {
     if (error.code !== SILKEN_WORKSPACE_REQUIRED) {
-      if (saved) showSavedStatus(error.message); else status.textContent = error.message;
+      if (saved) showSavedStatus(error.message, "error"); else note(error.message, "error");
       return;
     }
-    status.textContent = ""; showSavedStatus();
+    note(); showSavedStatus();
     if (!workspaceStatus.children.length) showWorkspaceConnection(workspaceStatus, base, doc);
   }
   function observe(data, checked) {
@@ -133,11 +145,15 @@ export function createSourceManager({document: doc = document, basePath, getStat
   }
   savedStatus.setAttribute("data-saved-source-status", "");
   savedStatus.setAttribute("role", "status");
-  function showSavedStatus(text = "") {savedStatus.textContent = text; savedStatus.hidden = !text;}
+  function showSavedStatus(text = "", tone = "loading") {paintSourceMessage(savedStatus, text, tone, doc); savedStatus.hidden = !text;}
   showSavedStatus();
   for (const [value, text, symbol] of [["run", "Pipeline input", "database"], ["sample", "Test sample", "flask"]]) {const control = btn(text, symbol); control.dataset.mode = value; control.addEventListener("click", () => {mode = value; renderMode();}); modeRow.append(control);}
   for (const [value, text, symbol] of [["upload", "Upload", "upload"], ["files", "ARC / Vault", "folder"], ["silken", "SILKEN", "eye"], ["url", "URL", "link"]]) {const control = btn(text, symbol); control.dataset.tab = value; control.addEventListener("click", () => {activeTab = value; renderTab();}); tabs.append(control);}
-  const observedLabel = el("label", "check-label"), observed = el("input"); observed.type = "checkbox"; observedLabel.append(observed, el("span", "", "Use observed type and file structure")); const use = btn("Use for runs", "check", "primary"); use.disabled = true; actions.append(observedLabel, use); dialog.append(heading, modeRow, tabs, content, status, savedStatus, workspaceStatus, result, actions); doc.body.append(dialog);
+  const observedLabel = el("label", "check-label"), observed = el("input"); observed.type = "checkbox";
+  observedLabel.append(observed, el("span", "", "Use observed type and file structure"));
+  const use = btn("Use for runs", "check", "primary"); use.disabled = true; actions.append(observedLabel, use);
+  feedback.append(status, savedStatus, workspaceStatus); main.append(feedback, content, result);
+  dialog.append(heading, modeRow, tabs, main, actions); doc.body.append(dialog);
   const bindingNeedsReview = () => runFile ? selected?.compatibility?.status !== "compatible" :
     mode === "run" && configuredPort() && ["unverified", "incompatible"].includes(selected?.compatibility?.status);
   function refreshUse() {
@@ -145,7 +161,8 @@ export function createSourceManager({document: doc = document, basePath, getStat
       Boolean(bindingNeedsReview() && (runFile || !(observed.checked && selected?.suggestedPort)));
   }
   function inspectionStatus(fallback) {
-    status.textContent = bindingNeedsReview() ? "This data does not yet match the declared input. Review the issues below." : fallback;
+    if (bindingNeedsReview()) note("This data does not yet match the declared input. Review the issues below.", "error");
+    else note(fallback, "ready");
   }
   observed.addEventListener("change", refreshUse);
   const operationEpoch = () => `${epoch}:${getState().ownerEpoch}`;
@@ -326,7 +343,8 @@ export function createSourceManager({document: doc = document, basePath, getStat
   function configuredPort() {const port = chosenTask?.outputs[0]; return port && (runFile || port.fileSchema || port.nestedSchema || port.units || port.mediaType || port.semanticType) ? port : undefined;}
   function showInspection(data) {
     result.replaceChildren(); const inspection = data.inspection || {}, source = data.source || {};
-    result.append(el("strong", "", source.label || "Selected data"));
+    const receipt = el("div", "source-inspection-title");
+    receipt.append(icon("activity", doc), el("strong", "", source.label || "Selected data")); result.append(receipt);
     if (source.sourceSelection?.kind === "fits-plane-range-v1") {
       const {start, stop, step} = source.sourceSelection;
       result.append(el("p", "muted", `Spectral planes [${start}, ${stop}) · stride ${step}`));
@@ -365,7 +383,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
       const update = () => {apply.disabled = !acknowledge.checked || ![...entries.values()].some(item => canonicalUnit(item.units));};
       for (const field of missing) {const label = el("label", "", field.label); label.append(unitInput({doc, label: `${field.label} declared units`, onChange: units => {entries.set(JSON.stringify(field.path), {path: field.path, units}); update();}})); rows.append(label);}
       acknowledge.addEventListener("change", update);
-      apply.addEventListener("click", async () => {const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; use.disabled = true; apply.disabled = true; status.textContent = "Saving your unit declarations…"; try {const created = await api(`/api/trail/sources/${source.id}/units`, {method: "POST", body: {acknowledged: true, units: [...entries.values()].filter(item => canonicalUnit(item.units))}}); const next = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = next; showInspection(next); observe(next, false); inspectionStatus(runFile ? "Units confirmed. Use this snapshot for this run. The original data is unchanged." : mode === "run" ? "Units confirmed. Select Use for runs to bind the new private snapshot. The original data is unchanged." : "Units confirmed. Select Keep test sample to use this new private snapshot. The original data is unchanged.");} catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") {showPickerFailure(error); update();}} finally {if (current(started) && requestId === inspectionRequest) {inspecting = false; refreshUse();}}});
+      apply.addEventListener("click", async () => {const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; use.disabled = true; apply.disabled = true; note("Saving your unit declarations…", "loading"); try {const created = await api(`/api/trail/sources/${source.id}/units`, {method: "POST", body: {acknowledged: true, units: [...entries.values()].filter(item => canonicalUnit(item.units))}}); const next = await inspect(created.source.id, configuredPort()); if (!current(started) || requestId !== inspectionRequest) return; selected = next; showInspection(next); observe(next, false); inspectionStatus(runFile ? "Units confirmed. Use this snapshot for this run. The original data is unchanged." : mode === "run" ? "Units confirmed. Select Use for runs to bind the new private snapshot. The original data is unchanged." : "Units confirmed. Select Keep test sample to use this new private snapshot. The original data is unchanged.");} catch (error) {if (current(started) && requestId === inspectionRequest && error.name !== "AbortError") {showPickerFailure(error); update();}} finally {if (current(started) && requestId === inspectionRequest) {inspecting = false; refreshUse();}}});
       details.append(rows, confirmLabel, apply); result.append(details);
     }
   }
@@ -374,7 +392,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
     selected = null; result.replaceChildren(); observedLabel.hidden = true; use.disabled = true;
   }
   async function create(body, upload) {
-    if (inspecting || (runFile && !runFile.current())) return; const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; clearUnboundInspection(); workspaceStatus.replaceChildren(); status.textContent = "Inspecting data…";
+    if (inspecting || (runFile && !runFile.current())) return; const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; clearUnboundInspection(); workspaceStatus.replaceChildren(); note("Inspecting data…", "loading");
     const stillCurrent = () => current(started) && requestId === inspectionRequest;
     const catalogueKey = body?.kind === "catalog" && typeof body.catalogKey === "string" ? body.catalogKey : "";
     const ownedPrefix = "owned-source:";
@@ -396,7 +414,10 @@ export function createSourceManager({document: doc = document, basePath, getStat
   const catalogue = workspaceId => api(`/api/trail/sources/catalog${workspaceId ? `?workspaceSessionId=${encodeURIComponent(workspaceId)}` : ""}`);
   function configureCatalogueItem(container, item, workspaceId) {
     const binding = sourceBinding(item, workspaceId);
-    container.replaceChildren(el("strong", "", item.label));
+    const summary = describeSourceItem(item), heading = el("div", "source-selected-heading"), label = el("div", "source-selected-copy");
+    label.append(el("strong", "", summary.label));
+    if (summary.scope || summary.format) label.append(el("small", "muted", [summary.scope, summary.format].filter(Boolean).join(" · ")));
+    heading.append(icon(summary.symbol, doc), label); container.replaceChildren(heading);
     const planeRange = item.planeRange?.kind === "fits-plane-range-v1" && item.kind === "image-layer";
     if (!planeRange && item.availability !== "selection_required") {create(binding); return;}
     const submit = (label, fields, read, target = container) => {
@@ -404,19 +425,23 @@ export function createSourceManager({document: doc = document, basePath, getStat
       const run = () => {
         if (inspecting) return;
         try {create({...binding, selection: read()});}
-        catch (error) {clearUnboundInspection(); status.textContent = error.message;}
+        catch (error) {clearUnboundInspection(); note(error.message, "error");}
       };
+      const grid = el("div", "source-query-fields");
+      if (fields.length === 3) grid.classList.add("is-three");
       for (const field of fields) {
-        target.append(field.field);
+        grid.append(field.field);
         field.control.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); run();}});
       }
-      action.addEventListener("click", run); target.append(action);
+      action.addEventListener("click", run); target.append(grid, action);
     };
     if (planeRange) {
       const whole = btn("Use whole FITS file", "database");
       whole.addEventListener("click", () => create(binding)); container.append(whole);
       const range = el("details", "source-plane-range");
-      range.append(el("summary", "", "Select spectral planes"),
+      const rangeSummary = el("summary", "source-options-summary");
+      rangeSummary.append(icon("box", doc), el("span", "", "Select spectral planes"));
+      range.append(rangeSummary,
         el("p", "muted", "For single-image FITS cubes; this keeps the sky and spectral coordinates."));
       const start = input("Start plane · zero-based", "number"), stop = input("Stop plane · exclusive", "number"), step = input("Stride", "number");
       start.control.value = "0"; step.control.value = "1";
@@ -437,8 +462,10 @@ export function createSourceManager({document: doc = document, basePath, getStat
       if (item.selection.coneSearch === true) {
         const ra = input("Cone RA · deg", "number"), dec = input("Cone Dec · deg", "number"), radius = input("Cone radius · arcsec", "number");
         for (const field of [ra, dec, radius]) field.control.step = "any";
-        const cone = el("details", "source-query-cone");
-        cone.append(el("summary", "", "Filter by sky region"), ra.field, dec.field, radius.field);
+        const cone = el("details", "source-query-cone"), coneSummary = el("summary", "source-options-summary");
+        const coneFields = el("div", "source-query-fields is-three");
+        coneSummary.append(icon("sliders", doc), el("span", "", "Filter by sky region"));
+        coneFields.append(ra.field, dec.field, radius.field); cone.append(coneSummary, coneFields);
         submit("Inspect rows", fields, () => {
           const selection = catalogSelection(columns.control.value, Number(limit.control.value));
           const region = coneSelection(ra.control.value, dec.control.value, radius.control.value);
@@ -449,47 +476,138 @@ export function createSourceManager({document: doc = document, basePath, getStat
           if (event.key === "Enter") {event.preventDefault(); action.click();}
         });
       } else submit("Inspect rows", fields, () => catalogSelection(columns.control.value, Number(limit.control.value)));
-    } else status.textContent = "This layer does not expose a supported data selection.";
+    } else note("This layer does not expose a supported data selection.", "error");
+  }
+  function sourcePanelIntro(symbol, title, text) {
+    const intro = el("div", "source-panel-intro"), mark = el("span", "source-panel-mark"), copy = el("div");
+    mark.append(icon(symbol, doc)); copy.append(el("strong", "", title), el("small", "muted", text));
+    intro.append(mark, copy); return intro;
   }
   async function renderTab() {
     const renderId = ++tabRender;
-    content.replaceChildren(); status.textContent = ""; workspaceStatus.replaceChildren(); for (const control of tabs.children) control.setAttribute("aria-pressed", String(control.dataset.tab === activeTab));
-    if (activeTab === "upload") {const file = input("Local file", "file"); file.control.accept = ".fits,.fit,.fts,.h5,.hdf5,.csv,.json"; file.control.addEventListener("change", () => {const chosen = file.control.files?.[0]; if (chosen) create(undefined, chosen);}); content.append(file.field);}
+    content.replaceChildren(); note(); workspaceStatus.replaceChildren();
+    content.setAttribute("data-source-tab", activeTab);
+    for (const control of tabs.children) control.setAttribute("aria-pressed", String(control.dataset.tab === activeTab));
+    if (activeTab === "upload") {
+      const file = input("Local file", "file");
+      const panel = el("div", "source-pad");
+      panel.append(sourcePanelIntro("upload", "Upload a file", "Choose a file to inspect before binding it."));
+      file.field.className = "source-native-upload"; file.control.accept = ".fits,.fit,.fts,.h5,.hdf5,.csv,.json";
+      file.control.addEventListener("change", () => {const chosen = file.control.files?.[0]; if (chosen) create(undefined, chosen);});
+      panel.append(file.field); content.append(panel);
+    }
     if (activeTab === "url") {
-      const url = input("Data URL", "url", "https://…"), token = input("Bearer token · optional", "password"); token.control.autocomplete = "off"; token.control.maxLength = 8192; url.control.maxLength = 4096;
-      const fetchButton = btn("Inspect URL", "search"); fetchButton.addEventListener("click", async () => {let value; try {value = new URL(url.control.value); if (!["http:", "https:"].includes(value.protocol) || value.username || value.password || token.control.value && value.protocol !== "https:") throw new Error();} catch {status.textContent = "Use a public HTTP(S) URL. A bearer token requires HTTPS."; return;} const bearerToken = token.control.value; token.control.value = ""; await create({kind: "url", url: value.href, ...(bearerToken ? {bearerToken} : {})});});
-      content.append(url.field, token.field, el("small", "muted", "The token is used once to fetch this file and is never saved in the pipeline."), fetchButton);
+      const url = input("Data URL", "url", "https://…"), token = input("Bearer token · optional", "password");
+      token.control.autocomplete = "off"; token.control.maxLength = 8192; url.control.maxLength = 4096;
+      const panel = el("div", "source-pad source-url-form"), when = el("details", "source-url-options"), summary = el("summary", "source-options-summary");
+      summary.append(icon("lock", doc), el("span", "", "Access token (optional)"));
+      when.append(summary, token.field, el("small", "muted", "Used once to fetch the file; never saved in the pipeline."));
+      const fetchButton = btn("Inspect URL", "search");
+      fetchButton.addEventListener("click", async () => {
+        let value; try {value = new URL(url.control.value); if (!["http:", "https:"].includes(value.protocol) || value.username || value.password || token.control.value && value.protocol !== "https:") throw new Error();}
+        catch {note("Use a public HTTP(S) URL. A bearer token requires HTTPS.", "error"); return;}
+        const bearerToken = token.control.value; token.control.value = "";
+        await create({kind: "url", url: value.href, ...(bearerToken ? {bearerToken} : {})});
+      });
+      panel.append(sourcePanelIntro("link", "Online file", "Inspect the file directly from its URL."), url.field, when, fetchButton); content.append(panel);
     }
     if (activeTab === "files") {
-      const path = input("Folder", "text", "/arc/home/…"), locations = el("div", "source-locations"), files = el("div", "source-files"); path.control.value = "/arc";
-      async function browse(location) {const started = operationEpoch(); workspaceStatus.replaceChildren(); status.textContent = "Loading files…"; files.replaceChildren(); try {const tree = await api("/api/ide/tree", {method: "POST", body: {path: location, depth: 0, directories_only: false}}); if (!current(started) || activeTab !== "files") return; path.control.value = tree.path || location; status.textContent = ""; workspaceStatus.replaceChildren(); if (location !== "/arc" && location !== "/vault") {const up = btn("Parent folder", "folder", "ghost"); up.addEventListener("click", () => browse(location.slice(0, location.lastIndexOf("/")) || "/arc")); files.append(up);} for (const item of tree.children || []) {if (!["file", "directory"].includes(item.kind)) continue; const row = btn(item.name, item.kind === "directory" ? "folder" : "database", "source-file"); row.title = item.path; row.addEventListener("click", () => item.kind === "directory" ? browse(item.path) : create({kind: "storage", path: item.path})); files.append(row);} if (!(tree.children || []).length) files.append(el("p", "muted", "No files in this folder."));} catch (error) {if (current(started) && error.name !== "AbortError") showPickerFailure(error);}}
-      for (const [name, location] of [["ARC", "/arc"], ["Projects", "/arc/projects"], ["Vault", "/vault"]]) {const control = btn(name, "folder", "ghost"); control.addEventListener("click", () => browse(location)); locations.append(control);} const go = btn("Browse", "search"); go.addEventListener("click", () => browse(path.control.value)); path.control.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); browse(path.control.value);}}); content.append(locations, path.field, go, files); browse("/arc");
+      const path = input("Folder", "text", "/arc/home/…"), locations = el("div", "source-locations"), files = el("div", "source-files source-arc-list");
+      const navigation = el("div", "source-arc-address"); path.control.value = "/arc";
+      locations.setAttribute("role", "group"); locations.setAttribute("aria-label", "Storage locations");
+      async function browse(location) {
+        const started = operationEpoch(); workspaceStatus.replaceChildren(); note("Loading files…", "loading");
+        files.replaceChildren(); files.setAttribute("aria-busy", "true");
+        try {
+          const tree = await api("/api/ide/tree", {method: "POST", body: {path: location, depth: 0, directories_only: false}});
+          if (!current(started) || activeTab !== "files") return;
+          path.control.value = tree.path || location; note(); workspaceStatus.replaceChildren();
+          if (location !== "/arc" && location !== "/vault") {
+            const up = btn("Parent folder", "arrow-right", "source-file source-parent-folder");
+            up.addEventListener("click", () => browse(location.slice(0, location.lastIndexOf("/")) || "/arc")); files.append(up);
+          }
+          for (const item of tree.children || []) {
+            if (!["file", "directory"].includes(item.kind)) continue;
+            const row = btn(item.name, item.kind === "directory" ? "folder" : "database", "source-file"); row.title = item.path;
+            row.addEventListener("click", () => item.kind === "directory" ? browse(item.path) : create({kind: "storage", path: item.path})); files.append(row);
+          }
+          if (!(tree.children || []).length) files.append(sourcePanelIntro("folder", "Empty folder", "No files in this folder."));
+        } catch (error) {if (current(started) && error.name !== "AbortError") showPickerFailure(error);}
+        finally {if (current(started) && activeTab === "files") files.setAttribute("aria-busy", "false");}
+      }
+      for (const [name, location, symbol] of [["ARC", "/arc", "folder"], ["Projects", "/arc/projects", "workflow"], ["Vault", "/vault", "lock"]]) {
+        const control = btn(name, symbol, "ghost"); control.addEventListener("click", () => browse(location)); locations.append(control);
+      }
+      const go = btn("Browse", "search"); go.addEventListener("click", () => browse(path.control.value));
+      path.control.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); browse(path.control.value);}});
+      navigation.append(path.field, go); content.append(locations, navigation, files); browse("/arc");
     }
     if (activeTab === "silken") {
-      const query = input("Find a layer or catalogue", "search"), choices = el("div", "source-files"), workspaceLabel = el("label", "", "Saved workspace"), workspace = el("select");
-      workspace.setAttribute("aria-label", "SILKEN saved workspace"); workspaceLabel.append(workspace); content.append(workspaceLabel, query.field, choices);
-      let inventory = {items: []}, catalogRequest = 0;
+      const query = el("input"), choices = el("div", "source-files source-catalogue-list");
+      query.type = "search"; query.placeholder = "Find a layer or catalogue"; query.setAttribute("aria-label", "Find a layer or catalogue");
+      const search = el("label", "source-icon-search"); search.append(icon("search", doc), query);
+      const workspace = el("select"), scope = el("select"), tools = el("div", "source-catalogue-tools");
+      const workspaceLabel = el("label", "source-picker-select"), scopeLabel = el("label", "source-picker-select");
+      workspace.setAttribute("aria-label", "SILKEN saved workspace"); scope.setAttribute("aria-label", "SILKEN source scope");
+      workspaceLabel.append(el("span", "", "Saved workspace"), workspace);
+      scopeLabel.append(el("span", "", "Source scope"), scope); scopeLabel.hidden = true;
+      tools.append(workspaceLabel, scopeLabel);
+      let inventory = {items: []}, catalogRequest = 0, kind = "", catalogueReady = false;
+      const filters = sourceBrowserFilters(doc, "SILKEN data source type", value => {kind = value; render();});
+      content.append(tools, search, filters.controls, choices);
+      const option = (value, text) => {const entry = el("option", "", text); entry.value = value; return entry;};
       function render() {
+        filters.paint(kind);
+        if (!catalogueReady) return;
         choices.replaceChildren();
+        const terms = query.value.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean), groups = new Map();
+        const currentWorkspace = workspace.value;
         for (const item of inventory.items || []) {
-          if (!`${item.label} ${item.kind}`.toLowerCase().includes(query.control.value.toLowerCase())) continue;
-          const card = el("div", "source-catalogue-item"), choose = btn(item.label, item.kind === "image-layer" ? "eye" : "database", "source-file"); choose.title = `${item.scope || "SILKEN"} · ${item.kind}`;
-          choose.addEventListener("click", () => configureCatalogueItem(card, item, workspace.value));
-          card.append(choose, el("small", "muted", `${item.kind} · ${item.scope || "SILKEN"}`)); choices.append(card);
+          const presentation = describeSourceItem(item), haystack = searchableSourceItem(item);
+          if ((kind && presentation.kind !== kind) || (scope.value && presentation.scope !== scope.value) ||
+              !terms.every(term => haystack.includes(term))) continue;
+          if (!groups.has(presentation.kind)) groups.set(presentation.kind, []);
+          groups.get(presentation.kind).push({item, presentation});
         }
-        if (!choices.children.length) choices.append(el("p", "muted", "No matching layers or catalogues in this workspace."));
+        for (const title of ["Catalog tables", "Images & cubes"]) {
+          const bucket = groups.get(title);
+          if (!bucket) continue;
+          const section = el("section", "source-catalogue-group"), heading = el("h3", "source-catalogue-heading");
+          heading.append(icon(title === "Images & cubes" ? "eye" : "database", doc),
+            el("span", "", title), el("span", "source-group-count", String(bucket.length))); section.append(heading);
+          for (const {item, presentation} of bucket) {
+            const card = el("div", "source-catalogue-item");
+            const choose = btn(presentation.label, presentation.symbol, "source-file source-catalogue-choice"), label = choose.querySelector("span");
+            const detail = [presentation.scope || "SILKEN", presentation.format].filter(Boolean).join(" · ");
+            label.className = "source-row-copy"; label.append(el("small", "source-provider", detail));
+            choose.title = presentation.label + " · " + detail;
+            choose.append(icon("chevron", doc));
+            choose.addEventListener("click", () => configureCatalogueItem(card, item, currentWorkspace));
+            card.append(choose); section.append(card);
+          }
+          choices.append(section);
+        }
+        if (!choices.children.length) choices.append(sourcePanelIntro("search", "No matching sources",
+          "No matching layers or catalogues in this workspace."));
       }
       async function loadCatalogue() {
-        const requestId = ++catalogRequest, workspaceId = workspace.value || ""; status.textContent = "Loading SILKEN data…"; choices.replaceChildren();
+        const requestId = ++catalogRequest, workspaceId = workspace.value || "";
+        catalogueReady = false; note("Loading SILKEN data…", "loading"); choices.replaceChildren(); choices.setAttribute("aria-busy", "true");
         try {
           const response = await catalogue(workspaceId);
           if (renderId !== tabRender || requestId !== catalogRequest || activeTab !== "silken") return;
-          inventory = response; workspace.replaceChildren(); const currentWorkspace = el("option", "", "Current saved workspace"); currentWorkspace.value = ""; workspace.append(currentWorkspace);
-          for (const item of response.workspaces || []) {if (!item.id) continue; const option = el("option", "", item.label || item.id); option.value = item.id; workspace.append(option);}
-          workspace.value = workspaceId; workspaceLabel.hidden = workspace.children.length < 2; status.textContent = ""; render();
+          inventory = response; workspace.replaceChildren(option("", "Current saved workspace"));
+          for (const item of response.workspaces || []) if (item.id) workspace.append(option(item.id, item.label || item.id));
+          workspace.value = workspaceId; workspaceLabel.hidden = workspace.children.length < 2;
+          const scopes = [...new Set((response.items || []).map(item => describeSourceItem(item).scope).filter(Boolean))].sort((a,b) => a.localeCompare(b));
+          const oldScope = scope.value; scope.replaceChildren(option("", "All scopes"), ...scopes.map(value => option(value, value)));
+          scope.value = scopes.includes(oldScope) ? oldScope : ""; scopeLabel.hidden = scopes.length < 2;
+          catalogueReady = true; note(); render();
         } catch (error) {if (renderId === tabRender && requestId === catalogRequest && error.name !== "AbortError") showPickerFailure(error);}
+        finally {if (renderId === tabRender && requestId === catalogRequest) choices.setAttribute("aria-busy", "false");}
       }
-      workspace.addEventListener("change", loadCatalogue); query.control.addEventListener("input", render); await loadCatalogue();
+      workspace.addEventListener("change", loadCatalogue); scope.addEventListener("change", render);
+      query.addEventListener("input", render); render(); await loadCatalogue();
     }
   }
   function runFileBasename(label) {
@@ -505,7 +623,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
     if (runFile) {
       if (!sourceId(binding.sourceId) || selected.compatibility?.status !== "compatible" ||
           !runFile.current() || !runFile.confirm(binding, runFileBasename(source.label))) {
-        status.textContent = "The saved pipeline changed. Reopen its file picker."; return;
+        note("The saved pipeline changed. Reopen its file picker.", "error"); return;
       }
       dialog.close(); return;
     }
@@ -557,7 +675,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
   function openCatalogueItem(task, item, workspaceId) {
     showSavedStatus(); workspaceStatus.replaceChildren(); runFile = null; epoch++; tabRender++; inspecting = false; chosenTask = clone(task); selected = null; mode = "run"; activeTab = "silken";
     use.disabled = true; content.replaceChildren(); result.replaceChildren(); observedLabel.hidden = true;
-    status.textContent = ""; title.textContent = "Configure pipeline source"; renderMode();
+    note(); content.setAttribute("data-source-tab", "selection"); title.textContent = "Configure pipeline source"; renderMode();
     modeRow.hidden = true; tabs.hidden = true;
     if (!dialog.open) dialog.showModal();
     configureCatalogueItem(content, item, workspaceId);
