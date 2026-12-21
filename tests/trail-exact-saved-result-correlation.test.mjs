@@ -90,6 +90,24 @@ test("owner run shows the recorded AstroPhot exit and fitted quantities without 
   }
 });
 
+test("explicit convergence is independent of optimizer text and immobility still cautions",async()=>{
+  for (const [fitMessage, converged, expected] of [
+    ["success", false, /Fit did not converge/],
+    ["success", true, /Fit converged/],
+    ["success by immobility. Could not find step to improve Chi^2. Convergence not guaranteed", true, /Stopped by immobility/],
+  ]) {
+    const fit = {taskId:"Fit", fitMessage, converged, chi2Ndf:1.01, iterations:8};
+    const withFit = {...page,slices:[{...page.slices[0],fitSummaries:[fit]}]};
+    const f = await fixture({read:()=>response(withFit)});
+    try {
+      assert.match(f.card.querySelector(".run-optimizer").textContent, expected);
+      assert.ok(f.card.querySelector(".run-fit-details").textContent.includes("Optimizer reported: " + fitMessage));
+      assert.match(f.card.querySelector(".run-fit-metrics").textContent,/Reduced χ²1\.01Iterations8/);
+      assert.equal(f.submitted.length,0);
+    } finally {f.rt.restore();}
+  }
+});
+
 test("Euclid-style card keeps the exact fit previews prominent and repeated inputs in a labelled disclosure",async()=>{
   const roles=["model","residual"];
   const knownFit=roles.map(role=>({...output(role),outputName:"images",label:"image_1_"+role+".fits"}));
