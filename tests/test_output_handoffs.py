@@ -189,7 +189,7 @@ class OutputHandoffTests(unittest.TestCase):
         self.assertNotIn("/arc/", received.text)
         owner_summary = received.json()["slices"][0]["fitSummaries"][0]
         self.assertEqual(owner_summary, {
-            "taskId": "AstroPhot", "fitMessage": "success", "chi2Ndf": 1.01, "iterations": 8,
+            "taskId": "AstroPhot", "fitMessage": "success", "fitExitReason": "optimizer_success", "chi2Ndf": 1.01, "iterations": 8,
             "tangentOriginDeg": [39.97, -58.60], "models": [{
                 "name": "center", "modelType": "point model", "positionDeg": [39.972, -58.601],
                 "shared": {"center": {"value": [0, -0.5], "uncertainty": [0.02, 0.01], "units": "arcsec"}},
@@ -206,16 +206,25 @@ class OutputHandoffTests(unittest.TestCase):
             ("fail. Maximum iterations", False),
             ("No parameters to optimize. Exiting fit", False),
         )
-        for message, warned in messages:
+        for (message, warned), reason in zip(messages, ("immobility", "immobility", "iteration_limit", "no_parameters"), strict=True):
             with self.subTest(message=message):
                 report = {"message": message, "chi2_ndf": 8.93549, "iterations": 2,
                           "crval": [360, -58.6], "models": {"masked": {"ra": True, "dec": 4, "shared": {"q": {"value": False}}}}}
                 self._write_fit_report(directory, stage, report)
                 summary = self.store.get(self.owner, job)["slices"][0]["fitSummaries"][0]
                 self.assertEqual(summary["fitMessage"], message)
+                self.assertEqual(summary["fitExitReason"], reason)
                 self.assertEqual("warning" in summary, warned)
                 for key in ("converged", "tangentOriginDeg", "models"):
                     self.assertNotIn(key, summary)
+        for flag in (True, False, None, 1, "true"):
+            self._write_fit_report(directory, stage, {"message": "success", "fit_converged": flag})
+            summary = self.store.get(self.owner, job)["slices"][0]["fitSummaries"][0]
+            self.assertEqual(summary["fitExitReason"], "optimizer_success")
+            if type(flag) is bool:
+                self.assertIs(summary["converged"], flag)
+            else:
+                self.assertNotIn("converged", summary)
         report = {"message": "success /arc/owner/private", "crval": [None, -58.6], "chi2_ndf": 0, "iterations": 0}
         self._write_fit_report(directory, stage, report)
         missing = {"taskId": "AstroPhot", "chi2Ndf": 0, "iterations": 0}

@@ -195,14 +195,18 @@ export function createRunMonitor({document: doc = document, root, status, refres
     info.append(title);
     const metricsAndStatus = el("div", "run-fit-main");
     const reported = typeof fit.fitMessage === "string" ? fit.fitMessage : "";
-    const stoppedByImmobility = fit.warning === "convergence_not_guaranteed" ||
+    const exit = fit.fitExitReason;
+    const exitText = exit === "optimizer_success" ? "Optimizer reported success. Convergence was not separately reported."
+      : exit === "iteration_limit" ? "Optimizer stopped at the iteration limit."
+      : exit === "no_parameters" ? "No parameters to optimize." : "";
+    const stoppedByImmobility = exit === "immobility" || fit.warning === "convergence_not_guaranteed" ||
       reported === "success by immobility. Could not find step to improve Chi^2. Convergence not guaranteed";
     const explicitConvergence = typeof fit.converged === "boolean"
       ? fit.converged ? "Fit converged (reported by tool)." : "Fit did not converge (reported by tool)."
       : "";
-    const verdict = el("p", "run-optimizer" + (stoppedByImmobility || fit.converged === false ? " run-optimizer-caution" : ""));
+    const verdict = el("p", "run-optimizer" + (stoppedByImmobility || exit === "iteration_limit" || fit.converged === false ? " run-optimizer-caution" : ""));
     const verdictText = stoppedByImmobility ? "Stopped by immobility. Convergence is not guaranteed."
-      : explicitConvergence || (reported ? "Optimizer reported: " + reported : "Fit convergence was not reported.");
+      : explicitConvergence || exitText || (reported ? "Optimizer reported: " + reported : "Fit convergence was not reported.");
     verdict.append(icon("activity", doc), el("span", "", verdictText));
     metricsAndStatus.append(verdict);
     const metrics = el("dl", "run-fit-metrics");
@@ -211,7 +215,7 @@ export function createRunMonitor({document: doc = document, root, status, refres
     if (Number.isInteger(fit.iterations)) fitField(metrics, "Iterations", fit.iterations);
     if (metrics.children.length) metricsAndStatus.append(metrics);
     info.append(metricsAndStatus);
-    const details = fitDetails(record, slice, fit, stoppedByImmobility || explicitConvergence ? reported : "",
+    const details = fitDetails(record, slice, fit, stoppedByImmobility || explicitConvergence || exitText ? reported : "",
       stoppedByImmobility ? explicitConvergence : "");
     if (details) info.append(details);
     return info;

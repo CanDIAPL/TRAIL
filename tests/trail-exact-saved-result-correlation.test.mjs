@@ -219,3 +219,22 @@ test("exact saved result correlation withdraws the displayed artifacts when the 
     assert.equal(f.submitted.length,prev);
   } finally {f.rt.restore();}
 });
+
+test("verified optimizer exit reason stays separate from the convergence flag",async()=>{
+  for(const [fitExitReason,fitMessage,label] of [
+    ["optimizer_success","success",/Optimizer reported success\. Convergence was not separately reported\./],
+    ["immobility","success by immobility. Convergence not guaranteed",/Convergence is not guaranteed/],
+    ["iteration_limit","fail. Maximum iterations",/stopped at the iteration limit/],
+    ["no_parameters","No parameters to optimize. Exiting fit",/No parameters to optimize/],
+    ["unreviewed",null,/Fit convergence was not reported/],
+  ]) {
+    const fit={taskId:"Fit",fitExitReason,fitMessage,chi2Ndf:8.935490866896638,iterations:2};
+    const f=await fixture({read:()=>response({...page,slices:[{...page.slices[0],fitSummaries:[fit]}]})});
+    try {
+      assert.match(f.card.querySelector(".run-optimizer").textContent,label);
+      assert.doesNotMatch(f.card.querySelector(".run-optimizer").textContent,/Fit converged/);
+      if(fitMessage) assert.ok(f.card.querySelector(".run-fit-details").textContent.includes("Optimizer reported: "+fitMessage));
+      assert.equal(f.submitted.length,0);
+    } finally {f.rt.restore();}
+  }
+});

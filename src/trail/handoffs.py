@@ -77,10 +77,15 @@ _ASTROPHOT_FIT_TOOL = {
     "contractHash": "320d47d39bb2eaa5f5ddadd3fc27e32187d54fce67d65bba26c93da1e4fb4938",
 }
 _LM_IMMOBILITY = "success by immobility. Could not find step to improve Chi^2. Convergence not guaranteed"
-_LM_MESSAGES = frozenset({
-    "success", _IMMOBILITY_WARNING, _LM_IMMOBILITY,
-    "fail. Maximum iterations", "No parameters to optimize. Exiting fit",
-})
+# Final exit reasons from the exact published LM 0.18.0 tool. These are
+# not substitutes for an independently recorded convergence boolean.
+_LM_EXIT_REASONS = {
+    "success": "optimizer_success",
+    _IMMOBILITY_WARNING: "immobility",
+    _LM_IMMOBILITY: "immobility",
+    "fail. Maximum iterations": "iteration_limit",
+    "No parameters to optimize. Exiting fit": "no_parameters",
+}
 _FIT_LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]{0,79}\Z")
 _FIT_PARAMETERS = ("center", "q", "PA", "n", "Re", "I", "I0", "Ie", "I_R", "Ib", "flux", "weights", "delta")
 _FIT_UNITS = frozenset({"arcsec", "radians", "b/a", "none", "flux", "flux/arcsec^2", "log10(flux)", "log10(flux/arcsec^2)"})
@@ -205,8 +210,9 @@ def completed_fit_summaries(request: dict, directory: Path, steps: dict) -> list
         summary = {"taskId": task_id}
         if trusted is not None:
             message = report.get("message")
-            if type(message) is str and message in _LM_MESSAGES:
+            if type(message) is str and message in _LM_EXIT_REASONS:
                 summary["fitMessage"] = message
+                summary["fitExitReason"] = _LM_EXIT_REASONS[message]
                 if message in {_IMMOBILITY_WARNING, _LM_IMMOBILITY}:
                     summary["warning"] = "convergence_not_guaranteed"
             tangent = report.get("crval")
