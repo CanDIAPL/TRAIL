@@ -503,11 +503,22 @@ export function createSourceManager({document: doc = document, basePath, getStat
       summary.append(icon("lock", doc), el("span", "", "Access token (optional)"));
       when.append(summary, token.field, el("small", "muted", "Used once to fetch the file; never saved in the pipeline."));
       const fetchButton = btn("Inspect URL", "search");
+      url.control.addEventListener("input", () => {
+        if (!selected) return;
+        clearUnboundInspection();
+        note("Inspect the edited URL before binding it.");
+      });
+      url.control.addEventListener("keydown", event => {
+        if (event.key === "Enter") {event.preventDefault(); fetchButton.click();}
+      });
       fetchButton.addEventListener("click", async () => {
+        if (inspecting) return;
         let value; try {value = new URL(url.control.value); if (!["http:", "https:"].includes(value.protocol) || value.username || value.password || token.control.value && value.protocol !== "https:") throw new Error();}
         catch {note("Use a public HTTP(S) URL. A bearer token requires HTTPS.", "error"); return;}
         const bearerToken = token.control.value; token.control.value = "";
-        await create({kind: "url", url: value.href, ...(bearerToken ? {bearerToken} : {})});
+        url.control.readOnly = true;
+        try {await create({kind: "url", url: value.href, ...(bearerToken ? {bearerToken} : {})});}
+        finally {url.control.readOnly = false;}
       });
       panel.append(sourcePanelIntro("link", "Online file", "Inspect the file directly from its URL."), url.field, when, fetchButton); content.append(panel);
     }

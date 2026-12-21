@@ -388,3 +388,43 @@ test('opening a saved source announces readback then displays stale failure abov
     assert(use.disabled); assert.equal(bindings.length,0); assert.equal(state.revision,1);
   } finally {runtime.restore();}
 });
+
+test('editing an inspected Data URL cannot bind the previous private file',async()=>{
+  const addresses=[],bindings=[],state={ownerEpoch:1,revision:1,graph:graph(),configuration:{parameters:{},inputs:{}},samples:{},baseTypes:[]};
+  const secondId='source-'+'2'.repeat(24);
+  let finish;
+  const runtime=fixtureRuntime('<html><body></body></html>',async(url,options)=>{
+    if(url.endsWith('/session/identity'))return response({csrf_token:'csrf-test'});
+    if(url.endsWith('/sources')){
+      const body=JSON.parse(options.body);addresses.push(body.url);assert.equal(body.kind,'url');
+      if(addresses.length===1)return response({source:{id:sourceId,label:'First file'}});
+      return new Promise(resolve=>{finish=()=>resolve(response({source:{id:secondId,label:'Selected file'}}));});
+    }
+    if(url.endsWith('/inspect')){
+      const id=url.includes(secondId)?secondId:sourceId;
+      return response({source:{id,label:id===secondId?'Selected file':'First file'},inspection:{format:'fits',hdus:[]},compatibility:{status:'not_checked',issues:[]},suggestedPort:{name:'value',type:'file'}});
+    }
+    return response({path:'/arc',children:[]});
+  });
+  try{
+    const controller=createSourceManager({document:runtime.doc,basePath:'/workspace',getState:()=>state,onBind:(...args)=>bindings.push(args),onPreview(){}});
+    controller.open(state.graph.tasks[0]);await runtime.settle();runtime.doc.querySelector('[data-tab="url"]').click();
+    const url=runtime.doc.querySelectorAll('input').find(node=>node.type==='url');
+    const button=text=>runtime.doc.querySelectorAll('button').find(node=>node.textContent===text);
+    const settle=async()=>{for(let i=0;i<4;i++)await runtime.settle();};
+    url.value='https://data.example/first.fits';url.dispatch('input');
+    button('Inspect URL').click();await settle();
+    assert.equal(button('Use for runs').disabled,false);
+    url.value='https://data.example/selected.fits';url.dispatch('input');
+    assert.equal(button('Use for runs').disabled,true,'an edit must disarm the old inspected snapshot');
+    assert.equal(addresses.length,1,'typing never fetches a URL');
+    url.dispatch('keydown',{key:'Enter'});await settle();
+    assert.equal(url.readOnly,true);
+    assert.equal(button('Use for runs').disabled,true);
+    finish();await settle();
+    assert.equal(url.readOnly,false);
+    button('Use for runs').click();
+    assert.deepEqual(addresses,['https://data.example/first.fits','https://data.example/selected.fits']);
+    assert.deepEqual(bindings.map(row=>[row[1],row[2]]),[[{sourceId:secondId,label:'Selected file'},'run']]);
+  }finally{runtime.restore();}
+});
