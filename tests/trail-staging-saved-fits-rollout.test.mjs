@@ -353,6 +353,10 @@ test("changed fixed bindings cannot run by repeating Submit; explicit custom cho
     assert.equal(f.posts.length,1);assert.equal(Object.hasOwn(f.posts[0].body,"pipelineLibrary"),false);
     assert.deepEqual(f.posts[0].body.slices[0].parameters.science,{fixed:22,limit:2});
     assert.match(f.node("app-status").textContent,/Custom build submitted/);
+    assert.equal(f.node("run-dialog").open,false);
+    assert.equal(f.node("view-runs").hidden,false);
+    assert.ok(f.rt.doc.activeElement===f.node("tab-runs"),"current explicit custom choice focuses Runs");
+    assert.ok(f.reads.includes("runs"),"current explicit custom choice refreshes the Runs monitor");
   }finally{f.rt.restore();}
 });
 
@@ -951,4 +955,58 @@ test("pre-Save/Run Orchard warns on exact declared catalogue coordinates",async(
     assert.equal(projected.f.node("graph-status").textContent,"Ready to run","computed nested tables retain the existing runtime check");
     assert.equal(projected.f.node("run-open").disabled,false);
   }finally{projected.f.rt.restore();}
+});
+
+test("only an acknowledged current keyboard submission moves focus to the visible Runs tab", async t => {
+  for (const outcome of ["accepted", "changed form", "closed form", "rejected", "unconfirmed"]) {
+    await t.test(outcome, async () => {
+      let finish;
+      const f = await fixture({postReply(entry) {
+        return new Promise(resolve => {finish = () => {
+          if (outcome === "rejected") return resolve(response({error:"invalid_run"}, 422));
+          if (outcome === "unconfirmed") return resolve(response({status:"queued"}, 202));
+          const {body} = entry;
+          return resolve(response({id:job,pipeline:body.pipeline.id,pipelineLibrary:body.pipelineLibrary,
+            status:"queued",totalSlices:1,sliceOffset:0,nextOffset:null,slices:[{id:"slice-00000"}]},202));
+        };});
+      }});
+      try {
+        f.open();
+        const submit = f.node("run-submit"), runs = f.node("tab-runs");
+        submit.focus();
+        f.submit(); // Native submit event dispatched by keyboard activation.
+        await f.settle();
+        assert.equal(f.posts.length, 1);
+        assert.deepEqual(f.posts[0].body.pipelineLibrary, reference);
+        assert.match(f.node("run-status").textContent, /Submitting/);
+        let focus = submit;
+        if (outcome === "changed form") {
+          const input = f.node("run-name"); input.value = "Different run";
+          f.node("run-dialog").dispatch("input", {target:input}); input.focus(); focus = input;
+        }
+        if (outcome === "closed form") {
+          f.node("run-close").click();
+          const tab = f.node("tab-wrappers"); tab.click(); tab.focus(); focus = tab;
+        }
+        finish(); await f.settle();
+        if (outcome === "accepted") {
+          assert.equal(f.node("run-dialog").open, false);
+          assert.equal(f.node("view-runs").hidden, false);
+          assert.equal(runs.getAttribute("aria-selected"), "true");
+          assert.ok(f.rt.doc.activeElement === runs, "focus must land on Runs");
+          assert.match(f.node("app-status").textContent, /Run submitted/);
+        } else {
+          assert.equal(f.node("run-dialog").open, outcome !== "closed form");
+          assert.equal(f.node("view-runs").hidden, true);
+          assert.ok(f.rt.doc.activeElement === focus, "original focus must survive");
+          if (outcome === "changed form") {
+            assert.match(f.node("run-status").textContent, /Earlier run submitted.*edited inputs/);
+            assert.equal(f.node("run-name").value, "Different run");
+            assert.equal(submit.disabled, false);
+          }
+        }
+        assert.equal(f.posts.length, 1);
+      } finally {if (finish) {finish(); await f.settle();} f.rt.restore();}
+    });
+  }
 });

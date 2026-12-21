@@ -1424,7 +1424,13 @@ export function createTrailApp(doc = document, browser = window) {
       }
       if (unconfirmedSavedRun?.attempt === attempt) {unconfirmedSavedRun = null; clearSuspendedRun();}
       state.runAttempt = null;
-      $("run-dialog").close(); switchView("runs"); status(choice ? "Custom build submitted. Save it to record a library revision on future runs." : "Run submitted."); monitor.update();
+      if (stillCurrent()) {
+        $("run-dialog").close(); switchView("runs"); $("tab-runs").focus({preventScroll: true});
+      } else {
+        if (sameDialog()) inline("run-status", "Earlier run submitted. Review these edited inputs before submitting again.");
+        if (state.view === "runs") monitor.update();
+      }
+      status(choice ? "Custom build submitted. Save it to record a library revision on future runs." : "Run submitted.");
     } catch (error) {
       // The exact rollout response speaks only for this request. In
       // particular it cannot resolve an older lost acknowledgement.
