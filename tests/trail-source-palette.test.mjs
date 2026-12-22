@@ -35,6 +35,7 @@ test("source controls reject absent or unbounded selections", () => {
 
 test("catalog and survey cards are draggable source nodes and use owned source inspection", async () => {
   const calls = [], sourceId = "source-1234567890ab1234567890ab";
+  let finishStale;
   const runtime = fixtureRuntime(html, async (url, options) => {
     calls.push({url, options});
     if (url.endsWith("/adapters")) return response({adapters: [
@@ -44,7 +45,11 @@ test("catalog and survey cards are draggable source nodes and use owned source i
     if (url.endsWith("/types")) return response({types: [], baseTypes: []});
     if (url.includes("/session/identity")) return response({csrf_token: "fixture"});
     if (url.includes("/sources/catalog")) return response(catalogue);
-    if (url.endsWith("/sources")) return response({source: {id: sourceId}});
+    if (url.endsWith("/sources")) {
+      if (JSON.parse(options.body).selection?.cone?.radius_arcsec === 25)
+        return new Promise(resolve => { finishStale = () => resolve(response({source: {id: sourceId}})); });
+      return response({source: {id: sourceId}});
+    }
     if (url.endsWith("/inspect")) {
       const isTable = JSON.parse(calls.findLast(entry => entry.url.endsWith("/sources")).options.body).catalogKey === "table";
       return response({source: {id: sourceId, label: isTable ? "Gaia" : "DSS"}, inspection: {format: isTable ? "table" : "fits"}, suggestedPort: port("value", isTable ? "object" : "file")});
@@ -80,6 +85,24 @@ test("catalog and survey cards are draggable source nodes and use owned source i
     assert.deepEqual(JSON.parse(query.options.body), {kind: "catalog", catalogKey: "table", workspaceSessionId: "saved-id", selection: {kind: "catalog-query", columns: ["ra", "dec"], limit: 100, cone: {ra_deg: 1, dec_deg: 0, radius_arcsec: 20}}});
     assert.equal(query.options.credentials, "same-origin");
     assert.equal(query.options.headers["X-CSRF-Token"], "fixture");
+    const use = picker.querySelectorAll(".form-actions button").find(button => button.textContent === "Use for runs");
+    assert.ok(use && !use.disabled);
+    cone[2].focus(); cone[2].value = "25"; cone[2].dispatch("input");
+    assert.equal(use.disabled, true, "edited cone must disarm the prior inspected snapshot");
+    assert.ok(runtime.doc.activeElement === cone[2], "editing keeps control focus");
+    picker.querySelector(".source-picker-content button").click(); await runtime.settle();
+    const newer = calls.findLast(call => call.url.endsWith("/sources"));
+    assert.equal(JSON.parse(newer.options.body).selection.cone.radius_arcsec, 25);
+    assert.ok(finishStale);
+    cone[2].value = "30"; cone[2].dispatch("input");
+    const priorInspections = calls.filter(call => call.url.endsWith("/inspect")).length;
+    finishStale(); await runtime.settle();
+    assert.equal(use.disabled, true, "late old selection must stay disarmed");
+    assert.equal(calls.filter(call => call.url.endsWith("/inspect")).length, priorInspections);
+    assert.ok(runtime.doc.activeElement === cone[2]);
+    picker.querySelector(".source-picker-content button").click(); await runtime.settle();
+    assert.equal(JSON.parse(calls.findLast(call => call.url.endsWith("/sources")).options.body).selection.cone.radius_arcsec, 30);
+    assert.equal(use.disabled, false);
     picker.querySelector(".form-actions button").click(); picker.dispatch("close");
     assert.equal(picker.open, false);
     cards.find(card => card.textContent === "DSS").click();
@@ -88,6 +111,12 @@ test("catalog and survey cards are draggable source nodes and use owned source i
     picker.querySelector(".source-picker-content button").click(); await runtime.settle();
     const region = calls.findLast(call => call.url.endsWith("/sources"));
     assert.deepEqual(JSON.parse(region.options.body).selection, {kind: "sky-region", ra: 1, dec: -1, fov: 0.02});
+    fields[0].focus(); fields[0].value = "2"; fields[0].dispatch("input");
+    assert.equal(use.disabled,true,"edited image region invalidates prior FITS");
+    assert.ok(runtime.doc.activeElement === fields[0]);
+    picker.querySelector(".source-picker-content button").click(); await runtime.settle();
+    assert.equal(JSON.parse(calls.findLast(call => call.url.endsWith("/sources")).options.body).selection.ra,2);
+    assert.equal(use.disabled,false);
     picker.querySelector(".form-actions button").click(); picker.dispatch("close");
     assert.equal(runtime.doc.querySelectorAll(".source-node").length, 2);
     cards.find(card => card.textContent === "Cube").click();
@@ -99,6 +128,11 @@ test("catalog and survey cards are draggable source nodes and use owned source i
     const cube = calls.findLast(call => call.url.endsWith("/sources"));
     assert.deepEqual(JSON.parse(cube.options.body), {kind: "catalog", catalogKey: "cube", workspaceSessionId: "saved-id",
       selection: {kind: "fits-plane-range-v1", start: 0, stop: 5, step: 2}});
+    planes[1].value = "7"; planes[1].dispatch("input");
+    assert.equal(use.disabled,true,"edited spectral range invalidates prior FITS");
+    picker.querySelector(".source-plane-range button").click(); await runtime.settle();
+    assert.equal(JSON.parse(calls.findLast(call => call.url.endsWith("/sources")).options.body).selection.stop,7);
+    assert.equal(use.disabled,false);
     picker.querySelector(".form-actions button").click(); picker.dispatch("close");
     assert.equal(runtime.doc.querySelectorAll(".source-node").length, 3);
     assert.equal(calls.some(call => call.url.endsWith("/jobs") && call.options.method === "POST"), false);

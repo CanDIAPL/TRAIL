@@ -391,15 +391,17 @@ export function createSourceManager({document: doc = document, basePath, getStat
     showSavedStatus();
     selected = null; result.replaceChildren(); observedLabel.hidden = true; use.disabled = true;
   }
-  async function create(body, upload) {
+  async function create(body, upload, stillSelected = () => true) {
     if (inspecting || (runFile && !runFile.current())) return; const started = operationEpoch(), requestId = ++inspectionRequest; inspecting = true; clearUnboundInspection(); workspaceStatus.replaceChildren(); note("Inspecting data…", "loading");
-    const stillCurrent = () => current(started) && requestId === inspectionRequest;
+    const ownsInspection = () => current(started) && requestId === inspectionRequest;
+    const stillCurrent = () => ownsInspection() && stillSelected();
     const catalogueKey = body?.kind === "catalog" && typeof body.catalogKey === "string" ? body.catalogKey : "";
     const ownedPrefix = "owned-source:";
     const expected = catalogueKey.startsWith(ownedPrefix) ? catalogueKey.slice(ownedPrefix.length) : null;
     try {
       if (expected !== null && !sourceId(expected)) throw new Error("Choose an exact previously selected source.");
       const created = await api(upload ? "/api/trail/sources/upload" : "/api/trail/sources", {method: "POST", body, upload, guard: stillCurrent});
+      if (!stillCurrent()) return;
       const id = created.source?.id;
       if (!sourceId(id)) throw new Error("The source service returned an invalid data binding.");
       // Reusing an owned catalogue entry must not silently bind a different
@@ -408,7 +410,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
       const data = await inspect(id, configuredPort(), stillCurrent);
       if (!stillCurrent()) return;
       selected = data; showInspection(data); observe(data, !configuredPort()); inspectionStatus("Ready. Review the structure and units.");
-    } catch (error) {if (stillCurrent() && error.name !== "AbortError") showPickerFailure(error);} finally {if (stillCurrent()) {inspecting = false; refreshUse();}}
+    } catch (error) {if (stillCurrent() && error.name !== "AbortError") showPickerFailure(error);} finally {if (ownsInspection()) {inspecting = false; refreshUse();}}
   }
   function input(label, type = "text", placeholder = "") {const field = el("label", "", label), control = el("input"); control.type = type; control.placeholder = placeholder; field.append(control); return {field, control};}
   const catalogue = workspaceId => api(`/api/trail/sources/catalog${workspaceId ? `?workspaceSessionId=${encodeURIComponent(workspaceId)}` : ""}`);
@@ -420,17 +422,26 @@ export function createSourceManager({document: doc = document, basePath, getStat
     heading.append(icon(summary.symbol, doc), label); container.replaceChildren(heading);
     const planeRange = item.planeRange?.kind === "fits-plane-range-v1" && item.kind === "image-layer";
     if (!planeRange && item.availability !== "selection_required") {create(binding); return;}
+    let selectionVersion = 0;
+    const trackSelectionEdit = control => control.addEventListener("input", () => {
+      selectionVersion++;
+      if (!selected && !inspecting) return;
+      clearUnboundInspection();
+      note("Inspect the edited selection before binding it.");
+    });
     const submit = (label, fields, read, target = container) => {
       const action = btn(label, "search");
       const run = () => {
         if (inspecting) return;
-        try {create({...binding, selection: read()});}
+        const version = selectionVersion;
+        try {create({...binding, selection: read()}, undefined, () => version === selectionVersion && content.contains(action));}
         catch (error) {clearUnboundInspection(); note(error.message, "error");}
       };
       const grid = el("div", "source-query-fields");
       if (fields.length === 3) grid.classList.add("is-three");
       for (const field of fields) {
         grid.append(field.field);
+        trackSelectionEdit(field.control);
         field.control.addEventListener("keydown", event => {if (event.key === "Enter") {event.preventDefault(); run();}});
       }
       action.addEventListener("click", run); target.append(grid, action);
@@ -466,6 +477,7 @@ export function createSourceManager({document: doc = document, basePath, getStat
         const coneFields = el("div", "source-query-fields is-three");
         coneSummary.append(icon("sliders", doc), el("span", "", "Filter by sky region"));
         coneFields.append(ra.field, dec.field, radius.field); cone.append(coneSummary, coneFields);
+          for (const field of [ra, dec, radius]) trackSelectionEdit(field.control);
         submit("Inspect rows", fields, () => {
           const selection = catalogSelection(columns.control.value, Number(limit.control.value));
           const region = coneSelection(ra.control.value, dec.control.value, radius.control.value);
