@@ -354,6 +354,23 @@ export function createSourceManager({document: doc = document, basePath, getStat
       if ([ra, dec, fov].every(Number.isFinite) && ra >= 0 && ra < 360 && dec >= -90 && dec <= 90 && fov > 0 && fov <= 360)
         result.append(el("p", "muted", `Sky region: RA ${ra}°, Dec ${dec}° · field of view ${fov}°`));
     }
+    if (source.sourceSelection?.kind === "catalog-query") {
+      const {limit, cone} = source.sourceSelection;
+      const {rowCount, catalogProvider} = source;
+      if (Number.isInteger(limit) && limit >= 1 && limit <= 5000 && Number.isInteger(rowCount) && rowCount >= 0 && rowCount <= limit) {
+        const rows = `${rowCount} saved ${rowCount === 1 ? "row" : "rows"} · requested limit ${limit}`;
+        result.append(el("p", "muted", rows));
+      }
+      if (cone) {
+        const {ra_deg: ra, dec_deg: dec, radius_arcsec: radius} = cone;
+        if ([ra, dec, radius].every(Number.isFinite) && ra >= 0 && ra < 360 && dec >= -90 && dec <= 90 && radius > 0 && radius <= 3600)
+          result.append(el("p", "muted", `Sky cone: RA ${ra}°, Dec ${dec}° · radius ${radius} arcsec`));
+      }
+      if (catalogProvider?.provider === "NASA/IPAC IRSA" && catalogProvider.release === "Euclid Q1" && catalogProvider.table === "euclid_q1_mer_catalogue") {
+        result.append(el("p", "muted", "Euclid Q1 MER · NASA/IPAC IRSA"));
+        if (catalogProvider.truncated === true) result.append(el("p", "muted", "The saved query was truncated. This snapshot does not include all matching rows."));
+      }
+    }
     const count = inspection.hdus?.length ?? inspection.datasets?.length;
     result.append(el("p", "muted", `${inspection.format || source.format || "Data"}${count == null ? "" : ` · ${count} ${inspection.hdus ? "HDUs" : "datasets"}`}`));
     const issues = data.compatibility?.issues || []; if (issues.length) {const list = el("ul", "source-issues"); for (const issue of issues) list.append(el("li", issue.severity === "error" ? "error" : "", sourceIssueMessage(issue, configuredPort()))); result.append(list);}

@@ -504,3 +504,44 @@ test("source groups switch between kind and scope without losing sort, search or
   await refresh();
   assert.deepEqual(groups(), ["Catalog tables2", "Images & cubes2"]);
 });
+
+test("reopening a saved catalogue shows exact bounded query facts without running it again", async () => {
+  const id = "source-1234567890ab1234567890ab";
+  const task = {id: "rows", outputs:[port("value","table")]};
+  const state = {ownerEpoch: 1, revision: 7, configuration: {parameters: {rows: {sourceId: id}}}};
+  const before = JSON.stringify(state), calls = [];
+  const cone = {ra_deg: 0, dec_deg: -15.25, radius_arcsec: 0.5};
+  const source = {id, label: "Saved catalogue", rowCount: 2, sourceSelection: {kind: "catalog-query", limit: 20, cone}};
+  const runtime = fixtureRuntime(html, async (url, options) => {
+    calls.push({url, options});
+    if (url.endsWith("/session/identity")) return response({csrf_token: "fixture"});
+    if (url.endsWith("/api/ide/tree")) return response({path:"/arc",children:[]});
+    assert.ok(url.endsWith("/sources/" + id + "/inspect"), url);
+    return response({source:{...source}, inspection:{format: "table"}});
+  });
+  try {
+    const manager = createSourceManager({document: runtime.doc, basePath:"/workspace", getState:()=>state,
+      onBind:()=>{throw new Error("Reopening must not change the stored binding");}});
+    manager.open(task);
+    await runtime.settle();
+    const dialog = runtime.doc.querySelector(".source-dialog");
+    assert.match(dialog.textContent, /2 saved rows · requested limit 20/);
+    assert.match(dialog.textContent, /Sky cone: RA 0°, Dec -15.25° · radius 0.5 arcsec/);
+    assert.doesNotMatch(dialog.textContent, /Euclid Q1|truncated/);
+
+    source.catalogProvider = {provider:"NASA/IPAC IRSA",release:"Euclid Q1",table:"euclid_q1_mer_catalogue",truncated:true};
+    manager.open(task);
+    await runtime.settle();
+    assert.match(dialog.textContent, /Euclid Q1 MER · NASA\/IPAC IRSA/);
+    assert.match(dialog.textContent, /saved query was truncated/);
+
+    source.catalogProvider = {...source.catalogProvider, release:"DR1", truncated:true};
+    source.sourceSelection = {...source.sourceSelection, cone:{...cone, ra_deg: 360}};
+    manager.open(task);
+    await runtime.settle();
+    assert.doesNotMatch(dialog.textContent, /Euclid Q1|truncated|Sky cone/);
+    assert.equal(JSON.stringify(state), before);
+    assert.equal(calls.filter(x=>x.url.endsWith("/inspect")).length, 3);
+    assert.ok(calls.every(x=>/\/inspect$|\/api\/ide\/tree$|\/session\/identity$/.test(x.url)));
+  } finally {runtime.restore();}
+});
